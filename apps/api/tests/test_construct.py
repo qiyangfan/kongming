@@ -111,6 +111,17 @@ def test_schema_qualification_rejected() -> None:
     assert check_schema_qualified("SELECT title FROM tenant_olist.orders", "tenant_sakila")
 
 
+def test_schema_qualification_allows_cte_names() -> None:
+    """CTE 名是查询内临时名,不要求 schema;物理表仍须限定。"""
+    sql = (
+        "WITH daily AS (SELECT DATE(payment_date) AS day FROM tenant_sakila.payment) "
+        "SELECT day FROM daily"
+    )
+    assert check_schema_qualified(sql, "tenant_sakila") is None
+    bad = "WITH daily AS (SELECT DATE(payment_date) AS day FROM payment) SELECT day FROM daily"
+    assert check_schema_qualified(bad, "tenant_sakila")
+
+
 def test_row_cap_rejected() -> None:
     assert check_row_cap(1001)
     assert check_row_cap(1000) is None

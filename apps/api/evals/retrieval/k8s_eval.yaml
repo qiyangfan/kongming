@@ -1,13 +1,14 @@
 # 真实文档评测集(K8s 中文 concepts 73 篇,CC BY 4.0,归属见 corpus_k8s/NOTICE.txt)。
-# 题面由模型按原文事实编写,引用片段唯一性与跨文档重复经程序校验并由 AI 逐题复核;
+# 63 题=单跳 18+同文档多跳 20+跨文档 25;2026-11-28 扩 11 跨文档+6 同文档,2026-11-29 再扩 8+8。
+# 题面人工编写(扩展题)或按原文事实生成,引用片段唯一性与跨文档重复经程序校验;
 # 未经人工领域评审,结论按此边界使用。不作 nightly 缺省题集。
 dataset:
   tenant: default
   datasource_key: default
   corpus_dir: corpus_k8s
   top_k: 5
-  min_questions: 30
-  min_multihop: 12
+  min_questions: 63
+  min_multihop: 45
 questions:
   # ── 单跳 18 ──
   - id: k8s_s_01
@@ -246,3 +247,314 @@ questions:
       - doc: DaemonSet.md
         snippets:
           - 确保全部（或者某些）节点上运行一个 Pod 的副本
+  # ── 2026-11-28 扩展:跨文档 11 + 同文档多跳 6(人工编写,程序校验片段唯一/跨父块) ──
+  - id: k8s_x_01
+    question: Ingress 负责把来自集群外部的哪类请求路由给 Service?它会把 HTTP 和 HTTPS 以外的协议随意公开到 Internet 吗?
+    category: multi_hop_cross
+    gold:
+      - doc: 服务（Service）.md
+        snippets:
+          - Ingress 负责将来自集群外部的 HTTP 和 HTTPS 请求路由给集群内的 Service。
+      - doc: Ingress.md
+        snippets:
+          - Ingress 不会随意公开端口或协议。
+  - id: k8s_x_02
+    question: StatefulSet 适合管理哪类应用?Deployment 控制器以什么方式把实际状态变成目标状态?
+    category: multi_hop_cross
+    gold:
+      - doc: StatefulSet.md
+        snippets:
+          - StatefulSet 是用来管理有状态应用的工作负载 API 对象。
+      - doc: Deployments.md
+        snippets:
+          - 以受控速率更改实际状态，
+  - id: k8s_x_03
+    question: Job 如何保证指定数量的 Pod 成功终止?CronJob 按什么时间规则执行 Job?
+    category: multi_hop_cross
+    gold:
+      - doc: Job.md
+        snippets:
+          - Job 会创建一个或者多个 Pod，并将继续重试 Pod 的执行，直到指定数量的 Pod 成功终止。
+      - doc: CronJob.md
+        snippets:
+          - 并周期性地在给定的调度时间执行 Job。
+  - id: k8s_x_04
+    question: ConfigMap 和 Secret 如何标记为不可变更?标记后还能撤销或修改 data 吗?
+    category: multi_hop_cross
+    gold:
+      - doc: ConfigMap.md
+        snippets:
+          - 你可以通过将 `immutable` 字段设置为 `true` 创建不可变更的 ConfigMap。
+      - doc: Secret.md
+        snippets:
+          - 一旦一个 Secret 或 ConfigMap 被标记为不可更改，撤销此操作或者更改 `data`
+  - id: k8s_x_05
+    question: VolumeSnapshot 和 VolumeSnapshotClass 分别负责什么?用户靠什么请求特定的快照类?
+    category: multi_hop_cross
+    gold:
+      - doc: 卷快照.md
+        snippets:
+          - '`VolumeSnapshot` 是用户对于卷的快照的请求。'
+          - '`VolumeSnapshotClass` 允许指定属于 `VolumeSnapshot` 的不同属性。'
+      - doc: 卷快照类.md
+        snippets:
+          - VolumeSnapshotClass 对象的名称很重要，是用户可以请求特定类的方式。
+  - id: k8s_x_06
+    question: 拓扑感知路由根据什么把流量分配到区域?internalTrafficPolicy=Local 时集群内部流量会被限制到哪里?
+    category: multi_hop_cross
+    gold:
+      - doc: 拓扑感知路由.md
+        snippets:
+          - EndpointSlice 控制器考虑每个端点的物理拓扑（地区和区域），并填充提示字段以将其分配到区域。
+      - doc: 服务内部流量策略.md
+        snippets:
+          - 将内部流量只路由到发起方所处节点内的服务端点。
+  - id: k8s_x_07
+    question: Downward API 让容器在不使用 Kubernetes 客户端或 API 服务器时获得什么?投射卷如何组织多个卷源?
+    category: multi_hop_cross
+    gold:
+      - doc: Downward API.md
+        snippets:
+          - '**Downward API** 允许容器在不使用 Kubernetes 客户端或 API 服务器的情况下获得自己或集群的信息。'
+      - doc: 投射卷.md
+        snippets:
+          - 一个 `projected` 卷可以将若干现有的卷源映射到同一个目录之上。
+  - id: k8s_x_08
+    question: 临时卷的生命周期如何跟随 Pod?Kubernetes 卷通过什么方式让容器访问和共享数据?
+    category: multi_hop_cross
+    gold:
+      - doc: 临时卷.md
+        snippets:
+          - 因为卷会遵从 Pod 的生命周期，与 Pod 一起创建和删除，
+      - doc: 卷.md
+        snippets:
+          - 中的容器提供了一种通过文件系统访问和共享数据的方式。
+  - id: k8s_x_09
+    question: Pod 默认的 DNS 搜索列表包含什么?Pod 的主机名默认由哪个字段决定?
+    category: multi_hop_cross
+    gold:
+      - doc: Service 与 Pod 的 DNS.md
+        snippets:
+          - 默认情况下，客户端 Pod 的 DNS 搜索列表包括 Pod 所在的命名空间和集群的默认域名。
+      - doc: Pod 主机名.md
+        snippets:
+          - 当 Pod 被创建时，其主机名（从 Pod 内部观察）来源于 Pod 的 `metadata.name` 值。
+  - id: k8s_x_10
+    question: 持久卷在集群中是什么角色?使用 WaitForFirstConsumer 时调度器如何判断节点是否有足够容量?
+    category: multi_hop_cross
+    gold:
+      - doc: 持久卷.md
+        snippets:
+          - 持久卷是集群资源，就像节点也是集群资源一样。
+      - doc: 存储容量.md
+        snippets:
+          - 仅将卷的大小与 `CSIStorageCapacity` 对象中列出的容量进行比较，并使用包含该节点的拓扑。
+  - id: k8s_x_11
+    question: 动态卷制备何时自动创建存储?`dataSourceRef` 与 `dataSource` 允许引用的对象有何不同?
+    category: multi_hop_cross
+    gold:
+      - doc: 动态卷制备.md
+        snippets:
+          - 动态制备功能消除了集群管理员预先配置存储的需要。
+      - doc: 卷填充器（Populator）与数据源.md
+        snippets:
+          - '`dataSourceRef` 字段可以包含不同类型的对象，而 `dataSource` 字段只允许 PVC 和 VolumeSnapshot。'
+  - id: k8s_mx_01
+    question: Pod 处于 Pending 阶段时意味着什么?restartPolicy 的 OnFailure 在什么情况下重启容器?
+    category: multi_hop_doc
+    gold:
+      - doc: Pod 的生命周期.md
+        snippets:
+          - Pod 已被 Kubernetes 系统接受，但有一个或者多个容器尚未创建亦未运行
+          - 只有在容器错误退出（退出状态非零）时才重新启动容器。
+  - id: k8s_mx_02
+    question: Deployment 滚动更新时 maxUnavailable 和 maxSurge 分别限制什么?默认保留多少个旧 ReplicaSet?
+    category: multi_hop_doc
+    gold:
+      - doc: Deployments.md
+        snippets:
+          - 用来指定更新过程中不可用的 Pod 的个数上限。
+          - 用来指定可以创建的超出期望
+          - 默认情况下，系统保留 10 个旧 ReplicaSet，但其理想值取决于新 Deployment 的频率和稳定性。
+  - id: k8s_mx_03
+    question: Job 的 completions 和 parallelism 分别控制什么?Pod 失败会计入哪个限制?
+    category: multi_hop_doc
+    gold:
+      - doc: Job.md
+        snippets:
+          - Job 用来代表整个任务，当成功的 Pod 个数达到 `.spec.completions` 时，Job 被视为完成。
+          - 并行性请求（`.spec.parallelism`）可以设置为任何非负整数。
+          - 默认情况下，每个 Pod 失效都被计入 `.spec.backoffLimit` 限制，
+  - id: k8s_mx_04
+    question: StatefulSet 的默认更新策略是什么?分区滚动更新时 partition 两侧的 Pod 分别如何处理?
+    category: multi_hop_doc
+    gold:
+      - doc: StatefulSet.md
+        snippets:
+          - 更新策略对 StatefulSet 中的 Pod 执行自动的滚动更新。这是默认的更新策略。
+          - 所有序号大于等于该分区序号的 Pod 都会被更新。
+          - 所有序号小于该分区序号的 Pod 都不会被更新，并且，即使它们被删除也会依据之前的版本进行重建。
+  - id: k8s_mx_05
+    question: CronJob 的 concurrencyPolicy 控制什么?成功和失败 Job 历史分别默认保留多少个?
+    category: multi_hop_doc
+    gold:
+      - doc: CronJob.md
+        snippets:
+          - '`.spec.concurrencyPolicy` 字段也是可选的。它声明了 CronJob 创建的 Job 执行时发生重叠如何处理。'
+          - 此字段指定要保留多少成功完成的 Job。默认值为 `3`。
+          - 此字段指定要保留多少失败完成的 Job。默认值为 `1`。
+  - id: k8s_mx_06
+    question: ConfigMap 如何通过环境变量引用全部键值对?标记不可变更后还能改回吗?
+    category: multi_hop_doc
+    gold:
+      - doc: ConfigMap.md
+        snippets:
+          - 内部的 `configMapRef` 通过 ConfigMap 的名称引用之，并选择其所有键值对。
+          - 一旦某 ConfigMap 被标记为不可变更，则 **无法** 逆转这一变化，也无法更改
+  # ── 2026-11-29 发布口径扩题:跨文档 8 + 同文档 8(人工复核,程序校验片段唯一/跨父块) ──
+  - id: k8s_x2_01
+    question: Gateway API 是 Ingress API 的后继者，它自己还包含 Ingress 这种资源类型吗？Ingress 的流量路由由什么决定？
+    category: multi_hop_cross
+    gold:
+      - doc: Gateway API.md
+        snippets:
+          - 但是其中不包括 Ingress 类型。因此，需要将现有 Ingress 资源一次性转换为 Gateway API 资源。
+      - doc: Ingress.md
+        snippets:
+          - 流量路由由 Ingress 资源所定义的规则来控制。
+  - id: k8s_x2_02
+    question: NetworkPolicy 管的是哪些连接？Service 背后的 Pod 集合通常靠什么确定？
+    category: multi_hop_cross
+    gold:
+      - doc: 网络策略.md
+        snippets:
+          - NetworkPolicy 适用于一端或两端与 Pod 的连接，与其他连接无关。
+      - doc: 服务（Service）.md
+        snippets:
+          - Service 所对应的 Pod 集合通常由你定义的选择算符来确定。
+  - id: k8s_x2_03
+    question: Pod 要变成 Ready，除了所有容器就绪外还要求满足什么？就绪探针失败时，EndpointSlice 控制器会怎么处理该 Pod 的 IP？
+    category: multi_hop_cross
+    gold:
+      - doc: Pod 状况.md
+        snippets:
+          - 如果 Pod 指定了 `readinessGates`，则所有这些自定义状况也必须为 `True`，Pod 才能为 `Ready`。
+      - doc: 存活、就绪和启动探针.md
+        snippets:
+          - 控制器会将 Pod 的 IP 地址从与该 Pod 匹配的所有 Service 的 EndpointSlice 中移除。
+  - id: k8s_x2_04
+    question: 水平 Pod 自动扩缩是持续不断运行的吗？VPA 是 Kubernetes 默认自带的组件吗？
+    category: multi_hop_cross
+    gold:
+      - doc: Pod 水平自动扩缩.md
+        snippets:
+          - Kubernetes 将水平 Pod 自动扩缩实现为一个间歇运行的控制回路（它不是一个连续的过程）。
+      - doc: 自动扩缩工作负载.md
+        snippets:
+          - 不同于 HPA，VPA 并非默认包含于 Kubernetes，而是一个附加组件
+  - id: k8s_x2_05
+    question: 拓扑感知调度配合 gang 策略时如何评估整个 Pod 组？gang 策略要求的 minCount 表示什么？
+    category: multi_hop_cross
+    gold:
+      - doc: 拓扑感知工作负载调度.md
+        snippets:
+          - TAS 会一次性模拟整个 Pod 组的潜在分配。
+      - doc: PodGroup 调度策略.md
+        snippets:
+          - '`gang` 策略需要一个 `minCount` 字段，该字段表示为了使该组可行，必须同时调度的最小 Pod 数量：'
+  - id: k8s_x2_06
+    question: StorageClass 打开 allowVolumeExpansion 后能把卷改小吗？要让 VolumeAttributesClass 真正修改卷，CSI 驱动必须实现哪个 API？
+    category: multi_hop_cross
+    gold:
+      - doc: 存储类（StorageClass）.md
+        snippets:
+          - 此功能仅可用于扩容卷，不能用于缩小卷。
+      - doc: 卷属性类.md
+        snippets:
+          - VolumeAttributesClass，并且要求相关的 CSI 驱动实现了 `ModifyVolume` API。
+  - id: k8s_x2_07
+    question: 想用项目配额跟踪 Pod 的本地临时存储用量时，Pod 必须位于什么环境？用户命名空间隔离的是哪两方的用户？
+    category: multi_hop_cross
+    gold:
+      - doc: 本地临时存储.md
+        snippets:
+          - 要使用配额来跟踪 Pod 的资源使用量，Pod 必须位于用户名字空间中。
+      - doc: 用户命名空间.md
+        snippets:
+          - 用户命名空间将容器内运行的用户与主机中的用户隔离开来。
+  - id: k8s_x2_08
+    question: 双栈集群里 Service 的地址族默认由什么决定？ClusterIP 动态分配默认先用地址范围的高段还是低段？
+    category: multi_hop_cross
+    gold:
+      - doc: IPv4-IPv6 双协议栈.md
+        snippets:
+          - Service 的地址族默认为第一个服务集群 IP 范围的地址族
+      - doc: Service ClusterIP 分配.md
+        snippets:
+          - 默认情况下，动态 IP 分配使用地址较高的一段，一旦用完，它将使用较低范围。
+  - id: k8s_mx2_01
+    question: CSI 卷健康监测探测到异常卷状态后，以什么形式上报到哪些对象？节点侧的卷运行状况作为什么公开？
+    category: multi_hop_doc
+    gold:
+      - doc: 卷健康监测.md
+        snippets:
+          - 探测异常的卷状态，并以事件的形式上报到 PVC
+          - 此外，卷运行状况信息作为 Kubelet VolumeStats 指标公开。
+  - id: k8s_mx2_02
+    question: 调度器为什么必须尊重云厂商对单节点挂接卷数的限制？哪些 EC2 实例类型只允许挂接 25 个 EBS 卷？
+    category: multi_hop_doc
+    gold:
+      - doc: 特定于节点的卷数限制.md
+        snippets:
+          - Kubernetes 需要尊重这些限制。否则，在节点上调度的 Pod 可能会卡住去等待卷的挂接。
+          - 对于 M5、C5、R5、T3 和 Z1D 实例类型的 Amazon EBS 磁盘，Kubernetes 仅允许 25 个卷挂接到节点。
+  - id: k8s_mx2_03
+    question: 容器镜像不含调试工具时，kubectl exec 为什么派不上用场？临时容器通过 API 的哪个处理器创建？
+    category: multi_hop_doc
+    gold:
+      - doc: 临时容器.md
+        snippets:
+          - 当由于容器崩溃或容器镜像不包含调试工具而导致 `kubectl exec` 无用时，
+          - 临时容器是使用 API 中的一种特殊的 `ephemeralcontainers` 处理器进行创建的
+  - id: k8s_mx2_04
+    question: 哪个字段控制已结束 Job 的自动清理？这套 TTL 机制为什么对集群时间偏差敏感？
+    category: multi_hop_doc
+    gold:
+      - doc: 已完成 Job 的自动清理.md
+        snippets:
+          - |-
+            你可以通过指定 Job 的 `.spec.ttlSecondsAfterFinished`
+            字段来自动清理已结束的 Job（`Complete` 或 `Failed`），
+          - 因此该功能对集群中的时间偏差很敏感，这可能导致控制平面在错误的时间清理 Job 对象。
+  - id: k8s_mx2_05
+    question: Pod 用哪个字段声明自己属于某个 PodGroup？设好之后还能改挂到别的组吗？引用的 PodGroup 不存在时 Pod 会怎样？
+    category: multi_hop_doc
+    gold:
+      - doc: 调度组.md
+        snippets:
+          - '`schedulingGroup` 字段是不可变的。设置后，`Pod` 无法移动到不同的 `PodGroup`。'
+          - 如果 Pod 引用了不存在的 PodGroup，则该 Pod 保持 Pending 状态。
+  - id: k8s_mx2_06
+    question: 金丝雀部署通常怎样区分同一组件的不同版本？kubectl rollout 除了查看状态，还能对上线做哪些操作？
+    category: multi_hop_doc
+    gold:
+      - doc: 管理工作负载.md
+        snippets:
+          - 另一种需要使用多个标签的情况是区分部署的是同一组件的不同版本或不同配置。
+          - 你也可以暂停、恢复或取消上线。
+  - id: k8s_mx2_07
+    question: ReplicationController 发现 Pod 数量过多时会怎么处理？它的 Pod 模板除了 Pod 必需字段外还必须指定什么？
+    category: multi_hop_doc
+    gold:
+      - doc: ReplicationController.md
+        snippets:
+          - 当 Pod 数量过多时，ReplicationController 会终止多余的 Pod。
+          - 除了 Pod 所需的字段外，ReplicationController 中的 Pod 模板必须指定适当的标签和适当的重新启动策略。
+  - id: k8s_mx2_08
+    question: ReplicaSet 不写 replicas 时默认运行几个 Pod？缩容时删除开销较小的 Pod 和删除开销较大的 Pod，哪个更容易被删掉？
+    category: multi_hop_doc
+    gold:
+      - doc: ReplicaSet.md
+        snippets:
+          - 如果你没有指定 `.spec.replicas`，那么默认值为 1。
+          - 删除开销较小的 Pod 比删除开销较高的 Pod 更容易被删除。

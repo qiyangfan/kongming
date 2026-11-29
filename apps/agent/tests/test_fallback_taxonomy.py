@@ -91,6 +91,7 @@ class TestClarifySuppressed:
             "一共有多少个订单",
             "每个门店的库存数量",
             "影片租金的平均价格是多少",
+            "夏季活动第三批券码的编号是什么",
         ):
             assert intent_nodes.clarify_suppressed(question, "data") is True
 

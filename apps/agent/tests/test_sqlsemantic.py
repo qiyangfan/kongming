@@ -20,6 +20,7 @@ from kongming_agent.schemagraph import (
     SchemaGraph,
     graph_for_prompt,
 )
+from kongming_agent.sqlprecheck import repair_distinct_order
 from kongming_agent.sqlsemantic import (
     repair_bridge_join,
     repair_event_count_fanout,
@@ -512,6 +513,150 @@ def test_guard_trace_records_categories_without_sql(
     }
 
 
+def test_repair_distinct_order_drops_unprojected_tiebreaker() -> None:
+    sql = (
+        "SELECT DISTINCT a.first_name, a.last_name FROM sakila.actor a"
+        " ORDER BY a.last_name, a.actor_id LIMIT 100"
+    )
+    fixed = repair_distinct_order(sql)
+    assert fixed is not None
+    assert "ORDER BY" in fixed and "actor_id" not in fixed.split("ORDER BY")[1]
+    assert "a.last_name" in fixed.split("ORDER BY")[1]
+
+
+def test_repair_distinct_order_keeps_projected_and_noop() -> None:
+    sql = "SELECT DISTINCT name FROM t ORDER BY name LIMIT 10"
+    assert repair_distinct_order(sql) is None
+    assert repair_distinct_order("SELECT name FROM t ORDER BY id") is None
+
+
+def test_repair_distinct_order_keeps_aliased_source_expression() -> None:
+    """SELECT c.name AS category_name 的 ORDER BY c.name 仍合法,不得误删。"""
+    sql = "SELECT DISTINCT c.name AS category_name FROM t c ORDER BY c.name, c.category_id LIMIT 10"
+    fixed = repair_distinct_order(sql)
+    assert fixed is not None
+    order = fixed.split("ORDER BY")[1]
+    assert "c.name" in order and "category_id" not in order
+
+
+def test_repair_distinct_order_removes_empty_order() -> None:
+    fixed = repair_distinct_order("SELECT DISTINCT name FROM t ORDER BY id LIMIT 10")
+    assert fixed is not None and "ORDER BY" not in fixed
+
+
+def test_repair_distinct_order_skips_star_projection() -> None:
+    """星号投影列集不可枚举;ORDER BY 可能合法,不能按普通 DISTINCT 删键。"""
+    assert repair_distinct_order("SELECT DISTINCT * FROM t ORDER BY id LIMIT 10") is None
+    assert repair_distinct_order("SELECT DISTINCT a.* FROM t a ORDER BY a.id LIMIT 10") is None
+
+
+def test_repair_distinct_order_skips_distinct_on() -> None:
+    """DISTINCT ON 的 ORDER BY 决定每组保留哪一行,删键会改变结果。"""
+    sql = "SELECT DISTINCT ON (a.id) a.id, a.name FROM t a ORDER BY a.id, a.updated_at LIMIT 10"
+    assert repair_distinct_order(sql) is None
+
+
+def test_validate_autofixes_distinct_order() -> None:
+    """DISTINCT 排序键不在投影内时,validate 自动删键后再执行。"""
+    sql = "SELECT DISTINCT name FROM sakila.actor ORDER BY actor_id LIMIT 10"
+    out = nodes.validate(
+        {
+            "trace_id": "t",
+            "tenant_key": "sakila",
+            "question": "演员姓名",
+            "history": [],
+            "datasource_key": "sakila",
+            "generated_sql": sql,
+        }
+    )
+    assert cast("nodes.ValidationResult", out["validation"]).passed is True
+    fixed = cast("str", out["generated_sql"])
+    assert "ORDER BY" not in fixed
+
+
+def _join_key_graph() -> SchemaGraph:
+    return SchemaGraph(
+        tables=(
+            _table(
+                "products",
+                [("product_id", "text"), ("product_category_name", "text")],
+                ["product_id"],
+                "dimension",
+            ),
+            _table(
+                "category_translation",
+                [
+                    ("product_category_name", "text"),
+                    ("product_category_name_english", "text"),
+                ],
+                ["product_category_name"],
+                "dimension",
+            ),
+        ),
+        foreign_keys=(),
+        complete=True,
+    )
+
+
+def test_join_identifier_to_descriptor_without_relation_is_rejected() -> None:
+    bad = (
+        "SELECT COUNT(*) FROM sakila.products p"
+        " JOIN sakila.category_translation c"
+        " ON p.product_id = c.product_category_name"
+    )
+    result = validate_semantics(bad, _join_key_graph(), "每个品类的商品数")
+    assert not result.passed
+    assert any(v.category == "JOIN_KEY_MISMATCH" for v in result.violations)
+    good = (
+        "SELECT COUNT(*) FROM sakila.products p"
+        " JOIN sakila.category_translation c"
+        " ON p.product_category_name = c.product_category_name"
+    )
+    assert validate_semantics(good, _join_key_graph(), "每个品类的商品数").passed
+
+
+def test_ranking_question_requires_order_by() -> None:
+    bad = validate_semantics(
+        "SELECT rental_id FROM sakila.rental LIMIT 5",
+        _graph(),
+        "租金最高的5条租赁",
+    )
+    assert any(v.category == "RANKING_FILTER_MISSING" for v in bad.violations)
+    good = validate_semantics(
+        "SELECT rental_id FROM sakila.rental ORDER BY rental_id LIMIT 5",
+        _graph(),
+        "租金最高的5条租赁",
+    )
+    assert good.passed
+
+
+def test_sort_key_count_guard_requires_all_requested_keys() -> None:
+    base = (
+        "SELECT p.product_id, c.product_category_name"
+        " FROM sakila.products p"
+        " JOIN sakila.category_translation c"
+        " ON p.product_category_name = c.product_category_name"
+    )
+    bad = validate_semantics(
+        base + " ORDER BY p.product_id LIMIT 10",
+        _join_key_graph(),
+        "按分类名和商品ID排序，查询前10条",
+    )
+    assert any(v.category == "SORT_KEYS_MISSING" for v in bad.violations)
+    good = validate_semantics(
+        base + " ORDER BY c.product_category_name, p.product_id LIMIT 10",
+        _join_key_graph(),
+        "按分类名和商品ID排序，查询前10条",
+    )
+    assert good.passed
+    one = validate_semantics(
+        base + " ORDER BY p.product_id LIMIT 10",
+        _join_key_graph(),
+        "按商品ID排序，查询前10条",
+    )
+    assert one.passed
+
+
 def test_validate_uses_full_graph_for_unrecalled_columns() -> None:
     """召回提示可裁剪,但语义预检不能放过未召回真实表的坏列。"""
     sql = (
@@ -566,7 +711,7 @@ def test_category_bridge_is_not_attribution_bypass() -> None:
         " JOIN sakila.category c ON fc.category_id = c.category_id"
         " GROUP BY f.title, c.name"
     )
-    verdict = validate_semantics(sql, _bridge_graph(), "前5部电影分别属于哪个分类")
+    verdict = validate_semantics(sql, _bridge_graph(), "每部电影分别属于哪个分类")
     assert verdict.passed is True, verdict.violations
 
 
@@ -593,7 +738,7 @@ def test_unknown_role_bridge_is_not_attribution_bypass() -> None:
         " JOIN sakila.category c ON fc.category_id = c.category_id"
         " GROUP BY f.title, c.name"
     )
-    verdict = validate_semantics(sql, graph, "前5部电影分别属于哪个分类")
+    verdict = validate_semantics(sql, graph, "每部电影分别属于哪个分类")
     assert verdict.passed is True, verdict.violations
 
 

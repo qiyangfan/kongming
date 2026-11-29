@@ -28,6 +28,16 @@ from kongming_agent.schemagraph import (
     path_tables,
 )
 from kongming_agent.sqlbridge import bridge_join_only_links_base
+from kongming_agent.sqlprecheck import (
+    CATEGORY_JOIN_KEY,
+    CATEGORY_RANKING,
+    CATEGORY_SORT_KEYS,
+    join_key_violations,
+    mentioned_in_question,
+    option_label,
+    ranking_violations,
+    sort_key_violations,
+)
 
 CATEGORY_TABLE = "TABLE_NOT_IN_GRAPH"
 CATEGORY_COLUMN = "COLUMN_NOT_IN_GRAPH"
@@ -73,6 +83,12 @@ _GUIDANCE = {
         "基表到目标维度有直接外键路径时不要经另一事件/金额表内连接桥接;"
         "直接关联基表外键;确需保留无匹配行时用 LEFT JOIN 并披露空维度"
     ),
+    CATEGORY_JOIN_KEY: (
+        "JOIN 两侧必须是同一业务键(同名列或已知关系中的键);"
+        "先关联承载该键的实体表,再取字典/翻译表的名称或描述列"
+    ),
+    CATEGORY_SORT_KEYS: "问句点名的多个排序键必须全部写入 ORDER BY,顺序与问句一致",
+    CATEGORY_RANKING: "问句含排名条件时先用 ORDER BY + LIMIT 取排名集合,再关联维度",
 }
 
 
@@ -130,6 +146,12 @@ def validate_semantics(sql: str, graph: SchemaGraph, question: str) -> SemanticG
     counts = _check_counts(facts)
     _check_amount_time(facts, question)
     _check_attribution(facts, question, counts=counts)
+    for category, detail in (
+        *join_key_violations(facts),
+        *sort_key_violations(facts, question),
+        *ranking_violations(facts, question),
+    ):
+        facts.add(category, detail)
     return SemanticGuardResult(passed=not facts.violations, violations=tuple(facts.violations))
 
 
@@ -552,7 +574,11 @@ def _check_attribution(facts: _QueryFacts, question: str, *, counts: dict[TableK
     for event in events:
         for other in sorted(facts.tables):
             other_table = facts.graph.table(other)
-            if other == event or other_table is None or _mentioned(question, other_table):
+            if (
+                other == event
+                or other_table is None
+                or mentioned_in_question(question, other_table)
+            ):
                 continue
             # 角色未知的关联表可能是桥也可能是绕行,证据不足不做猜测性拒绝
             if other_table.role == ROLE_UNKNOWN:
@@ -700,7 +726,7 @@ def _bridge_candidate_for_join(
     bridge_table = facts.graph.table(bridge_key)
     if bridge_table is None or bridge_table.role not in (ROLE_EVENT, ROLE_AMOUNT):
         return None
-    if _mentioned(question, bridge_table) or _used_outside_joins(facts, bridge_key):
+    if mentioned_in_question(question, bridge_table) or _used_outside_joins(facts, bridge_key):
         return None
     for fk in facts.graph.outgoing(bridge_key):
         target = facts.graph.table(fk.target_key)
@@ -836,15 +862,6 @@ def _column_used(facts: _QueryFacts, key: TableKey, names: Sequence[str]) -> boo
     return False
 
 
-def _mentioned(question: str, table: object) -> bool:
-    text = question.lower()
-    for attr in ("table_name", "comment"):
-        value = str(getattr(table, attr, "") or "").strip().lower()
-        if len(value) >= 2 and value in text:
-            return True
-    return False
-
-
 def _basis_labels(graph: SchemaGraph) -> tuple[set[str], set[str]]:
     """事件表/金额表的时间口径标签,全部取自表名、注释与时间列元数据。
 
@@ -954,14 +971,9 @@ def time_basis_clarification(question: str, graph: SchemaGraph) -> str | None:
     event_time = _temporal_labels(event_tables)
     amount_time = _temporal_labels(amount_tables)
     return (
-        f"请确认时间口径：按{_option_label(event_name)}（{event_time}）统计，"
-        f"还是按{_option_label(amount_name)}（{amount_time}）统计？"
+        f"请确认时间口径：按{option_label(event_name)}（{event_time}）统计，"
+        f"还是按{option_label(amount_name)}（{amount_time}）统计？"
     )
-
-
-def _option_label(label: str) -> str:
-    """英文表名与中文之间留空格,避免名称粘连。"""
-    return f" {label}" if label.isascii() else label
 
 
 def _table_label(table: GraphTable) -> str:

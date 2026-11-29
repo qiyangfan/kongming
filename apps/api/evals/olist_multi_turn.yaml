@@ -54,3 +54,21 @@
       gold_sql: SELECT order_id, SUM(freight_value) FROM tenant_olist.order_items GROUP BY order_id ORDER BY SUM(freight_value) DESC, order_id LIMIT 10
     - question: 这些订单的支付总金额是多少
       gold_sql: SELECT SUM(payment_value) FROM tenant_olist.order_payments WHERE order_id IN (SELECT order_id FROM tenant_olist.order_items GROUP BY order_id ORDER BY SUM(freight_value) DESC, order_id LIMIT 10)
+
+- id: olist_struct_mt_001
+  category: multi_turn
+  # 在上一轮分组聚合结果上追加 HAVING 过滤。
+  turns:
+    - question: 统计每个州的客户数,按客户数降序、州升序排列
+      gold_sql: SELECT c.customer_state, COUNT(*) AS customer_count FROM tenant_olist.customers c GROUP BY c.customer_state ORDER BY customer_count DESC, c.customer_state
+    - question: 只看客户数超过5000的州
+      gold_sql: SELECT c.customer_state, COUNT(*) AS customer_count FROM tenant_olist.customers c GROUP BY c.customer_state HAVING COUNT(*)>5000 ORDER BY customer_count DESC, c.customer_state
+
+- id: olist_struct_mt_002
+  category: multi_turn
+  # 后续操作只统计上一轮前 5 个州的订单总数。
+  turns:
+    - question: 统计订单数最多的前5个州,返回州和订单数,按订单数降序、州升序排列
+      gold_sql: SELECT c.customer_state, COUNT(*) AS order_count FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id GROUP BY c.customer_state ORDER BY order_count DESC, c.customer_state LIMIT 5
+    - question: 这些州的订单总数是多少
+      gold_sql: SELECT COUNT(*) AS order_count FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id WHERE c.customer_state IN (SELECT c2.customer_state FROM tenant_olist.orders o2 JOIN tenant_olist.customers c2 ON o2.customer_id=c2.customer_id GROUP BY c2.customer_state ORDER BY COUNT(*) DESC, c2.customer_state LIMIT 5)

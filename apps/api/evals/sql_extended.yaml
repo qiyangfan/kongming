@@ -1,0 +1,238 @@
+# 2026-11-28 固化扩展题:此前仅在临时脚本中运行的 22 道题(sakila 10/olist 12)。
+# 生成方式=知识面候选+gold 直连执行+规范校验+人工消歧;已随全量评估复跑。
+- id: sakila_ext_001
+  question: 查询所有影片的片名、分级和发行年份，仅返回分级为'PG-13'或'R'的影片，并按片名升序排列（片名相同按影片ID升序），最多100条。
+  gold_sql: SELECT title, rating, release_year FROM tenant_sakila.film WHERE rating
+    IN ('PG-13', 'R') ORDER BY title ASC, film_id ASC LIMIT 100
+  expected_tables:
+    - film
+  category: single_table
+  tenant: sakila
+- id: sakila_ext_002
+  question: 获取所有国家的名称及其最后更新时间，按国家名称升序排列（同名按国家ID升序），结果限制为100条。
+  gold_sql: SELECT country, last_update FROM tenant_sakila.country ORDER BY country
+    ASC, country_id ASC LIMIT 100
+  expected_tables:
+    - country
+  category: single_table
+  tenant: sakila
+- id: sakila_ext_003
+  question: 统计每个国家的城市数量，并按城市数量降序排列（数量相同按国家ID升序），只显示前5个国家。
+  gold_sql: SELECT c.country, COUNT(ci.city_id) AS city_count FROM tenant_sakila.country
+    c JOIN tenant_sakila.city ci ON c.country_id = ci.country_id GROUP BY c.country_id,
+    c.country ORDER BY city_count DESC, c.country_id LIMIT 5;
+  expected_tables:
+    - country
+    - city
+  category: aggregate
+  tenant: sakila
+- id: sakila_ext_004
+  question: 计算每部影片的演员人数，并找出演员人数最多的前10部影片的片名和演员数（人数相同按影片ID升序）。
+  gold_sql: SELECT f.title, COUNT(fa.actor_id) AS actor_count FROM tenant_sakila.film
+    f JOIN tenant_sakila.film_actor fa ON f.film_id = fa.film_id GROUP BY f.film_id,
+    f.title ORDER BY actor_count DESC, f.film_id LIMIT 10;
+  expected_tables:
+    - film
+    - film_actor
+  category: aggregate
+  tenant: sakila
+- id: sakila_ext_005
+  question: 统计每个门店的活跃客户数量（activebool为true），并按数量降序排列（数量相同按门店ID升序），只显示前3个门店。
+  gold_sql: SELECT s.store_id, COUNT(c.customer_id) AS active_customer_count FROM
+    tenant_sakila.store s JOIN tenant_sakila.customer c ON s.store_id = c.store_id
+    WHERE c.activebool = true GROUP BY s.store_id ORDER BY active_customer_count DESC,
+    s.store_id LIMIT 3;
+  expected_tables:
+    - store
+    - customer
+  category: aggregate
+  tenant: sakila
+- id: sakila_ext_006
+  question: 查询所有评级为'PG-13'且片长超过120分钟的影片名称、评级和时长，并按时长降序、film_id升序排列，结果限制为100条。
+  gold_sql: SELECT title, rating, length FROM tenant_sakila.film WHERE rating = 'PG-13'
+    AND length > 120 ORDER BY length DESC, film_id ASC LIMIT 100
+  expected_tables:
+    - film
+  category: filter
+  tenant: sakila
+- id: sakila_ext_007
+  question: 查询每个城市的国家名称，仅显示城市名和国家名，并按城市名升序排列（同名按城市ID升序），结果限制为100条。
+  gold_sql: SELECT ci.city, co.country FROM tenant_sakila.city ci JOIN tenant_sakila.country
+    co ON ci.country_id = co.country_id ORDER BY ci.city, ci.city_id LIMIT 100
+  expected_tables:
+    - city
+    - country
+  category: join_2table
+  tenant: sakila
+- id: sakila_ext_008
+  question: 找出所有支付金额超过6.00美元的付款记录，返回客户姓名、员工姓名、付款金额和付款时间，并按付款时间倒序排列（时间相同按付款ID升序），结果限制为100条。
+  gold_sql: SELECT cu.first_name AS customer_first_name, cu.last_name AS customer_last_name,
+    st.first_name AS staff_first_name, st.last_name AS staff_last_name, p.amount,
+    p.payment_date FROM tenant_sakila.payment p JOIN tenant_sakila.customer cu ON
+    p.customer_id = cu.customer_id JOIN tenant_sakila.staff st ON p.staff_id = st.staff_id
+    WHERE p.amount > 6.00 ORDER BY p.payment_date DESC, p.payment_id LIMIT 100
+  expected_tables:
+    - payment
+    - customer
+    - staff
+  category: join_2table
+  tenant: sakila
+- id: sakila_ext_009
+  question: 列出所有活跃客户的姓名、他们所在城市的名称以及所属国家的名称，按客户姓氏升序排列（同姓按客户ID升序），结果限制为100条。
+  gold_sql: SELECT c.first_name, c.last_name, ci.city, co.country FROM tenant_sakila.customer
+    c JOIN tenant_sakila.address a ON c.address_id = a.address_id JOIN tenant_sakila.city
+    ci ON a.city_id = ci.city_id JOIN tenant_sakila.country co ON ci.country_id =
+    co.country_id WHERE c.activebool = true ORDER BY c.last_name, c.customer_id LIMIT
+    100
+  expected_tables:
+    - customer
+    - address
+    - city
+    - country
+  category: join_3table
+  tenant: sakila
+- id: sakila_ext_010
+  question: 找出所有出演过PG-13级影片的演员ID、姓名、影片标题及影片分类名称，结果按演员姓氏升序、影片标题升序排列（相同按演员ID升序），最多100条。
+  gold_sql: SELECT a.actor_id, a.first_name, a.last_name, f.title, cat.name FROM tenant_sakila.actor
+    a JOIN tenant_sakila.film_actor fa ON a.actor_id = fa.actor_id JOIN tenant_sakila.film
+    f ON fa.film_id = f.film_id JOIN tenant_sakila.film_category fc ON f.film_id =
+    fc.film_id JOIN tenant_sakila.category cat ON fc.category_id = cat.category_id
+    WHERE f.rating = 'PG-13' ORDER BY a.last_name, f.title, a.actor_id LIMIT 100
+  expected_tables:
+    - actor
+    - film_actor
+    - film
+    - film_category
+    - category
+  category: join_3table
+  tenant: sakila
+- id: olist_ext_001
+  question: 列出所有商品品类的葡萄牙语名称及其对应的英语翻译，按英语名称字母顺序排列（相同按葡萄牙语名称升序），结果限制为100条。
+  gold_sql: SELECT product_category_name, product_category_name_english FROM tenant_olist.category_translation
+    ORDER BY product_category_name_english, product_category_name LIMIT 100
+  expected_tables:
+    - category_translation
+  category: single_table
+  tenant: olist
+- id: olist_ext_002
+  question: 查询所有客户所在的城市和州代码，去除重复组合，并按州代码升序、城市名称升序排列，结果限制为100条。
+  gold_sql: SELECT DISTINCT customer_city, customer_state FROM tenant_olist.customers
+    ORDER BY customer_state, customer_city LIMIT 100
+  expected_tables:
+    - customers
+  category: single_table
+  tenant: olist
+- id: olist_ext_003
+  question: 统计每个商品品类（葡萄牙语）的商品数量，并按数量降序排列（数量相同按品类名升序），只显示前5个品类。
+  gold_sql: SELECT product_category_name, COUNT(*) AS product_count FROM tenant_olist.products
+    GROUP BY product_category_name ORDER BY product_count DESC, product_category_name
+    LIMIT 5
+  expected_tables:
+    - products
+  category: aggregate
+  tenant: olist
+- id: olist_ext_004
+  question: 计算每个州（customer_state）的客户总数，并按客户数从高到低排序（数量相同按州代码升序），仅返回客户数最多的3个州。
+  gold_sql: SELECT customer_state, COUNT(*) AS customer_count FROM tenant_olist.customers
+    GROUP BY customer_state ORDER BY customer_count DESC, customer_state LIMIT 3
+  expected_tables:
+    - customers
+  category: aggregate
+  tenant: olist
+- id: olist_ext_005
+  question: 统计每种支付方式（payment_type）在所有订单中出现的次数，并按次数降序排列（次数相同按支付方式升序），只显示前4种支付方式。
+  gold_sql: SELECT payment_type, COUNT(*) AS payment_count FROM tenant_olist.order_payments
+    GROUP BY payment_type ORDER BY payment_count DESC, payment_type LIMIT 4
+  expected_tables:
+    - order_payments
+  category: aggregate
+  tenant: olist
+- id: olist_ext_006
+  question: 查询所有订单状态为已取消（canceled）的订单ID、客户ID和下单时间，按下单时间升序排列（时间相同按订单ID升序），结果限制为100条。
+  gold_sql: SELECT order_id, customer_id, order_purchase_timestamp FROM tenant_olist.orders
+    WHERE order_status = 'canceled' ORDER BY order_purchase_timestamp, order_id LIMIT
+    100
+  expected_tables:
+    - orders
+  category: filter
+  tenant: olist
+- id: olist_ext_007
+  question: 找出所有使用信用卡（credit_card）支付且支付金额超过500的订单ID、支付方式和支付金额，按支付金额升序排列（金额相同按订单ID升序），结果限制为100条。
+  gold_sql: SELECT order_id, payment_type, payment_value FROM tenant_olist.order_payments
+    WHERE payment_type = 'credit_card' AND payment_value > 500 ORDER BY payment_value,
+    order_id LIMIT 100
+  expected_tables:
+    - order_payments
+  category: filter
+  tenant: olist
+- id: olist_ext_008
+  question: 列出所有评分低于3分的用户评价ID、对应订单ID、评分及评价标题，并按评价创建时间倒序排列（时间相同按评价ID升序），结果限制为100条。
+  gold_sql: SELECT review_id, order_id, review_score, review_comment_title FROM tenant_olist.order_reviews
+    WHERE review_score < 3 ORDER BY review_creation_date DESC, review_id LIMIT 100
+  expected_tables:
+    - order_reviews
+  category: filter
+  tenant: olist
+- id: olist_ext_009
+  question: 请列出所有订单中，客户所在州为SP且订单状态为delivered的商品品类（英语名称）及其对应订单数量，按订单数量降序排列（数量相同按品类名升序），结果限制为前10条。
+  gold_sql: SELECT ct.product_category_name_english, COUNT(*) AS order_count FROM
+    tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id = c.customer_id
+    JOIN tenant_olist.order_items oi ON o.order_id = oi.order_id JOIN tenant_olist.products
+    p ON oi.product_id = p.product_id JOIN tenant_olist.category_translation ct ON
+    p.product_category_name = ct.product_category_name WHERE c.customer_state = 'SP'
+    AND o.order_status = 'delivered' GROUP BY ct.product_category_name_english ORDER
+    BY order_count DESC, ct.product_category_name_english LIMIT 10
+  expected_tables:
+    - orders
+    - customers
+    - order_items
+    - products
+    - category_translation
+  category: join_3table
+  tenant: olist
+- id: olist_ext_010
+  question: 请列出所有评价分数低于3分的订单中，对应客户的所在城市和州代码，并统计每个城市-州组合的低分评价数量，按数量降序排列（数量相同按城市、州升序），结果限制为前10条。
+  gold_sql: SELECT c.customer_city, c.customer_state, COUNT(*) AS low_score_count
+    FROM tenant_olist.order_reviews orv JOIN tenant_olist.orders o ON orv.order_id
+    = o.order_id JOIN tenant_olist.customers c ON o.customer_id = c.customer_id WHERE
+    orv.review_score < 3 GROUP BY c.customer_city, c.customer_state ORDER BY low_score_count
+    DESC, c.customer_city, c.customer_state LIMIT 10
+  expected_tables:
+    - order_reviews
+    - orders
+    - customers
+  category: join_3table
+  tenant: olist
+- id: olist_ext_011
+  question: 请找出所有由圣保罗州（SP）客户下单、商品属于英语品类名为'bed_bath_table'、且卖家也位于圣保罗州（SP）的订单明细，返回订单ID、订单明细ID、客户城市、商品英语品类名、卖家城市，并按订单ID、订单明细ID升序排列，结果限制为100条。
+  gold_sql: SELECT o.order_id, oi.order_item_id, c.customer_city, ct.product_category_name_english,
+    s.seller_city FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id
+    JOIN tenant_olist.order_items oi ON o.order_id=oi.order_id JOIN tenant_olist.products
+    p ON oi.product_id=p.product_id JOIN tenant_olist.category_translation ct ON p.product_category_name=ct.product_category_name
+    JOIN tenant_olist.sellers s ON oi.seller_id=s.seller_id WHERE c.customer_state='SP'
+    AND ct.product_category_name_english='bed_bath_table' AND s.seller_state='SP'
+    ORDER BY o.order_id, oi.order_item_id LIMIT 100
+  expected_tables:
+    - orders
+    - customers
+    - order_items
+    - products
+    - category_translation
+    - sellers
+  category: join_3table
+  tenant: olist
+- id: olist_ext_012
+  question: 请统计每个州（customer_state）中，客户所在城市与卖家所在城市相同、且订单状态为'canceled'的订单数量，返回州代码、城市名称和订单数，并按订单数降序排列（数量相同按州代码升序），结果限制为100条。
+  gold_sql: SELECT c.customer_state, c.customer_city, COUNT(*) AS canceled_order_count
+    FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id = c.customer_id
+    JOIN tenant_olist.order_items oi ON o.order_id = oi.order_id JOIN tenant_olist.sellers
+    s ON oi.seller_id = s.seller_id WHERE o.order_status = 'canceled' AND c.customer_city
+    = s.seller_city GROUP BY c.customer_state, c.customer_city ORDER BY canceled_order_count
+    DESC, c.customer_state LIMIT 100
+  expected_tables:
+    - orders
+    - customers
+    - order_items
+    - sellers
+  category: join_3table
+  tenant: olist

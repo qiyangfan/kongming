@@ -9,6 +9,7 @@ def test_doc_answer_routing() -> None:
     from kongming_agent.graph.nodes import is_knowledge_intent, route_after_retrieve
 
     assert is_knowledge_intent("退货政策是什么")
+    assert is_knowledge_intent("静态 Pod 与 DaemonSet 的管理方式有何区别")
     assert not is_knowledge_intent("有多少部电影")
     state: AgentState = {
         "trace_id": "t",
@@ -84,6 +85,39 @@ async def test_doc_answer_node_terminal() -> None:
     assert execution.rows == []
     assert "7 天内" in cast("str", out["summary"])
     assert "generated_sql" not in out
+
+
+async def test_doc_answer_data_fallback_without_source_is_no_data() -> None:
+    """data 意图在无表结构时回退文档,但文档无任何可引用来源时必须保留
+    NO_DATA——不能把「未提及」包装成成功终态,否则负例会穿透。"""
+    from kongming_agent import deps
+    from kongming_agent.graph import nodes
+
+    class _Llm:
+        async def chat(self, system, user, **kw):  # type: ignore[no-untyped-def]
+            return "文档中未提及相关内容。"
+
+    class _Api:
+        pass
+
+    old_llm, old_api = deps.get_llm, deps.get_api
+    deps.get_llm = _Llm  # type: ignore[assignment]
+    deps.get_api = _Api  # type: ignore[assignment]
+    try:
+        out = await nodes.doc_answer(
+            {
+                "trace_id": "t",
+                "tenant_key": "default",
+                "question": "租赁次数最多的前5位客户是谁",
+                "intent": "data",
+                "schema_hint": "",
+                "doc_hints": [{"source_ref": "公告.md §1", "content": "门店营业时间"}],
+            }
+        )
+    finally:
+        deps.get_llm, deps.get_api = old_llm, old_api  # type: ignore[assignment]
+    assert out["end_reason"] == "no_data"
+    assert "execution" not in out
 
 
 async def test_doc_answer_attachments_use_raw_question() -> None:

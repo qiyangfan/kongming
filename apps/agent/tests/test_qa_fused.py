@@ -158,7 +158,7 @@ async def test_route_intent_config_defaults() -> None:
     from kongming_agent.settings import Settings
 
     settings = Settings()
-    assert settings.intent_route_timeout_sec == 3.0
+    assert settings.intent_route_timeout_sec == 8.0
     assert settings.intent_route_min_confidence == 0.7
 
 
@@ -199,6 +199,39 @@ def test_route_data_attachment_rule_kept() -> None:
     )
     assert route_after_retrieve(attached) == "doc_answer"
     assert route_after_retrieve(_state(intent="data")) == "generate"
+
+
+def test_route_data_empty_schema_doc_fallback() -> None:
+    """数据态但无表结构时，文档命中是唯一可答依据；显式 SQL 意图仍走生成。"""
+    doc = [{"source_ref": "券码.md §1", "content": "券码编号为 QS-SUMMER-24-03"}]
+    no_schema = _state(
+        intent="data",
+        schema_hint="",
+        doc_hints=doc,
+        question="夏季活动第三批券码的编号是什么",
+    )
+    assert route_after_retrieve(no_schema) == "doc_answer"
+    explicit_sql = _state(
+        intent="data",
+        schema_hint="",
+        doc_hints=doc,
+        question="查询表中第三批券码的编号",
+    )
+    assert route_after_retrieve(explicit_sql) == "generate"
+    with_schema = _state(
+        intent="data",
+        schema_hint="tenant_x.coupon(code)",
+        doc_hints=doc,
+        question="夏季活动第三批券码的编号是什么",
+    )
+    assert route_after_retrieve(with_schema) == "generate"
+    no_docs = _state(
+        intent="data",
+        schema_hint="",
+        doc_hints=[],
+        question="夏季活动第三批券码的编号是什么",
+    )
+    assert route_after_retrieve(no_docs) == "generate"
 
 
 def test_route_fallback_wordlist_verbatim() -> None:

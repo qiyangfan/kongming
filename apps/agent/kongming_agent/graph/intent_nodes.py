@@ -7,7 +7,11 @@ from typing import cast
 
 from kongming_agent import deps
 from kongming_agent.graph import slots
-from kongming_agent.graph.citations import sanitize_citations, surviving_markers
+from kongming_agent.graph.citations import (
+    build_citation_aliases,
+    sanitize_citations,
+    surviving_markers,
+)
 from kongming_agent.graph.dialogue import CHITCHAT_SEMANTIC_REPLY
 from kongming_agent.graph.doc_prompt import FUSED_ANSWER_SYSTEM, INTENT_ROUTE_SYSTEM
 from kongming_agent.graph.nodes import parse_summary_json
@@ -77,6 +81,9 @@ _CLARIFY_METRIC_SIGNALS = (
     "比例",
     "金额",
     "总额",
+    # 具体标识符是单一取值请求,不是缺少口径的统计问题;实测「券码编号」
+    # 被误判歧义后反问年份/租户,而文档已给出唯一编号。
+    "编号",
 )
 # 开放表述(看情况/分析趋势)保留澄清:此时缺的是口径而非指标词
 _CLARIFY_OPEN_SIGNALS = ("情况", "看看", "看一下", "分析", "怎么样", "如何", "表现", "趋势")
@@ -366,7 +373,7 @@ def _sanitize_fused(
     """确定性净化(零模型):合法键集=本节点下发父块集。"""
     legal_keys = [str(h.get("citation_key") or "") for h in doc_hints]
     legal_keys = [k for k in legal_keys if k]
-    sanitized = sanitize_citations(summary, legal_keys)
+    sanitized = sanitize_citations(summary, legal_keys, build_citation_aliases(doc_hints))
     by_key = {str(h.get("citation_key") or ""): h for h in doc_hints}
     if sanitized.stripped:
         emit_event(

@@ -1,0 +1,241 @@
+# 2026-11-29 结构型 SQL 题:窗口/CTE/HAVING/UNION/自连接/NULL/日期/百分比/相关子查询。
+# 每题 gold SQL 已直连执行并过规范校验(结果非空、≤1000 行、schema 限定、排序稳定)。
+- id: sakila_struct_001
+  question: 每个影片分类中片长最长的前 3 部影片，返回分类名、片名和片长，按分类名升序、片长降序、片名升序排列。
+  gold_sql: WITH ranked AS (SELECT c.name AS category_name, f.title, f.length, ROW_NUMBER()
+    OVER (PARTITION BY c.category_id ORDER BY f.length DESC, f.film_id) AS rn FROM
+    tenant_sakila.category c JOIN tenant_sakila.film_category fc ON c.category_id=fc.category_id
+    JOIN tenant_sakila.film f ON fc.film_id=f.film_id) SELECT category_name, title,
+    length FROM ranked WHERE rn<=3 ORDER BY category_name, length DESC, title
+  expected_tables:
+    - category
+    - film_category
+    - film
+  category: window
+  tenant: sakila
+- id: sakila_struct_002
+  question: 统计影片数量超过 60 部的分类，返回分类名和影片数量，按影片数量降序、分类名升序排列。
+  gold_sql: SELECT c.name, COUNT(*) AS film_count FROM tenant_sakila.category c JOIN
+    tenant_sakila.film_category fc ON c.category_id=fc.category_id GROUP BY c.name
+    HAVING COUNT(*)>60 ORDER BY film_count DESC, c.name
+  expected_tables:
+    - category
+    - film_category
+  category: having
+  tenant: sakila
+- id: sakila_struct_003
+  question: 找出租赁过最多不同影片的前 5 位客户，返回客户名、客户姓和影片种类数，按影片种类数降序、客户ID升序排列。
+  gold_sql: WITH customer_films AS (SELECT r.customer_id, COUNT(DISTINCT i.film_id)
+    AS film_count FROM tenant_sakila.rental r JOIN tenant_sakila.inventory i ON r.inventory_id=i.inventory_id
+    GROUP BY r.customer_id) SELECT c.first_name, c.last_name, cf.film_count FROM customer_films
+    cf JOIN tenant_sakila.customer c ON cf.customer_id=c.customer_id ORDER BY cf.film_count
+    DESC, c.customer_id LIMIT 5
+  expected_tables:
+    - rental
+    - inventory
+    - customer
+  category: cte
+  tenant: sakila
+- id: sakila_struct_004
+  question: 统计 2005 年每个月的租赁笔数，返回月份和笔数，按月份升序排列。
+  gold_sql: SELECT to_char(r.rental_date,'YYYY-MM') AS month, COUNT(*) AS rental_count
+    FROM tenant_sakila.rental r WHERE r.rental_date >= DATE '2005-01-01' AND r.rental_date
+    < DATE '2006-01-01' GROUP BY 1 ORDER BY 1
+  expected_tables:
+    - rental
+  category: date
+  tenant: sakila
+- id: sakila_struct_005
+  question: 统计每个门店经手员工所在城市的未归还租赁笔数，返回城市和未归还笔数，按未归还笔数降序、城市升序排列。
+  gold_sql: SELECT ci.city, COUNT(*) FILTER (WHERE r.return_date IS NULL) AS open_rentals
+    FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id=st.staff_id
+    JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address
+    a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id
+    GROUP BY ci.city ORDER BY open_rentals DESC, ci.city
+  expected_tables:
+    - rental
+    - staff
+    - store
+    - address
+    - city
+  category: null
+  tenant: sakila
+- id: sakila_struct_006
+  question: 列出演员和员工的姓名，并标注来源（演员/员工），返回名、姓和来源，按名升序、姓升序、来源升序排列。
+  gold_sql: SELECT first_name, last_name, '演员' AS source FROM tenant_sakila.actor
+    UNION ALL SELECT first_name, last_name, '员工' FROM tenant_sakila.staff ORDER BY
+    first_name, last_name, source
+  expected_tables:
+    - actor
+    - staff
+  category: union
+  tenant: sakila
+- id: sakila_struct_007
+  question: 按支付日期统计每日支付总额，并计算累计支付总额，返回日期、当日总额和累计总额，按日期升序排列。
+  gold_sql: WITH daily AS (SELECT DATE(payment_date) AS day, SUM(amount) AS day_total
+    FROM tenant_sakila.payment GROUP BY 1) SELECT day, day_total, SUM(day_total) OVER
+    (ORDER BY day) AS running_total FROM daily ORDER BY day
+  expected_tables:
+    - payment
+  category: window
+  tenant: sakila
+- id: sakila_struct_008
+  question: 统计每个门店收款员工所在城市的支付总额及其占全部支付总额的百分比（保留两位小数），返回城市、支付总额和占比，按支付总额降序、城市升序排列。
+  gold_sql: WITH store_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment
+    p JOIN tenant_sakila.staff s ON p.staff_id=s.staff_id JOIN tenant_sakila.store
+    st ON s.store_id=st.store_id JOIN tenant_sakila.address a ON st.address_id=a.address_id
+    JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city) SELECT city,
+    total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct FROM store_totals ORDER
+    BY total DESC, city
+  expected_tables:
+    - payment
+    - staff
+    - store
+    - address
+    - city
+  category: window
+  tenant: sakila
+- id: sakila_struct_009
+  question: 没有租过 Sports 分类影片的客户有多少位？
+  gold_sql: SELECT COUNT(*) AS customer_count FROM tenant_sakila.customer c WHERE
+    NOT EXISTS (SELECT 1 FROM tenant_sakila.rental r JOIN tenant_sakila.inventory
+    i ON r.inventory_id=i.inventory_id JOIN tenant_sakila.film_category fc ON i.film_id=fc.film_id
+    JOIN tenant_sakila.category cat ON fc.category_id=cat.category_id WHERE r.customer_id=c.customer_id
+    AND cat.name='Sports')
+  expected_tables:
+    - customer
+    - rental
+    - inventory
+    - film_category
+    - category
+  category: subquery
+  tenant: sakila
+- id: sakila_struct_010
+  question: 找出同姓演员对，返回姓氏、两位演员的完整姓名（名+空格+姓，单列），按姓氏升序、演员ID升序排列，最多 100 条。
+  gold_sql: SELECT a1.last_name, a1.first_name || ' ' || a1.last_name AS actor_1,
+    a2.first_name || ' ' || a2.last_name AS actor_2 FROM tenant_sakila.actor a1 JOIN
+    tenant_sakila.actor a2 ON a1.last_name=a2.last_name AND a1.actor_id<a2.actor_id
+    ORDER BY a1.last_name, a1.actor_id, a2.actor_id LIMIT 100
+  expected_tables:
+    - actor
+  category: self_join
+  tenant: sakila
+- id: sakila_struct_011
+  question: 统计每个门店中各影片分类的库存副本数量，返回门店ID、分类名和副本数量，按门店ID升序、副本数量降序、分类名升序排列；每个门店只保留副本数量最多的前
+    3 个分类。
+  gold_sql: WITH cat_stock AS (SELECT i.store_id, c.name AS category_name, COUNT(*)
+    AS copies FROM tenant_sakila.inventory i JOIN tenant_sakila.film_category fc ON
+    i.film_id=fc.film_id JOIN tenant_sakila.category c ON fc.category_id=c.category_id
+    GROUP BY i.store_id, c.category_id, c.name), ranked AS (SELECT store_id, category_name,
+    copies, ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY copies DESC, category_name)
+    AS rn FROM cat_stock) SELECT store_id, category_name, copies FROM ranked WHERE
+    rn<=3 ORDER BY store_id, copies DESC, category_name
+  expected_tables:
+    - inventory
+    - film_category
+    - category
+  category: window
+  tenant: sakila
+- id: sakila_struct_012
+  question: 查询每部影片的租赁次数，只保留租赁次数高于全部影片平均租赁次数的影片，返回片名和租赁次数，按租赁次数降序、片名升序排列，最多 100 条。
+  gold_sql: WITH film_rentals AS (SELECT f.film_id, f.title, COUNT(r.rental_id) AS
+    rental_count FROM tenant_sakila.film f LEFT JOIN tenant_sakila.inventory i ON
+    f.film_id=i.film_id LEFT JOIN tenant_sakila.rental r ON i.inventory_id=r.inventory_id
+    GROUP BY f.film_id, f.title) SELECT title, rental_count FROM film_rentals WHERE
+    rental_count > (SELECT AVG(rental_count) FROM film_rentals) ORDER BY rental_count
+    DESC, title, film_id LIMIT 100
+  expected_tables:
+    - film
+    - inventory
+    - rental
+  category: cte
+  tenant: sakila
+- id: olist_struct_001
+  question: 每个州客户数最多的前 3 个城市，返回州、城市和客户数，按州升序、客户数降序、城市升序排列。
+  gold_sql: WITH city_counts AS (SELECT customer_state, customer_city, COUNT(*) AS
+    customer_count FROM tenant_olist.customers GROUP BY customer_state, customer_city),
+    ranked AS (SELECT customer_state, customer_city, customer_count, ROW_NUMBER()
+    OVER (PARTITION BY customer_state ORDER BY customer_count DESC, customer_city)
+    AS rn FROM city_counts) SELECT customer_state, customer_city, customer_count FROM
+    ranked WHERE rn<=3 ORDER BY customer_state, customer_count DESC, customer_city
+  expected_tables:
+    - customers
+  category: window
+  tenant: olist
+- id: olist_struct_002
+  question: 统计订单数超过 5000 的州，返回州和订单数，按订单数降序、州升序排列。
+  gold_sql: SELECT c.customer_state, COUNT(*) AS order_count FROM tenant_olist.orders
+    o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id GROUP BY c.customer_state
+    HAVING COUNT(*)>5000 ORDER BY order_count DESC, c.customer_state
+  expected_tables:
+    - orders
+    - customers
+  category: having
+  tenant: olist
+- id: olist_struct_003
+  question: 统计 2017 年每个月的订单数，返回月份和订单数，按月份升序排列。
+  gold_sql: SELECT to_char(o.order_purchase_timestamp,'YYYY-MM') AS month, COUNT(*)
+    AS order_count FROM tenant_olist.orders o WHERE o.order_purchase_timestamp >=
+    DATE '2017-01-01' AND o.order_purchase_timestamp < DATE '2018-01-01' GROUP BY
+    1 ORDER BY 1
+  expected_tables:
+    - orders
+  category: date
+  tenant: olist
+- id: olist_struct_004
+  question: 统计每个商品品类在订单明细中的商品件数（按订单明细行计数，不是商品种类数）和平均售价（保留两位小数），返回英文品类名、商品件数和平均售价，按商品件数降序、英文品类名升序排列，最多
+    100 条。
+  gold_sql: SELECT ct.product_category_name_english AS category, COUNT(*) AS item_count,
+    ROUND(AVG(oi.price),2) AS avg_price FROM tenant_olist.order_items oi JOIN tenant_olist.products
+    p ON oi.product_id=p.product_id JOIN tenant_olist.category_translation ct ON p.product_category_name=ct.product_category_name
+    GROUP BY ct.product_category_name_english ORDER BY item_count DESC, category LIMIT
+    100
+  expected_tables:
+    - order_items
+    - products
+    - category_translation
+  category: join_3table
+  tenant: olist
+- id: olist_struct_005
+  question: 列出客户城市和卖家城市的去重集合，返回城市名，按城市名升序排列，最多 100 条。
+  gold_sql: SELECT city FROM (SELECT customer_city AS city FROM tenant_olist.customers
+    UNION SELECT seller_city FROM tenant_olist.sellers) t ORDER BY city, LENGTH(city)
+    LIMIT 100
+  expected_tables:
+    - customers
+    - sellers
+  category: union
+  tenant: olist
+- id: olist_struct_006
+  question: 统计每个评分等级的评价数量，以及其中未填写评论标题的数量，返回评分、评价数和无标题数，按评分升序排列。
+  gold_sql: SELECT review_score, COUNT(*) AS review_count, COUNT(*) FILTER (WHERE
+    review_comment_title IS NULL OR TRIM(review_comment_title) = '') AS no_title_count
+    FROM tenant_olist.order_reviews GROUP BY review_score ORDER BY review_score
+  expected_tables:
+    - order_reviews
+  category: null
+  tenant: olist
+- id: olist_struct_007
+  question: 按订单购买月份统计订单数，并计算累计订单数和每月占全部订单的百分比（保留两位小数），返回月份、订单数、累计订单数和占比，按月份升序排列。
+  gold_sql: WITH monthly AS (SELECT to_char(order_purchase_timestamp,'YYYY-MM') AS
+    month, COUNT(*) AS order_count FROM tenant_olist.orders GROUP BY 1) SELECT month,
+    order_count, SUM(order_count) OVER (ORDER BY month) AS cumulative_orders, ROUND(100.0*order_count/SUM(order_count)
+    OVER (),2) AS pct FROM monthly ORDER BY month
+  expected_tables:
+    - orders
+  category: window
+  tenant: olist
+- id: olist_struct_008
+  question: 统计客户和卖家位于同一州的订单数量（同一订单只计一次），返回州和订单数，按订单数降序、州升序排列。
+  gold_sql: SELECT c.customer_state, COUNT(DISTINCT oi.order_id) AS order_count FROM
+    tenant_olist.order_items oi JOIN tenant_olist.orders o ON oi.order_id=o.order_id
+    JOIN tenant_olist.customers c ON o.customer_id=c.customer_id JOIN tenant_olist.sellers
+    s ON oi.seller_id=s.seller_id WHERE c.customer_state=s.seller_state GROUP BY c.customer_state
+    ORDER BY order_count DESC, c.customer_state
+  expected_tables:
+    - order_items
+    - orders
+    - customers
+    - sellers
+  category: join_3table
+  tenant: olist

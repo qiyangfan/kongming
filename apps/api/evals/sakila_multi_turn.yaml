@@ -55,3 +55,21 @@
       gold_sql: SELECT title FROM tenant_sakila.film ORDER BY film_id LIMIT 100
     - question: 只看时长超过120分钟的
       gold_sql: SELECT title FROM tenant_sakila.film WHERE length > 120 ORDER BY film_id LIMIT 100
+
+- id: sakila_struct_mt_001
+  category: multi_turn
+  # 修正上一轮筛选值,其余排序与上限不变。
+  turns:
+    - question: 查询评分是R的前100部影片标题,按影片ID升序排列
+      gold_sql: SELECT title FROM tenant_sakila.film WHERE rating='R' ORDER BY film_id LIMIT 100
+    - question: 把评分改成PG-13,其他条件不变
+      gold_sql: SELECT title FROM tenant_sakila.film WHERE rating='PG-13' ORDER BY film_id LIMIT 100
+
+- id: sakila_struct_mt_002
+  category: multi_turn
+  # 在上一轮时间范围与分组上追加聚合条件。
+  turns:
+    - question: 统计2005年每个月的租赁笔数,按月份升序排列
+      gold_sql: SELECT to_char(r.rental_date,'YYYY-MM') AS month, COUNT(*) AS rental_count FROM tenant_sakila.rental r WHERE r.rental_date >= DATE '2005-01-01' AND r.rental_date < DATE '2006-01-01' GROUP BY 1 ORDER BY 1
+    - question: 只看租赁笔数超过3000的月份
+      gold_sql: SELECT to_char(r.rental_date,'YYYY-MM') AS month, COUNT(*) AS rental_count FROM tenant_sakila.rental r WHERE r.rental_date >= DATE '2005-01-01' AND r.rental_date < DATE '2006-01-01' GROUP BY 1 HAVING COUNT(*)>3000 ORDER BY 1

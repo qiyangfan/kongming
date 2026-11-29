@@ -5,6 +5,7 @@ from typing import ClassVar
 import pytest
 
 from kongming_agent.graph.citations import (
+    build_citation_aliases,
     is_citation_key_shape,
     sanitize_citations,
     surviving_markers,
@@ -42,6 +43,13 @@ class TestSanitize:
         assert r.text == "答案一句【员工手册-A7F2】。"
         assert r.stripped == 0
         assert r.surviving_keys == ("员工手册-A7F2",)
+
+    def test_bare_hash_suffix_normalized_to_legal_key(self) -> None:
+        """模型只写 4 位后缀时,唯一命中合法键应归一,不能留下无来源标记。"""
+        r = sanitize_citations("答案一句【A7F2】。", self.LEGAL)
+        assert r.text == "答案一句【员工手册-A7F2】。"
+        assert r.surviving_keys == ("员工手册-A7F2",)
+        assert r.stripped == 0
 
     def test_no_ghost_between_text_and_surviving(self) -> None:
         """不变式:正文中每个键形态标记都必须是 surviving 中的合法键
@@ -83,6 +91,55 @@ class TestSanitize:
         r = sanitize_citations(src, self.LEGAL)
         assert r.text == src
         assert r.stripped == 0
+
+    def test_doc_and_section_title_alias_normalized(self) -> None:
+        """模型用文档名/章节标题代替引用键时,归一到对应父块键,避免无来源标记。"""
+        hints = [
+            {
+                "citation_key": "员工手册-A7F2",
+                "source_ref": "员工手册.md §2仓储与保管",
+                "content": "# 仓储与保管\n正文",
+            }
+        ]
+        aliases = build_citation_aliases(hints)
+        assert aliases["仓储与保管"] == "员工手册-A7F2"
+        assert aliases["员工手册"] == "员工手册-A7F2"
+        for src in ("答案【仓储与保管】。", "答案【# 仓储与保管】。", "答案【员工手册】。"):
+            r = sanitize_citations(src, self.LEGAL, aliases)
+            assert r.text == "答案【员工手册-A7F2】。"
+            assert r.surviving_keys == ("员工手册-A7F2",)
+            assert r.stripped == 0
+
+    def test_alias_does_not_swallow_plain_brackets(self) -> None:
+        """无别名命中的普通括号仍原样保留。"""
+        hints = [{"citation_key": "员工手册-A7F2", "source_ref": "员工手册.md §2仓储"}]
+        r = sanitize_citations("价格【含税】", self.LEGAL, build_citation_aliases(hints))
+        assert r.text == "价格【含税】"
+        assert r.surviving_keys == ()
+
+    def test_duplicate_section_title_not_aliased(self) -> None:
+        """同名章节出现在多个父块时不猜来源,避免标错文档。"""
+        hints = [
+            {"citation_key": "员工手册-A7F2", "source_ref": "员工手册.md §2租赁与逾期"},
+            {"citation_key": "运维手册-9F2E", "source_ref": "运维手册.md §2租赁与逾期"},
+        ]
+        aliases = build_citation_aliases(hints)
+        assert "租赁与逾期" not in aliases
+        assert aliases["员工手册"] == "员工手册-A7F2"
+
+    def test_non_markdown_document_name_strips_extension(self) -> None:
+        """PDF/DOCX/TXT 文档名也要能按去扩展名的标题别名归一。"""
+        for doc_name, key in (
+            ("设备手册.pdf", "设备手册-A7F2"),
+            ("设备手册.docx", "设备手册-B8E1"),
+            ("设备手册.txt", "设备手册-C9D0"),
+        ):
+            hints = [{"citation_key": key, "source_ref": f"{doc_name} §1押金"}]
+            aliases = build_citation_aliases(hints)
+            assert aliases["设备手册"] == key
+            r = sanitize_citations("答案【设备手册】。", [key], aliases)
+            assert r.text == f"答案【{key}】。"
+            assert r.surviving_keys == (key,)
 
     def test_empty_text(self) -> None:
         r = sanitize_citations("", self.LEGAL)

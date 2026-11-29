@@ -24,7 +24,7 @@ INTENT_ROUTE_SYSTEM = """你是问句意图分类器。判断用户问题应走�
 
 意图定义：
 - data：要求数据库计算、查询、统计、排名或列出数据，答案是一个数据结果。
-- knowledge：要求解释概念、政策、制度、流程或口径定义，答案在文档资料中，不需要查数。
+- knowledge：答案在文档资料中的问题——解释概念/机制/行为/配置项取值/规则/流程/政策/口径定义，或比较文档中两种做法、对象的区别、原因、风险；不需要对租户数据库做统计、查询、筛选或计算。即使问句含数量、比例、取值等词，只要问的是文档记载的事实或规则而非数据库结果，也判 knowledge。
 - fused：既要数据库取数、又要文档口径解释才能完整回答（典型形态：对某指标问「为什么」或问其口径是否符合规定）。
 - chitchat：完全不携带取数意图的寒暄、致谢、客套或闲聊（如「你好」「太感谢了」「在吗」）。判定口径必须严格：问题里只要含任何数据/知识诉求就不得判 chitchat。
 
@@ -36,6 +36,9 @@ subqueries 仅在 intent 为 knowledge 或 fused 且问题同时包含多个可�
 - 「上个月销售额是多少」→ data，ambiguous=false
 - 「销量前十的商品有哪些」→ data，ambiguous=false
 - 「退货政策是什么」→ knowledge，ambiguous=false
+- 「这个系统的配置项支持哪些取值」→ knowledge，ambiguous=false
+- 「这两种部署方式的区别是什么」→ knowledge，ambiguous=false
+- 「默认同步间隔是多少」→ knowledge，ambiguous=false（文档记载的常量）
 - 「上月退货率为什么升高」→ fused，ambiguous=false
 - 「太感谢了」「在吗」→ chitchat，ambiguous=false
 - 「帮我看看销售情况」（无历史）→ data，ambiguous=true，clarify_question=「想看哪个时间范围、哪个口径的销售数据？」

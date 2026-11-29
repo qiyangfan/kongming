@@ -96,13 +96,30 @@ def _split_top_level_commas(segment: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
+def _cte_names(sql: str) -> set[str]:
+    """收集 CTE 名(含 RECURSIVE 与逗号定义的后续 CTE);纯结构判定。"""
+    return {
+        m.group(1).lower()
+        for m in re.finditer(
+            r"(?:\bwith\s+(?:recursive\s+)?|,\s*)([a-zA-Z_][\w]*)\s+as\s*\(",
+            sql,
+            re.IGNORECASE,
+        )
+    }
+
+
 def check_schema_qualified(sql: str, schema: str) -> str | None:
-    """规范 7:所有 FROM/JOIN 表名显式 schema 限定(`schema.table`)。"""
+    """规范 7:所有 FROM/JOIN 表名显式 schema 限定(`schema.table`)。
+
+    CTE 名不是物理表,不要求 schema 前缀;其余未限定表仍拒绝。"""
     tables = re.findall(
         r"\b(?:from|join)\s+([a-zA-Z_][\w]*(?:\.[a-zA-Z_][\w]*)?)", sql, re.IGNORECASE
     )
+    cte_names = _cte_names(sql)
     for table in tables:
         if "." not in table:
+            if table.lower() in cte_names:
+                continue
             return f"表 {table} 未显式 schema 限定(gold 直连不设 search_path)"
         if table.split(".")[0].lower() != schema.lower():
             return f"表 {table} schema 与目标({schema})不一致"

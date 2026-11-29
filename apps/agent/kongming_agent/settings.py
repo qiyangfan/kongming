@@ -181,7 +181,7 @@ class Settings(BaseSettings):
     schema_prune_top_n: int = 12
 
     # 三态意图路由:LLM 判定超时/失败/低置信即回退规则词表
-    intent_route_timeout_sec: float = 3.0
+    intent_route_timeout_sec: float = 8.0
     intent_route_min_confidence: float = 0.7
 
     # 出站韧性:瞬时故障重试与单层降级。attempt 预算按上层

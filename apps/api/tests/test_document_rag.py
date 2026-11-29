@@ -1,7 +1,10 @@
 """文档 RAG 测试:分块/上传幂等/检索隔离/知识分流两路。"""
 # pyright: reportPrivateUsage=false
 
+import io
+
 import pytest
+from fastapi import UploadFile
 from httpx import AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,6 +95,20 @@ async def test_upload_and_idempotent(client: AsyncClient, session: AsyncSession)
     r2 = await client.get("/system/document/documents?datasource_key=default", headers=headers)
     assert r2.status_code == 200
     assert any(d["doc_name"] == "退货政策.md" for d in r2.json())
+
+
+async def test_document_upload_uses_binary_limit_for_pdf() -> None:
+    """PDF/DOCX 走二进制分档;不能因扩展名比较漏点号退回文本 1MB 上限。"""
+    from kongming.rag.router import _read_doc_upload
+
+    settings = get_settings()
+    if settings.rag_binary_upload_max_bytes <= settings.rag_text_upload_max_bytes:
+        pytest.skip("当前配置未把二进制上限设得高于文本上限")
+    payload = b"%PDF-1.4" + b"0" * (settings.rag_text_upload_max_bytes + 1)
+    upload = UploadFile(file=io.BytesIO(payload), filename="large.pdf")
+    doc_name, content = await _read_doc_upload(upload)
+    assert doc_name == "large.pdf"
+    assert len(content) == len(payload)
 
 
 async def test_upload_bad_type_400(client: AsyncClient, session: AsyncSession) -> None:

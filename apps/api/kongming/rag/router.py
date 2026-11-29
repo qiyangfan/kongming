@@ -797,7 +797,7 @@ async def _read_doc_upload(file: UploadFile) -> tuple[str, bytes]:
         raise HTTPException(status_code=400, detail="不支持的文件类型(md/txt/pdf/docx)") from None
     max_bytes = (
         settings.rag_binary_upload_max_bytes
-        if ext in ("pdf", "docx")
+        if ext in (".pdf", ".docx")
         else settings.rag_text_upload_max_bytes
     )
     content = await file.read(max_bytes + 1)

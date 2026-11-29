@@ -11,6 +11,7 @@ from typing import Any, cast
 import pytest
 import yaml
 
+from kongming.feedback.models import extract_table_names
 from kongming.rag.chunker import chunk_document
 
 _EVALS = Path(__file__).resolve().parent.parent / "evals"
@@ -133,6 +134,33 @@ def test_retrieval_scale_v1_strips_store_names() -> None:
     assert len(_questions(_RETRIEVAL / "retrieval_scale_v1.yaml")) == len(
         _questions(_RETRIEVAL / "retrieval_scale.yaml")
     )
+
+
+def test_sql_dataset_expected_tables_match_gold() -> None:
+    """单轮 gold 的表集必须与 expected_tables 同口径,否则表召回指标会失真。"""
+    problems: list[str] = []
+    for path in sorted(_EVALS.glob("*.yaml")):
+        loaded = cast("object", yaml.safe_load(path.read_text(encoding="utf-8")) or [])
+        if not isinstance(loaded, list):
+            continue
+        for raw in cast("list[object]", loaded):
+            if not isinstance(raw, dict):
+                continue
+            case = cast("dict[str, Any]", raw)
+            if "gold_sql" not in case:
+                continue
+            expected = {
+                str(name).split(".")[-1].lower()
+                for name in cast("list[object]", case.get("expected_tables") or [])
+            }
+            gold_tables, parse_error = extract_table_names(str(case["gold_sql"]))
+            actual = {name.split(".")[-1].lower() for name in gold_tables}
+            if parse_error or expected != actual:
+                problems.append(
+                    f"{path.name}:{case.get('id')} expected={sorted(expected)} "
+                    f"actual={sorted(actual)} parse_error={parse_error}"
+                )
+    assert problems == []
 
 
 def test_k8s_multihop_spans_distinct_parents() -> None:

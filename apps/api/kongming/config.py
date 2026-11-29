@@ -177,6 +177,15 @@ class Settings(BaseSettings):
     # rag 上传上限:文本类/PDF·Word 分档字节上限
     rag_text_upload_max_bytes: int = Field(default=1024 * 1024, ge=1024)
     rag_binary_upload_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
+    # 扫描件 PDF 的 OCR 回退(无文本层或文本层过短时才触发):依赖系统
+    # pdftoppm+tesseract。页数超限/总预算超时/工具缺失/空结果均显式失败,
+    # 不把空文本或不可用文本当成功上传。
+    doc_ocr_enabled: bool = True
+    doc_ocr_langs: str = "chi_sim+eng"
+    doc_ocr_max_pages: int = Field(default=20, ge=1, le=100)
+    doc_ocr_dpi: int = Field(default=200, ge=100, le=400)
+    doc_ocr_timeout_sec: float = Field(default=60.0, ge=5.0, le=300.0)
+    doc_ocr_min_chars: int = Field(default=20, ge=0)
     # embedding 维度:缓存/回调向量的程序防线——换模型未 bump 缓存版本时,
     # 旧维度向量命中会被拦为 EmbeddingError(降级),不再 500
     rag_embedding_dim: int = Field(default=2560, ge=1)

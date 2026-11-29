@@ -15,13 +15,18 @@ from kongming_agent import deps, numeric, sqlguard, sqlsemantic
 from kongming_agent.apiclient import MetricHit, RagContext, SchemaMeta
 from kongming_agent.graph import slots
 from kongming_agent.graph.budget import Segment, converge
-from kongming_agent.graph.citations import sanitize_citations
+from kongming_agent.graph.citations import build_citation_aliases, sanitize_citations
 from kongming_agent.graph.dialogue import (
     CHITCHAT_REPLIES,
     is_dialogue_reply,
     is_no_data_sentinel,
     note_dialogue_passthrough,
     reply_family,
+)
+from kongming_agent.graph.intent_words import (
+    is_knowledge_intent,
+    is_sql_intent,
+    is_strong_doc_intent,
 )
 from kongming_agent.graph.prompts import (
     SQL_GEN_SYSTEM,
@@ -53,6 +58,7 @@ from kongming_agent.schemagraph import (
     state_graph,
 )
 from kongming_agent.settings import Settings
+from kongming_agent.sqlprecheck import repair_distinct_order
 
 # 装配预算分段优先级(0=不可切;小者先裁)。schema/history 殿后(无表结构
 # = 无 SQL 可生成);relations/metric 先行(与表结构信息部分冗余)
@@ -554,11 +560,21 @@ def validate(state: AgentState) -> dict[str, object]:
     else:
         result = sqlguard.validate(sql)
         graph = state_graph(state.get("schema_graph"))
-        if result.passed and graph is not None and Settings().sql_semantic_guard:
-            early = semantic_guard(state, sql, graph)
-            if early is not None:
-                return early
+        if result.passed:
+            repaired = repair_distinct_order(sql)
+            if repaired is not None and repaired != sql:
+                sql = repaired
+                emit_event(
+                    "trace",
+                    {"node": "validate", "fields": {"kind": "distinct_order_autofix"}},
+                )
+            if graph is not None and Settings().sql_semantic_guard:
+                early = semantic_guard(state, sql, graph)
+                if early is not None:
+                    return early
     out: dict[str, object] = {"validation": result}
+    if sql != (state.get("generated_sql") or ""):
+        out["generated_sql"] = sql
     if not result.passed and result.permission_block:
         out["end_reason"] = "blocked"
         out["error"] = result.reason
@@ -612,59 +628,6 @@ def selfheal(state: AgentState) -> dict[str, object]:
 
 # ── 知识分流:意图词表 + doc_answer 节点 ──
 
-# 知识型意图词表(规则初判;误分流只影响答法无数据副作用,spec)
-KNOWLEDGE_INTENT_WORDS = (
-    "是什么",
-    "为什么",
-    "政策",
-    "流程",
-    "口径",
-    "定义",
-    "规范",
-    "制度",
-    "办法",
-    "怎么规定",
-)
-
-# 强文档意图词表——「是什么」是泛系系词,数据追问(「这些影片各自的
-# 分类是什么」)与文档问句同形;多轮会话在场时仅系词命中不分流(结构性
-# 条件替代指代词表,弱信号词表曾两次误伤的教训)
-DOC_STRONG_INTENT_WORDS = tuple(w for w in KNOWLEDGE_INTENT_WORDS if w != "是什么")
-
-# SQL 强意图词表用于识别明显的数据库查询请求，只收**几乎只在
-# 问库出现**的通用强信号;通用量词(多少/数量/平均/最高/哪个)不收。
-# 库名/表名/字段名不得作为意图信号:租户数据不可预设,意图由模型判定,
-# 词表只保留与数据源无关的 SQL 语义词。
-SQL_INTENT_WORDS = (
-    "数据",
-    "数据库",
-    "表里",
-    "表中",
-    "库中",
-    "统计",
-    "查询",
-    "列出",
-    "显示",
-    "排名",
-    "SQL",
-    "sql",
-)
-
-
-def is_knowledge_intent(question: str) -> bool:
-    """知识型意图规则判定(纯函数)。"""
-    return any(w in question for w in KNOWLEDGE_INTENT_WORDS)
-
-
-def is_strong_doc_intent(question: str) -> bool:
-    """强文档意图判定(纯函数)——泛系系词之外的显式文档词。"""
-    return any(w in question for w in DOC_STRONG_INTENT_WORDS)
-
-
-def is_sql_intent(question: str) -> bool:
-    """判断问题是否包含明确的数据库查询意图。"""
-    return any(w in question for w in SQL_INTENT_WORDS)
-
 
 def route_after_retrieve(state: AgentState) -> str:
     """融合和数据意图走 SQL 生成，知识意图有文档时直接回答；无意图时按词表与附件规则回退。"""
@@ -681,6 +644,15 @@ def route_after_retrieve(state: AgentState) -> str:
         route = "doc_answer" if doc_hints else "generate"
     elif intent == INTENT_DATA and state.get("has_attachments") and not is_sql_intent(question):
         # 意图判定看不到图片内容;有附件且无 SQL 强意图时按图片问答处理。
+        route = "doc_answer"
+    elif (
+        intent == INTENT_DATA
+        and doc_hints
+        and not (state.get("schema_hint") or "").strip()
+        and not is_sql_intent(question)
+    ):
+        # 数据源没有可用表结构时没有可生成的 SQL;文档命中是唯一可答依据。
+        # 显式 SQL 意图仍走 generate,保持原有 NO_DATA 收口。
         route = "doc_answer"
     elif intent is not None:  # 无附件的数据问题走 SQL 生成。
         route = "generate"
@@ -732,7 +704,7 @@ def _sanitize_doc_sources(
         return summary, []
     legal_keys = [str(h.get("citation_key") or "") for h in doc_hints]
     legal_keys = [k for k in legal_keys if k]
-    result = sanitize_citations(summary, legal_keys)
+    result = sanitize_citations(summary, legal_keys, build_citation_aliases(doc_hints))
     sources: list[dict[str, object]] = []
     by_key = {str(h.get("citation_key") or ""): h for h in doc_hints}
     for key in result.surviving_keys:
@@ -782,6 +754,17 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
     )
     summary = answer or "文档中未提及相关内容。"
     summary, sources = _sanitize_doc_sources(summary, doc_hints)
+    # data 意图原本要求取数;无表结构时才回退文档。文档若连一条可引用来源
+    # 都没有,说明它并未覆盖问题,不能把「未提及」包装成成功终态——保持
+    # 数据态 NO_DATA,避免负例/实体错配被文档兜底吞掉。
+    if (
+        state.get("intent") == INTENT_DATA
+        and not state.get("has_attachments")
+        and not (state.get("schema_hint") or "").strip()
+        and doc_hints
+        and not sources
+    ):
+        return {"end_reason": "no_data", "error": _NO_DATA_ERROR, "sources": []}
     return {
         "execution": ExecutionResult(verdict="PASS", columns=[], rows=[]),
         "summary": summary,
