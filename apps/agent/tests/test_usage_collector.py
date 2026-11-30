@@ -3,11 +3,8 @@
 # pyright: reportPrivateUsage=false
 # 测试惯例:复用 test_model_routing 的私有替身与 _settings(仓库测试约定,不改名)
 
-from kongming_agent.llm import (
-    LlmClient,
-    reset_usage_collector,
-    set_usage_collector,
-)
+from kongming_agent.llm import LlmClient
+from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from tests.test_model_routing import (
     _FakeClient,
     _FakeCompletions,
@@ -39,6 +36,7 @@ async def test_collector_present_collects_only() -> None:
     assert collector[0]["trace_id"] == "t1" and collector[0]["tenant_key"] == "sakila"
     # 补 status/latency_ms(采集补全;bot sink 侧同步透传)
     assert set(collector[0]) == {
+        "record_id",  # 稳定行 ID(API 幂等落库)
         "trace_id",
         "tenant_key",
         "model",
@@ -50,6 +48,7 @@ async def test_collector_present_collects_only() -> None:
         "status",
         "latency_ms",
         "protocol",  # 出站协议归因
+        "via",  # 出口归因
     }
 
 

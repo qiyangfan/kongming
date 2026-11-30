@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
@@ -24,7 +27,25 @@ _INTERNAL_TOKEN = os.getenv("KM_EVAL_INTERNAL_TOKEN") or os.getenv("KM_INTERNAL_
 FINGERPRINT_UNAVAILABLE = "指纹不可得"
 
 # 上次基线指纹(本地运行记录;KM_EVAL_BASELINE_FINGERPRINT 显式覆盖,供 CI 注入)
+# 文件为 JSON:{"fingerprint","latency_p95_ms","cost_per_case","currency","recorded_at"};
+# 旧裸指纹格式按「无基线」处理并提示迁移,不猜测解析(D4)。
 _BASELINE_PATH = EVAL_DIR / ".baseline_fingerprint"
+
+_BASELINE_LEGACY_HINT = (
+    "基线文件为旧裸指纹格式,已按「无基线」处理;下次运行结束后自动改写为 JSON"
+    "(含延迟/成本),不猜测解析旧值"
+)
+
+
+@dataclass(frozen=True)
+class BaselineRecord:
+    """本地基线记录:指纹为必需项,延迟/成本为可缺省观测字段。"""
+
+    fingerprint: str
+    latency_p95_ms: float | None = None
+    cost_per_case: float | None = None
+    currency: str | None = None
+    recorded_at: str | None = None
 
 
 def fetch_prompt_fingerprint(timeout: float = 5.0) -> str | None:
@@ -65,20 +86,86 @@ def format_cross_fingerprint_note(current: str | None, baseline: str | None) -> 
     return f"跨 prompt 版本,通过率不可直接比较(本次指纹 {current} vs 基线指纹 {baseline})"
 
 
-def load_baseline_fingerprint() -> str | None:
-    """上次基线指纹:KM_EVAL_BASELINE_FINGERPRINT 显式优先,否则读本地记录。"""
+def _optional_float(value: object) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(cast("float | int", value))
+    except (TypeError, ValueError):
+        return None
+
+
+def load_baseline_record() -> tuple[BaselineRecord | None, str | None]:
+    """读取上次基线:返回 (记录, 迁移提示);旧裸格式视为无基线并附带提示。"""
     env_fp = os.getenv("KM_EVAL_BASELINE_FINGERPRINT", "").strip()
     if env_fp:
-        return env_fp
+        return BaselineRecord(fingerprint=env_fp), None
     try:
         raw = _BASELINE_PATH.read_text(encoding="utf-8").strip()
     except OSError:
-        return None
-    return raw or None
+        return None, None
+    if not raw:
+        return None, None
+    try:
+        parsed: object = json.loads(raw)
+    except ValueError:
+        return None, _BASELINE_LEGACY_HINT
+    if not isinstance(parsed, dict):
+        return None, _BASELINE_LEGACY_HINT
+    payload = cast("dict[str, object]", parsed)
+    fingerprint = payload.get("fingerprint")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return None, _BASELINE_LEGACY_HINT
+    currency = payload.get("currency")
+    recorded_at = payload.get("recorded_at")
+    return (
+        BaselineRecord(
+            fingerprint=fingerprint,
+            latency_p95_ms=_optional_float(payload.get("latency_p95_ms")),
+            cost_per_case=_optional_float(payload.get("cost_per_case")),
+            currency=currency if isinstance(currency, str) else None,
+            recorded_at=recorded_at if isinstance(recorded_at, str) else None,
+        ),
+        None,
+    )
+
+
+def load_baseline_fingerprint() -> str | None:
+    """上次基线指纹:KM_EVAL_BASELINE_FINGERPRINT 显式优先,否则读本地记录。"""
+    record, _ = load_baseline_record()
+    return record.fingerprint if record is not None else None
+
+
+def save_baseline_record(
+    fingerprint: str | None,
+    *,
+    latency_p95_ms: float | None = None,
+    cost_per_case: float | None = None,
+    currency: str | None = None,
+    preserve_missing: bool = True,
+) -> None:
+    """保存基线(JSON);preserve_missing 时同指纹缺省观测字段沿用上次值。
+
+    full 运行落基线须 preserve_missing=False:本次成本不可得就是不可得,
+    不得沿用旧值冒充本次观测。指纹不可得时保留已有基线。
+    """
+    if not fingerprint:
+        return
+    previous, _hint = load_baseline_record()
+    if preserve_missing and previous is not None and previous.fingerprint == fingerprint:
+        latency_p95_ms = latency_p95_ms if latency_p95_ms is not None else previous.latency_p95_ms
+        cost_per_case = cost_per_case if cost_per_case is not None else previous.cost_per_case
+        currency = currency or previous.currency
+    payload: dict[str, object] = {
+        "fingerprint": fingerprint,
+        "latency_p95_ms": latency_p95_ms,
+        "cost_per_case": cost_per_case,
+        "currency": currency,
+        "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    _BASELINE_PATH.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def save_baseline_fingerprint(fp: str | None) -> None:
-    """保存当前提示词指纹供下次基线比较；无法读取指纹时保留已有基线。"""
-    if not fp:
-        return
-    _BASELINE_PATH.write_text(fp + "\n", encoding="utf-8")
+    """仅更新指纹(观测字段同指纹沿用);无法读取指纹时保留已有基线。"""
+    save_baseline_record(fp)

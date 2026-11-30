@@ -63,6 +63,7 @@ class AgentState(TypedDict, total=False):
     compute_slots: NotRequired[dict[str, float]]  # 计算工具具名结果(calc.* 槽位)
     end_reason: NotRequired[str]  # 终态分类(blocked 等)
     memory_hint: NotRequired[str]  # 召回的用户已知信息段(控制面注入)
+    history_summary: NotRequired[str]  # 更早轮次概要(控制面后端补全注入)
     relations_hint: NotRequired[str]  # 召回集合内 JOIN path 段
     metric_hints: NotRequired[str]  # 命中指标口径段
     metric_hits: NotRequired[list[dict[str, str | None]]]  # 结构化口径命中(空=无命中)

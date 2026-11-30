@@ -12,15 +12,17 @@ import hashlib
 from types import ModuleType
 from typing import Final
 
+from kongming_agent import session_summary
 from kongming_agent.graph import doc_prompt, extract_prompt, prompts
 from kongming_agent.graph.react import prompts as react_prompts
 
-# 资产模块固定序(四文件全集;新增资产模块须同步本元组与单测)
+# 资产模块固定序(全集;新增资产模块须同步本元组与单测)
 _ASSET_MODULES: Final[tuple[ModuleType, ...]] = (
     prompts,
     doc_prompt,
     extract_prompt,
     react_prompts,
+    session_summary,
 )
 
 # 短指纹长度(prompt_version VARCHAR(8) 同宽)
@@ -38,7 +40,7 @@ def _module_asset_text(module: ModuleType) -> str:
 
 
 def prompt_fingerprint() -> str:
-    """四份 prompt 资产按固定序拼接 → SHA-256 前 8 位十六进制。"""
+    """prompt 资产按固定序拼接 → SHA-256 前 8 位十六进制。"""
     blob = "\x1f".join(_module_asset_text(module) for module in _ASSET_MODULES)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:_FINGERPRINT_LEN]
 

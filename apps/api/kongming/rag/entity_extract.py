@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from kongming.config import Settings, get_settings
 from kongming.db import get_sessionmaker, uuid7
+from kongming.llmusage.events import enqueue_direct_llm_events
 from kongming.trace import get_trace_id
 
 log = logging.getLogger(__name__)
@@ -103,8 +104,24 @@ def _obj_list(value: object, detail: str) -> list[object]:
     return cast("list[object]", value)
 
 
-def _parse_chat_content(raw: str) -> str:
-    """chat 响应取首条 message.content;结构与内容缺失均按畸形上抛。"""
+def _usage_tokens(payload: dict[str, object]) -> tuple[int, int, int]:
+    """响应 usage → (prompt, completion, total);缺失/畸形按 0,不阻断抽取。"""
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return (0, 0, 0)
+    body = cast("dict[str, object]", usage)
+
+    def _int(key: str) -> int:
+        value = body.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return 0
+
+    return (_int("prompt_tokens"), _int("completion_tokens"), _int("total_tokens"))
+
+
+def _parse_chat_reply(raw: str) -> tuple[str, tuple[int, int, int]]:
+    """chat 响应取首条 message.content 与 usage;结构/内容缺失均按畸形上抛。"""
     payload = _json_dict(raw, "响应报文畸形(对象缺失)")
     choices = _obj_list(payload.get("choices"), "响应缺 choices")
     if not choices or not isinstance(choices[0], dict):
@@ -114,7 +131,7 @@ def _parse_chat_content(raw: str) -> str:
     content = message_dict.get("content") if message_dict is not None else None
     if not isinstance(content, str):
         raise EntityExtractError(_REASON_UNAVAILABLE, "响应缺 message.content")
-    return content
+    return content, _usage_tokens(payload)
 
 
 def _parse_entities(raw: str, child_count: int) -> list[list[str]]:
@@ -146,9 +163,11 @@ class DocEntityExtractor:
         api_key: str,
         model: str,
         timeout_s: float,
+        via: str = "unknown",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.model = model
+        self._via = via
         self._endpoint = base_url.rstrip("/") + "/chat/completions"
         self._api_key = api_key
         self._timeout_s = timeout_s
@@ -187,11 +206,11 @@ class DocEntityExtractor:
                     raise EntityExtractError(_REASON_UNAVAILABLE, "响应超字节闸")
             return buf.decode("utf-8", errors="replace")
 
-    async def _chat(self, system: str, user_content: str) -> str:
+    async def _chat(self, system: str, user_content: str) -> tuple[str, tuple[int, int, int]]:
         """单次 chat 出站(字节闸内读响应+响应归一);错误归一为 EntityExtractError。"""
         try:
             raw = await self._post_chat(system, user_content)
-            content = _parse_chat_content(raw)
+            content, tokens = _parse_chat_reply(raw)
         except _UNDELIVERED as e:
             raise EntityExtractError(_REASON_UNAVAILABLE, f"拒连({type(e).__name__})") from e
         except EntityExtractError:
@@ -205,36 +224,64 @@ class DocEntityExtractor:
         except httpx.TransportError as e:
             raise EntityExtractError(_REASON_UNAVAILABLE, f"传输失败({type(e).__name__})") from e
         else:
-            return content
+            return content, tokens
 
-    async def _record_usage(self, latency_ms: int, status: str) -> None:
+    async def _record_usage(
+        self,
+        latency_ms: int,
+        status: str,
+        tokens: tuple[int, int, int] = (0, 0, 0),
+    ) -> None:
         """出站留痕(sys_llm_usage;独立短事务,失败只告警不阻断)。
 
-        status=结果态口径(与精排级一致):SUCCESS 仅在响应解析完整成功后,
-        报文畸形/出站失败均 ERROR。trace_id 取请求级单源;tenant 置空:
-        抽取器端口不带租户上下文,用量面按 task=doc_entity 聚合观测。"""
+        token 取自响应 usage(缺失记 0);status=结果态口径:SUCCESS 仅在响应
+        解析完整成功后,报文畸形/出站失败均 ERROR。trace_id 取请求级单源;
+        tenant 置空:抽取器端口不带租户上下文,用量面按 task=doc_entity 聚合。
+        成功且 via=direct 时按非计费 LLM 事件口径入控制 outbox(缺省关闭)。"""
+        usage_id = str(uuid7())
         try:
             async with get_sessionmaker()() as s:
                 await s.execute(
                     text(
                         "INSERT INTO public.sys_llm_usage"
                         " (id, trace_id, tenant_id, model, task, prompt_tokens,"
-                        "  completion_tokens, total_tokens, latency_ms, status)"
-                        " VALUES (:id, :trace_id, NULL, :model, :task, 0, 0, 0,"
-                        "         :latency_ms, :status)"
+                        "  completion_tokens, total_tokens, latency_ms, status, via)"
+                        " VALUES (:id, :trace_id, NULL, :model, :task, :pt, :ct, :tt,"
+                        "         :latency_ms, :status, :via)"
                     ),
                     {
-                        "id": str(uuid7()),
+                        "id": usage_id,
                         "trace_id": get_trace_id(),
                         "model": self.model,
                         "task": "doc_entity",
+                        "pt": tokens[0],
+                        "ct": tokens[1],
+                        "tt": tokens[2],
                         "latency_ms": latency_ms,
                         "status": status,
+                        "via": self._via,
                     },
                 )
                 await s.commit()
         except Exception:
             log.warning("实体抽取留痕失败(不阻断)", exc_info=True)
+            return
+        try:
+            enqueue_direct_llm_events(
+                [
+                    {
+                        "id": usage_id,
+                        "tenant_key": None,
+                        "model": self.model,
+                        "total_tokens": tokens[2],
+                        "via": self._via,
+                        "status": status,
+                    }
+                ],
+                {usage_id},
+            )
+        except Exception:  # 观测入队失败不得掩盖抽取结果(本方法在 finally 中)
+            log.warning("实体抽取事件入队失败(不阻断)", exc_info=True)
 
     async def extract(self, parent_text: str, child_texts: list[str]) -> list[list[str]]:
         """父块批量抽取:返回与 child_texts 一一对应的实体名列表(已规范化)。
@@ -245,16 +292,17 @@ class DocEntityExtractor:
             return [[] for _ in child_texts]
         started = time.monotonic()
         status = "SUCCESS"
+        tokens = (0, 0, 0)
         try:
             numbered = "\n".join(f"[{i}] {t}" for i, t in enumerate(child_texts))
             user_content = f"# 父块\n{parent_text[:2000]}\n\n# 子块\n{numbered}"
-            raw = await self._chat(_SYSTEM_PROMPT, user_content)
+            raw, tokens = await self._chat(_SYSTEM_PROMPT, user_content)
             return _parse_entities(raw, len(child_texts))
         except EntityExtractError:
             status = "ERROR"
             raise
         finally:
-            await self._record_usage(int((time.monotonic() - started) * 1000), status)
+            await self._record_usage(int((time.monotonic() - started) * 1000), status, tokens)
 
     async def query_entities(self, question: str, *, max_entities: int = 8) -> list[str]:
         """问句实体识别(检索扩展路);失败抛 EntityExtractError 由调用方降级词法。
@@ -265,8 +313,9 @@ class DocEntityExtractor:
             return []
         started = time.monotonic()
         status = "SUCCESS"
+        tokens = (0, 0, 0)
         try:
-            raw = await self._chat(
+            raw, tokens = await self._chat(
                 "你是问句实体抽取器:抽取问句中的专有名词、别名与关键业务概念,"
                 "不抽泛词,实体名用原文写法。"
                 '输出严格 JSON:{"entities": ["实体1", ...]},不输出任何其他文本。',
@@ -286,7 +335,7 @@ class DocEntityExtractor:
             status = "ERROR"
             raise
         finally:
-            await self._record_usage(int((time.monotonic() - started) * 1000), status)
+            await self._record_usage(int((time.monotonic() - started) * 1000), status, tokens)
 
 
 def _is_private_host(hostname: str) -> bool:
@@ -335,4 +384,5 @@ def build_doc_entity_extractor(settings: Settings | None = None) -> DocEntityExt
         api_key=key,
         model=model,
         timeout_s=s.doc_entity_timeout_ms / 1000,
+        via=s.doc_entity_llm_via,
     )

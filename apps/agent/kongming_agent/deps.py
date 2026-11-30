@@ -29,6 +29,7 @@ def _fingerprint(s: Settings) -> tuple[str, ...]:
         s.model_registry_json,
         s.model_routes_json,
         s.model_allowed_hosts,
+        s.llm_via,
         s.embedding_api_key or "",
         s.embedding_base_url or "",
         s.embedding_model,

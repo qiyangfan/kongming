@@ -1,7 +1,9 @@
-"""产品事件/健康上报:本地 outbox 缓冲、批量补发、幂等键与口径守卫。
+"""产品事件/直连 LLM 观测上报:本地 outbox 缓冲、批量补发、幂等键与口径守卫。
 
-LLM token/费用由 muniu 唯一上报;kongming 的产品事件不收这些字段,也不收
-提示词/结果内容/凭据。控制面不可用时事件留在 outbox,恢复后按顺序补发。
+LLM 计费行只由 muniu 上报;kongming 仅为直连(出口 via=direct 且显式开启)的
+本地用量生成非计费 LLM 事件(metric/quantity/unit/model,无费用)。产品事件与
+LLM 事件都不收提示词/结果内容/凭据。控制面不可用时事件留在 outbox,恢复后
+按顺序补发。
 """
 
 import asyncio
@@ -67,6 +69,33 @@ def build_product_event(
         user_id=user_id,
         bot_key=bot_key,
         attributes=attrs,
+    )
+
+
+def build_llm_usage_event(
+    *,
+    event_id: str,
+    occurred_at: datetime,
+    tenant_id: str,
+    tenant_key: str | None,
+    model: str,
+    total_tokens: int,
+) -> ProductEvent:
+    """直连 LLM 非计费事件:只有 model/token 量,无提示词/结果/费用/凭据。"""
+    if total_tokens < 0:
+        raise ProductEventRejected("LLM 用量事件 quantity 不得为负")
+    if not event_id.strip() or not model.strip():
+        raise ProductEventRejected("LLM 用量事件缺 event_id/model")
+    return ProductEvent(
+        event_id=event_id,
+        event_type="llm.tokens",
+        occurred_at=occurred_at,
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        kind="LLM",
+        quantity=total_tokens,
+        unit="tokens",
+        model=model,
     )
 
 

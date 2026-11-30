@@ -507,7 +507,7 @@ async def test_bot_sink_persists_new_columns(client: AsyncClient, session: Async
         tenant_id=str(tid),
         bot_id=str(uuid.uuid4()),
     )
-    assert inserted == 1
+    assert len(inserted) == 1
     row = (
         await session.execute(
             text("SELECT latency_ms, status FROM public.sys_llm_usage WHERE trace_id='tr-sink-038'")
@@ -743,3 +743,247 @@ async def _default_tenant_id(s: AsyncSession) -> str:
             await s.execute(text("SELECT id FROM public.sys_tenant WHERE tenant_key='default'"))
         ).scalar_one()
     )
+
+
+# ============ 直连 LLM 出口归因(llm-usage-provenance) ============
+
+
+def _records_via() -> dict[str, Any]:
+    """三条不同出口的记录;direct 参与非计费事件,muniu/unknown 不转发。"""
+    return {
+        "records": [
+            {
+                "record_id": str(uuid.uuid4()),
+                "trace_id": "tr-v1",
+                "tenant_key": "default",
+                "model": "qwen-plus",
+                "task": "SQL_GEN",
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+                "via": "direct",
+            },
+            {
+                "record_id": str(uuid.uuid4()),
+                "trace_id": "tr-v1",
+                "tenant_key": "default",
+                "model": "qwen-plus",
+                "task": "SUMMARIZE",
+                "prompt_tokens": 20,
+                "completion_tokens": 5,
+                "total_tokens": 25,
+                "via": "muniu",
+            },
+            {
+                "record_id": str(uuid.uuid4()),
+                "trace_id": "tr-v1",
+                "tenant_key": "default",
+                "model": "qwen-turbo",
+                "task": "TITLER",
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+                "via": "unknown",
+            },
+        ]
+    }
+
+
+async def test_report_record_id_idempotent_and_via_persisted(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """record_id 作行 ID:重投不重复落库(accepted 只计首次),via 原值落库。"""
+    await seed_all(session, get_settings())
+    payload = _records_via()
+    r = await client.post("/internal/llm-usage", headers=INTERNAL, json=payload)
+    assert r.status_code == 200
+    assert r.json()["accepted"] == 3
+    r2 = await client.post("/internal/llm-usage", headers=INTERNAL, json=payload)
+    assert r2.status_code == 200
+    assert r2.json()["accepted"] == 0  # 同一 record_id 幂等
+    rows = (
+        await session.execute(
+            text("SELECT id::text AS id, via FROM public.sys_llm_usage ORDER BY task")
+        )
+    ).all()
+    assert len(rows) == 3
+    assert {r.via for r in rows} == {"direct", "muniu", "unknown"}
+    sent_ids = {rec["record_id"] for rec in payload["records"]}
+    assert {r.id for r in rows} == sent_ids
+
+
+async def test_report_old_agent_rows_default_unknown(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """旧 agent 不带 record_id/via:行 ID 自生成,via 落 unknown。"""
+    await seed_all(session, get_settings())
+    await client.post("/internal/llm-usage", headers=INTERNAL, json=_records())
+    rows = (
+        await session.execute(text("SELECT via FROM public.sys_llm_usage WHERE trace_id='tr-u1'"))
+    ).all()
+    assert [r.via for r in rows] == ["unknown", "unknown"]
+
+
+async def test_report_via_malformed_422(client: AsyncClient, session: AsyncSession) -> None:
+    """via 取值域外 422(agent 侧应已归一;接口边界仍拒绝非法值)。"""
+    await seed_all(session, get_settings())
+    base = {"model": "qwen-plus", "task": "CHAT", "via": "gateway"}
+    r = await client.post("/internal/llm-usage", headers=INTERNAL, json={"records": [base]})
+    assert r.status_code == 422
+
+
+class _EventReporter:
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    def enqueue(self, event: Any) -> None:
+        self.events.append(event)
+
+
+class _RuntimeStub:
+    def __init__(self, reporter: _EventReporter) -> None:
+        self.usage = reporter
+
+
+async def test_direct_llm_event_enqueued_only_when_enabled(
+    client: AsyncClient, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """开启且 via=direct 才生成非计费 LLM 事件;重投不重复入队。"""
+    from kongming.llmusage import events as llm_events
+
+    await seed_all(session, get_settings())
+    reporter = _EventReporter()
+    monkeypatch.setattr(llm_events, "control_runtime_optional", lambda: _RuntimeStub(reporter))
+    monkeypatch.setattr(
+        llm_events,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"control_llm_usage_report": True}),
+    )
+    payload = _records_via()
+    r = await client.post("/internal/llm-usage", headers=INTERNAL, json=payload)
+    assert r.status_code == 200
+    assert len(reporter.events) == 1
+    event = reporter.events[0]
+    direct = payload["records"][0]
+    assert event.event_id == direct["record_id"]
+    assert event.kind == "LLM" and event.event_type == "llm.tokens"
+    assert event.quantity == 15 and event.unit == "tokens"
+    assert event.model == "qwen-plus" and event.tenant_key == "default"
+    assert event.attributes == {}  # 无提示词/结果/费用/凭据
+    # 重投:行不新增,事件不重复
+    await client.post("/internal/llm-usage", headers=INTERNAL, json=payload)
+    assert len(reporter.events) == 1
+
+
+async def test_direct_llm_event_default_off(
+    client: AsyncClient, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """默认关闭:只有 direct 记录也不生成事件(零回归)。"""
+    from kongming.llmusage import events as llm_events
+
+    await seed_all(session, get_settings())
+    reporter = _EventReporter()
+    monkeypatch.setattr(llm_events, "control_runtime_optional", lambda: _RuntimeStub(reporter))
+    monkeypatch.setattr(
+        llm_events,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"control_llm_usage_report": False}),
+    )
+    r = await client.post("/internal/llm-usage", headers=INTERNAL, json=_records_via())
+    assert r.status_code == 200
+    assert reporter.events == []
+
+
+async def test_bot_direct_llm_event_enqueued(
+    client: AsyncClient, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """bot 同步落库路径与 agent 上报同口径:仅 via=direct 首次落库生成事件。"""
+    from kongming.bot.adapters import UsageSinkAdapter
+    from kongming.llmusage import events as llm_events
+
+    await seed_all(session, get_settings())
+    tid = (
+        await session.execute(text("SELECT id FROM public.sys_tenant WHERE tenant_key='default'"))
+    ).scalar_one()
+    reporter = _EventReporter()
+    monkeypatch.setattr(llm_events, "control_runtime_optional", lambda: _RuntimeStub(reporter))
+    monkeypatch.setattr(
+        llm_events,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"control_llm_usage_report": True}),
+    )
+    adapter = UsageSinkAdapter()
+    bot_id = str(uuid.uuid4())
+    record: dict[str, Any] = {
+        "record_id": str(uuid.uuid4()),
+        "trace_id": "tr-bot-ev",
+        "tenant_key": "default",
+        "model": "qwen-plus",
+        "task": "REACT",
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+        "total_tokens": 2,
+        "seq": 0,
+        "via": "direct",
+    }
+    assert await adapter.insert_bot_usage([record], tenant_id=str(tid), bot_id=bot_id) == 1
+    assert len(reporter.events) == 1
+    event = reporter.events[0]
+    assert event.event_id == record["record_id"]
+    assert event.kind == "LLM" and event.quantity == 2 and event.unit == "tokens"
+    assert event.model == "qwen-plus" and event.tenant_key == "default"
+    # 重投:行与事件均幂等
+    assert await adapter.insert_bot_usage([record], tenant_id=str(tid), bot_id=bot_id) == 0
+    assert len(reporter.events) == 1
+    # muniu 出口不生成事件
+    muniu: dict[str, object] = {
+        **record,
+        "record_id": str(uuid.uuid4()),
+        "trace_id": "tr-bot-ev-2",
+        "seq": 1,
+        "via": "muniu",
+    }
+    assert await adapter.insert_bot_usage([muniu], tenant_id=str(tid), bot_id=bot_id) == 1
+    assert len(reporter.events) == 1
+
+
+async def test_direct_llm_event_skips_failed_calls(
+    client: AsyncClient, session: AsyncSession, monkeypatch: Any
+) -> None:
+    """失败调用只保留本地观测:同批 SUCCESS 入队一条,ERROR 零事件。"""
+    from kongming.llmusage import events as llm_events
+
+    await seed_all(session, get_settings())
+    reporter = _EventReporter()
+    monkeypatch.setattr(llm_events, "control_runtime_optional", lambda: _RuntimeStub(reporter))
+    monkeypatch.setattr(
+        llm_events,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"control_llm_usage_report": True}),
+    )
+    base = {
+        "trace_id": "tr-mix",
+        "tenant_key": "default",
+        "model": "qwen-plus",
+        "task": "SQL_GEN",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "via": "direct",
+    }
+    payload = {
+        "records": [
+            {**base, "record_id": str(uuid.uuid4()), "status": "SUCCESS", "total_tokens": 9},
+            {**base, "record_id": str(uuid.uuid4()), "status": "ERROR"},
+        ]
+    }
+    r = await client.post("/internal/llm-usage", headers=INTERNAL, json=payload)
+    assert r.status_code == 200 and r.json()["accepted"] == 2
+    assert len(reporter.events) == 1
+    assert reporter.events[0].quantity == 9
+    rows = (
+        await session.execute(
+            text("SELECT status FROM public.sys_llm_usage WHERE trace_id='tr-mix' ORDER BY status")
+        )
+    ).all()
+    assert [r.status for r in rows] == ["ERROR", "SUCCESS"]

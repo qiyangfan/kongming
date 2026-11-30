@@ -30,8 +30,10 @@ class ChatOutcome:
     datasource_key: str = "default"
     # 待确认写工具调用，供前端展示确认卡；缺省为空列表。
     pending_tool_calls: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
-    # 供记忆后台任务使用，不序列化进响应模型。
+    # 供记忆/摘要后台任务使用，不序列化进响应模型。
     tenant_id: str = ""
+    trace_id: str = ""  # 本轮 trace(后台摘要归因)
+    tenant_key: str = ""  # 解析后的租户键(后台摘要归因)
     # 类型化产物(派生自 sql/chart/summary)
     artifacts: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
     # 附件引用摘要(filename/mime/size)

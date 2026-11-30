@@ -33,11 +33,14 @@ SHALL NOT 上报提示词/结果内容或凭据；上报 SHALL 认证服务身�
 
 ### Requirement: 直连 LLM 用量事件
 
-kongming SHALL 仅在 `control.llm_usage_report` 开启且调用出口为 `via=direct` 时，为
-本地 LLM 用量生成非计费事件；事件 SHALL 含 `eventId=record_id`、`kind=LLM`、
-`metric=llm.tokens`、`quantity=total_tokens`、`unit=tokens`、`model`、`tenantKey`、
-`occurredAt`；SHALL NOT 含提示词/结果/费用/凭据；缺省关闭，`via=muniu|unknown` SHALL
-NOT 生成；事件 SHALL 经现有 outbox 补发并按 eventId 幂等。
+kongming SHALL 仅在 `control.llm_usage_report` 开启、调用出口为 `via=direct` 且
+`status=SUCCESS` 时，为本地 LLM 用量生成非计费事件；事件 SHALL 含
+`eventId=record_id`、`kind=LLM`、`metric=llm.tokens`、`quantity=total_tokens`、
+`unit=tokens`、`model`、`tenantKey`（有租户上下文时）、`occurredAt`；SHALL NOT 含提示词/结果/费用/
+凭据；缺省关闭，`via=muniu|unknown` 与失败/0-token 调用 SHALL NOT 生成；事件
+SHALL 经现有 outbox 补发并按 eventId 幂等。API 进程内直连的实体抽取
+（`doc_entity`）SHALL 按 `KM_DOC_ENTITY_LLM_VIA` 归因并同口径上报；无 token 计量
+的辅助出站（如精排）SHALL NOT 进入事件范围。
 
 #### Scenario: 直连开启
 
@@ -56,3 +59,9 @@ NOT 生成；事件 SHALL 经现有 outbox 补发并按 eventId 幂等。
 - GIVEN 调用经 muniu 路由
 - WHEN 用量落库
 - THEN 不生成控制 LLM 事件，计费由 muniu usage 行承担
+
+#### Scenario: 失败调用不上报
+
+- GIVEN 直连调用失败（status=ERROR，token=0）
+- WHEN 本地用量落库
+- THEN 保留本地观测，不生成控制 LLM 事件

@@ -18,7 +18,9 @@ from evals.prompt_fingerprint import (
     format_cross_fingerprint_note,
     format_fingerprint_line,
     load_baseline_fingerprint,
+    load_baseline_record,
     save_baseline_fingerprint,
+    save_baseline_record,
 )
 
 # ============ 输出口径 ============
@@ -127,3 +129,74 @@ def test_baseline_skip_save_when_unavailable(
     save_baseline_fingerprint("aaaa1111")
     save_baseline_fingerprint(None)  # 不可得时不清除既有基线
     assert load_baseline_fingerprint() == "aaaa1111"
+
+
+# ============ JSON 基线记录(add-eval-latency-cost D4) ============
+
+
+def test_baseline_record_roundtrip_with_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fpmod, "_BASELINE_PATH", tmp_path / "baseline.json")
+    monkeypatch.delenv("KM_EVAL_BASELINE_FINGERPRINT", raising=False)
+    save_baseline_record("aaaa1111", latency_p95_ms=1234.5, cost_per_case=0.0005, currency="CNY")
+    record, hint = load_baseline_record()
+    assert hint is None
+    assert record is not None
+    assert record.fingerprint == "aaaa1111"
+    assert record.latency_p95_ms == 1234.5
+    assert record.cost_per_case == 0.0005
+    assert record.currency == "CNY"
+    assert record.recorded_at
+
+
+def test_baseline_legacy_bare_text_is_no_baseline_with_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "fp.txt"
+    path.write_text("deadbeef\n", encoding="utf-8")
+    monkeypatch.setattr(fpmod, "_BASELINE_PATH", path)
+    monkeypatch.delenv("KM_EVAL_BASELINE_FINGERPRINT", raising=False)
+    record, hint = load_baseline_record()
+    assert record is None
+    assert hint is not None and "旧裸指纹格式" in hint
+    assert load_baseline_fingerprint() is None
+
+
+def test_baseline_fingerprint_save_preserves_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fpmod, "_BASELINE_PATH", tmp_path / "baseline.json")
+    monkeypatch.delenv("KM_EVAL_BASELINE_FINGERPRINT", raising=False)
+    save_baseline_record("aaaa1111", latency_p95_ms=9.0, cost_per_case=0.1, currency="CNY")
+    save_baseline_fingerprint("aaaa1111")
+    record, _ = load_baseline_record()
+    assert record is not None
+    assert record.latency_p95_ms == 9.0
+    assert record.cost_per_case == 0.1
+    assert record.currency == "CNY"
+
+
+def test_baseline_record_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fpmod, "_BASELINE_PATH", tmp_path / "baseline.json")
+    monkeypatch.delenv("KM_EVAL_BASELINE_FINGERPRINT", raising=False)
+    save_baseline_record("aaaa1111", latency_p95_ms=9.0)
+    monkeypatch.setenv("KM_EVAL_BASELINE_FINGERPRINT", "bbbb2222")
+    record, hint = load_baseline_record()
+    assert record is not None and record.fingerprint == "bbbb2222"
+    assert record.latency_p95_ms is None  # CI 注入只带指纹
+    assert hint is None
+
+
+def test_baseline_full_run_clears_unmeasured_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """full 运行测不到成本时不得沿用旧值(不可得当次如实落空)。"""
+    monkeypatch.setattr(fpmod, "_BASELINE_PATH", tmp_path / "baseline.json")
+    monkeypatch.delenv("KM_EVAL_BASELINE_FINGERPRINT", raising=False)
+    save_baseline_record("aaaa1111", latency_p95_ms=9.0, cost_per_case=0.1, currency="CNY")
+    save_baseline_record("aaaa1111", latency_p95_ms=2.0, preserve_missing=False)
+    record, _ = load_baseline_record()
+    assert record is not None
+    assert record.latency_p95_ms == 2.0
+    assert record.cost_per_case is None and record.currency is None

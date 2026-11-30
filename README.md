@@ -132,6 +132,14 @@ make up / down    # compose 基础设施
 
 LLM 接入可走自研网关 [muniu](https://github.com/qiyangfan/muniu)(单二进制 Go 网关,计量计费与 failover 在网关层闭环)。
 
+用量口径:LLM 计费行只由 muniu 上报;官方直连的 LLM 用量默认只落本地
+`sys_llm_usage`。若要把直连用量作为**非计费**观测送到控制面,需两侧显式开启:
+agent 侧标 `KM_AGENT_LLM_VIA=direct`(或注册表条目 `via`),api 侧
+`KM_CONTROL_LLM_USAGE_REPORT=true`;经 muniu 的调用标 `muniu`,不重复上报。
+只上报成功调用(失败/0-token 仅本地观测);API 进程内直连的实体抽取按
+`KM_DOC_ENTITY_LLM_VIA` 同口径归因,精排等无 token 计量的辅助出站不进入事件。
+缺省均为关闭,存量部署零回归。
+
 ## License
 
 [Apache-2.0](LICENSE)。

@@ -18,6 +18,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, TypedDict, Unpack
 
+from kongming.chat import replay_open
 from kongming.chat.agent_client import AgentClient, AgentReply, AgentUnavailable
 from kongming.chat.costgate import ChatCostGate
 from kongming.chat.domain_errors import (
@@ -26,7 +27,6 @@ from kongming.chat.domain_errors import (
     InvalidDatasource,
     MessageNotFound,
     SessionNotFound,
-    TenantForbidden,
     VoiceTurnInvalid,
     blocked_friendly,
 )
@@ -40,13 +40,18 @@ from kongming.chat.ports import (
     GuardrailPort,
     MemoryPort,
     PendingToolReader,
+    SessionSummaryStore,
     StreamStoreFactory,
     ToolSpecProvider,
     TurnFederation,
     TurnRegistry,
+    TurnStateStore,
     VoiceTurnBinding,
 )
+from kongming.chat.replay import ReplayStore
+from kongming.chat.replay_open import ReplayHandle
 from kongming.chat.results import ChatOutcome, ExplainView
+from kongming.chat.stream_encode import encode_outbound
 from kongming.chat.stream_runner import (
     AgentStreamConsumer,
     OutboundFrame,
@@ -56,28 +61,15 @@ from kongming.chat.stream_runner import (
     spawn_background,
     voice_turn_outcome,
 )
+from kongming.chat.tenant_resolve import resolve_tenant
 from kongming.datasource.ports import DatasourceChecker
 from kongming.rag.ports import ColumnCommentReader, QueryHistoryWriter
-from kongming.trace import ensure_trace_id
+from kongming.trace import ensure_trace_id, new_trace_id, set_trace_id
 
 log = logging.getLogger(__name__)
 
 SESSION_TITLE_LEN = 30  # 标题=首问前 30 字符(chat spec)
 HISTORY_FILL_LIMIT = 5  # 后端补全最近 5 条 user 问句
-
-
-async def resolve_tenant(repo: ChatRepo, user_id: str, tenant_key: str | None) -> tuple[str, str]:
-    """X-Tenant-Id 解析:显式传入查白名单;缺省取用户默认租户(default 优先,
-    否则最早授予)。返回 (tenant_id, tenant_key);未绑定一律 TenantForbidden。"""
-    if tenant_key is not None:
-        tenant_id = await repo.find_bound_tenant(user_id=user_id, tenant_key=tenant_key)
-        if tenant_id is None:
-            raise TenantForbidden(tenant_key)
-        return tenant_id, tenant_key
-    default = await repo.find_default_tenant(user_id=user_id)
-    if default is None:
-        raise TenantForbidden("<default>")
-    return default
 
 
 @dataclass(frozen=True)
@@ -127,6 +119,9 @@ class _ServiceOptions(TypedDict, total=False):
     turns: TurnRegistry | None  # 在途轮登记(取消端点据此定位在途轮)
     federation: TurnFederation | None  # 跨实例在途协作(取消落在别处时转发)
     voice_binding: VoiceTurnBinding | None  # 语音轮关联字段(通话侧订阅终态/代为取消)
+    replay: ReplayStore | None  # 重看缓存(断线补看与续读;None=不启用)
+    turn_store: TurnStateStore | None  # 轮状态持久化(与请求会话同源;None=不建行)
+    summary_store: SessionSummaryStore | None  # 会话前情摘要(注入与后台任务;None=不启用)
 
 
 @dataclass(frozen=True)
@@ -148,6 +143,9 @@ class _Ports:
     turns: TurnRegistry | None
     federation: TurnFederation | None
     voice_binding: "VoiceTurnBinding | None"
+    replay: ReplayStore | None
+    turn_store: TurnStateStore | None
+    summary_store: SessionSummaryStore | None
 
     @classmethod
     def of(
@@ -174,6 +172,9 @@ class _Ports:
             turns=options.get("turns"),
             federation=options.get("federation"),
             voice_binding=options.get("voice_binding"),
+            replay=options.get("replay"),
+            turn_store=options.get("turn_store"),
+            summary_store=options.get("summary_store"),
         )
 
 
@@ -205,6 +206,7 @@ class _Engine:
                 turns=ports.turns,
                 federation=ports.federation,
                 voice_binding=ports.voice_binding,
+                replay=ports.replay,
             ),
         )
 
@@ -223,7 +225,7 @@ class ChatService:
 
     @property
     def agent_for_tasks(self) -> AgentClient:
-        """后台任务用 agent 句柄(标题改写;AgentClient 无会话状态,响应后可安全复用)。"""
+        """后台任务用 agent 句柄(标题改写/会话摘要;AgentClient 无会话状态,响应后可安全复用)。"""
         return self._ports.agent
 
     async def _prepare_query(
@@ -237,9 +239,11 @@ class ChatService:
         history: list[str],
         datasource_key: str,
         attachment_ids: list[str] | None = None,
+        streaming: bool = False,
     ) -> PreparedQuery:
         """问答前段(同步/流式共用唯一实现):租户→数据源预检→会话→history→
-        trace_id;USER 消息落库也在此(流式路径须在 SSE 响应开始前完成)。"""
+        trace_id;USER 消息落库也在此(流式路径须在 SSE 响应开始前完成)。
+        streaming=True 时与 USER 行同事务插轮状态行(同步路径不建行)。"""
         tenant_id, resolved_key = await resolve_tenant(self._ports.repo, user_id, tenant_key)
         await self._check_cost(tenant_id=tenant_id, user_id=user_id)
         await self._check_datasource(datasource_key, tenant_id)
@@ -262,7 +266,8 @@ class ChatService:
                 history=history,
                 datasource_key=datasource_key,
                 attachment_ids=attachment_ids,
-            )
+            ),
+            streaming=streaming,
         )
 
     async def _check_cost(self, *, tenant_id: str, user_id: str) -> None:
@@ -278,14 +283,38 @@ class ChatService:
         ):
             raise InvalidDatasource(datasource_key)
 
-    async def _record_user_turn(self, turn: _TurnContext) -> PreparedQuery:
+    async def _open_turn(self, *, trace_id: str, session_id: str, user_id: str) -> tuple[str, bool]:
+        """建在途轮:trace 冲突换服务端新值重试(入站头可重名);失败降级不建行。"""
+        store = self._ports.turn_store
+        if store is None:
+            return trace_id, False
+        for _ in range(3):
+            if await store.insert_turn(trace_id=trace_id, session_id=session_id, user_id=user_id):
+                return trace_id, True
+            trace_id = new_trace_id()
+            set_trace_id(trace_id)  # 用量/审计/响应头与本轮同值
+            log.warning("聊天轮 trace 冲突,改用服务端生成值 session=%s", session_id)
+        log.error("聊天轮 trace 连续冲突,本轮不建状态行 session=%s", session_id)
+        return trace_id, False
+
+    async def _record_user_turn(
+        self, turn: _TurnContext, *, streaming: bool = False
+    ) -> PreparedQuery:
         """补全 history/兜底分类/附件,落 USER 消息并生成本轮 trace_id。"""
-        # history:显式优先;否则按会话从消息表补全(最近 5 条)
-        effective_history = turn.history or (
-            await self._ports.repo.recent_user_questions(turn.sid, limit=HISTORY_FILL_LIMIT)
-            if turn.sid is not None
-            else []
-        )
+        # history:显式优先;否则按会话从消息表补全(最近 5 条)+ 前情摘要
+        history_summary = ""
+        if turn.history:
+            effective_history = turn.history
+        else:
+            effective_history = (
+                await self._ports.repo.recent_user_questions(turn.sid, limit=HISTORY_FILL_LIMIT)
+                if turn.sid is not None
+                else []
+            )
+            if turn.sid is not None and turn.persist and self._ports.summary_store is not None:
+                history_summary = await self._ports.summary_store.get_summary(turn.sid)
+                if history_summary:
+                    log.info("会话摘要注入 session=%s chars=%d", turn.sid, len(history_summary))
         # 上一轮兜底分类(澄清防循环判据;仅落库会话携带,诊断字段不入响应)
         last_fallback = (
             (await self._ports.repo.last_fallback_type(turn.sid) or "")
@@ -308,6 +337,7 @@ class ChatService:
             turn.attachment_ids, user_id=turn.user_id, tenant_id=turn.tenant_id
         )
         trace_id = ensure_trace_id()  # 与响应头 X-Trace-Id / 用量落库同一值
+        turn_open = False
         user_message_id: str | None = None
         if turn.sid is not None:
             user_message_id = await self._ports.repo.insert_message(
@@ -317,6 +347,11 @@ class ChatService:
                 status="SUCCESS",
                 attachments=attachments,
             )
+            turn_open = False
+            if streaming and self._ports.turn_store is not None:
+                trace_id, turn_open = await self._open_turn(
+                    trace_id=trace_id, session_id=turn.sid, user_id=turn.user_id
+                )
             await self._ports.repo.commit()
         return PreparedQuery(
             tenant_id=turn.tenant_id,
@@ -324,11 +359,13 @@ class ChatService:
             sid=turn.sid,
             effective_history=effective_history,
             trace_id=trace_id,
+            history_summary=history_summary,
             user_id=turn.user_id,
             attachments=attachments,
             last_fallback=last_fallback,
             last_clarification=last_clarification,
             user_message_id=user_message_id,
+            turn_open=turn_open,
         )
 
     async def _resolve_session(
@@ -618,6 +655,7 @@ class ChatService:
                 datasource_key=ask.datasource_key,
                 react_tools=react_tools,
                 memory_hint=memory_hint,
+                history_summary=p.history_summary,
                 attachment_ids=[str(a["id"]) for a in p.attachments or []],
                 last_fallback=p.last_fallback,
                 last_clarification=p.last_clarification,
@@ -645,17 +683,19 @@ class ChatService:
             user_id=ask.user_id,
         )
         # 同步路径经 outcome 携带版本快照给 router 的后台任务
-        return dataclasses.replace(outcome, pref_revision=pref_revision)
+        return dataclasses.replace(
+            outcome, pref_revision=pref_revision, trace_id=p.trace_id, tenant_key=p.resolved_key
+        )
 
     # ============ 流式编排(query-streaming) ============
 
     @staticmethod
-    def _immediate_handle(outcome: ChatOutcome) -> StreamHandle:
+    def _immediate_handle(outcome: ChatOutcome, *, trace_id: str) -> StreamHandle:
         """短路轮的句柄:result 直入队 + 终止标记,空任务占位(不起后台任务)。"""
         queue: asyncio.Queue[OutboundFrame | None] = asyncio.Queue()
         queue.put_nowait(outcome)
         queue.put_nowait(None)
-        return StreamHandle(queue=queue, task=spawn_background(noop()))
+        return StreamHandle(queue=queue, task=spawn_background(noop()), trace_id=trace_id)
 
     def _ensure_voice_turn(self, token: str | None, user_id: str) -> None:
         """落库前的语音轮关联字段校验;无效即 400(不落消息、不回调 Agent 面)。"""
@@ -673,12 +713,60 @@ class ChatService:
         ):
             raise VoiceTurnInvalid("语音轮关联字段无效")
 
+    async def _settle_turn_after_immediate(self, p: PreparedQuery, outcome: ChatOutcome) -> None:
+        """短路轮(记忆直答/护栏拦截)不经后台消费:就地收敛轮终态。"""
+        if self._ports.turn_store is None or p.sid is None or not p.turn_open:
+            return
+        try:
+            await self._ports.turn_store.settle_turn(
+                trace_id=p.trace_id,
+                session_id=p.sid,
+                status="COMPLETED",
+                assistant_message_id=outcome.message_id,
+            )
+            await self._ports.repo.commit()
+        except Exception:
+            log.warning("短路轮状态收敛失败 trace_id=%s", p.trace_id, exc_info=True)
+            await self._ports.repo.rollback()
+        if self._ports.replay is not None:
+            # 镜像放后台:Redis 抖动不得拖慢短路轮应答(直播/落库零依赖)
+            spawn_background(self._mirror_immediate(p.trace_id, outcome))
+
+    async def _mirror_immediate(self, trace_id: str, outcome: ChatOutcome) -> None:
+        replay = self._ports.replay
+        if replay is None:
+            return
+        try:
+            await replay.append(trace_id, encode_outbound(outcome))
+            await replay.finish(trace_id)
+        except Exception:  # 镜像失败只降级:重看不可用,直播与落库不受影响
+            log.warning("短路轮重看镜像失败 trace_id=%s", trace_id, exc_info=True)
+
     def _settle_voice_immediate(self, p: PreparedQuery, outcome: ChatOutcome) -> None:
         """短路轮(记忆直答/护栏拦截)不经后台消费,语音轮终态在分支处回填。"""
         if self._ports.voice_binding is None:
             return
         self._ports.voice_binding.settle(
             trace_id=p.trace_id, user_id=p.user_id, outcome=voice_turn_outcome(outcome)
+        )
+
+    async def open_replay(
+        self,
+        *,
+        user_id: str,
+        tenant_key: str | None,
+        session_id: str,
+        after: str | None = None,
+    ) -> ReplayHandle:
+        """打开会话当前轮的重看(用例在 replay_open;此处只做端口转接)。"""
+        return await replay_open.open_replay(
+            repo=self._ports.repo,
+            turns=self._ports.turn_store,
+            replay=self._ports.replay,
+            user_id=user_id,
+            tenant_key=tenant_key,
+            session_id=session_id,
+            after=after,
         )
 
     async def start_stream(
@@ -707,6 +795,7 @@ class ChatService:
             history=history,
             datasource_key=datasource_key,
             attachment_ids=attachment_ids,
+            streaming=True,
         )
         self._bind_voice_turn(voice_turn_token, p.trace_id)
         # 显式记忆短路先于输入护栏(原始问句判定,与同步同序)
@@ -715,8 +804,9 @@ class ChatService:
                 p, question=question, persist=persist, datasource_key=datasource_key
             )
         ) is not None:
+            await self._settle_turn_after_immediate(p, short)
             self._settle_voice_immediate(p, short)
-            return self._immediate_handle(short)
+            return self._immediate_handle(short, trace_id=p.trace_id)
         # 输入护栏挪进 _guarded_stream:start_stream 只做前段与入参打包
         return await self._guarded_stream(
             p,
@@ -747,8 +837,9 @@ class ChatService:
                 persist=ask.persist,
                 datasource_key=ask.datasource_key,
             )
+            await self._settle_turn_after_immediate(p, outcome)
             self._settle_voice_immediate(p, outcome)
-            return self._immediate_handle(outcome)
+            return self._immediate_handle(outcome, trace_id=p.trace_id)
         ask = dataclasses.replace(ask, question=question, eff_history=eff_history)
         return await self._spawn_consumer(
             p,
@@ -809,8 +900,6 @@ class ChatService:
                 if settled is not None:
                     return settled
         return await canceller.cancel(user_id=user_id, trace_id=trace_id)
-
-    # ============ 执行计划(chat spec「EXPLAIN 执行计划」) ============
 
     async def rerun_artifact(
         self, *, user_id: str, tenant_key: str | None, message_id: str, sql: str

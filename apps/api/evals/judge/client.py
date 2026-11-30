@@ -44,6 +44,11 @@ class JudgeLlm:
             os.environ.get("KM_EVAL_EMBEDDING_MODEL") or _DEFAULT_EMBEDDING_MODEL
         )
 
+    @property
+    def model(self) -> str:
+        """评审所用模型名(成本估算按它查单价表)。"""
+        return self._model
+
     async def chat(self, system: str, user: str, *, max_tokens: int = 1200) -> str:
         content, _ = await self.chat_with_usage(system, user, max_tokens=max_tokens)
         return content

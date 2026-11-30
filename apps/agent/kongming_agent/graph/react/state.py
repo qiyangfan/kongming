@@ -29,6 +29,7 @@ class ReactState(TypedDict, total=False):
     history: list[str]  # 多轮上下文:user 问句列表,旧→新
     tools: list[dict[str, object]]  # api 注入的授权工具 schema(唯一真理源=api)
     memory_hint: NotRequired[str]  # 召回的用户已知信息段(控制面注入)
+    history_summary: NotRequired[str]  # 更早轮次概要(控制面后端补全注入)
     bot_system_prompt: NotRequired[str]  # Bot 身份段(控制面注入)
     model_override: NotRequired[str]  # Bot 模型覆盖(注册表名)
     channel: NotRequired[str]  # 渠道标记(工具审计平铺)

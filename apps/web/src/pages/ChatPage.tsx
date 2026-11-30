@@ -103,6 +103,7 @@ export default function ChatPage() {
           onError={(message: string) =>
             stream.finalizeError(message, streaming?.question ?? "", streaming?.attSnapshot)
           }
+          onReplayFailed={stream.cancelReplay}
           onAllResolved={() => stream.setPendingConfirm(null)}
           onTraceId={(traceId) => {
             stream.traceIdRef.current = traceId;

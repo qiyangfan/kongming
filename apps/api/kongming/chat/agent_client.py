@@ -65,6 +65,7 @@ class _QueryRequest:
     datasource_key: str
     react_tools: list[dict[str, object]] | None = None
     memory_hint: str = ""
+    history_summary: str = ""
     attachment_ids: list[str] | None = None
     last_fallback: str = ""
     last_clarification: str = ""
@@ -284,6 +285,7 @@ class AgentClient:
         datasource_key: str,
         react_tools: list[dict[str, object]] | None = None,
         memory_hint: str = "",
+        history_summary: str = "",
         attachment_ids: list[str] | None = None,
         last_fallback: str = "",
         last_clarification: str = "",
@@ -306,6 +308,7 @@ class AgentClient:
                             datasource_key=datasource_key,
                             react_tools=react_tools,
                             memory_hint=memory_hint,
+                            history_summary=history_summary,
                             attachment_ids=attachment_ids,
                             last_fallback=last_fallback,
                             last_clarification=last_clarification,
@@ -337,6 +340,7 @@ class AgentClient:
         on_frame: StreamFrameHandler,
         react_tools: list[dict[str, object]] | None = None,
         memory_hint: str = "",
+        history_summary: str = "",
         attachment_ids: list[str] | None = None,
         last_fallback: str = "",
         last_clarification: str = "",
@@ -355,6 +359,7 @@ class AgentClient:
                 datasource_key=datasource_key,
                 react_tools=react_tools,
                 memory_hint=memory_hint,
+                history_summary=history_summary,
                 attachment_ids=attachment_ids,
                 last_fallback=last_fallback,
                 last_clarification=last_clarification,
@@ -441,6 +446,8 @@ class AgentClient:
             payload["tools"] = req.react_tools  # ReAct 内核:api 按授权注入
         if req.memory_hint:
             payload["memory_hint"] = req.memory_hint
+        if req.history_summary:
+            payload["history_summary"] = req.history_summary
         if req.attachment_ids:
             payload["attachment_ids"] = req.attachment_ids
         if req.last_fallback:
@@ -569,6 +576,43 @@ class AgentClient:
             return None  # agent 侧降级(LLM 失败/输出非法)
         title = str(data.get("title") or "").strip()
         return title or None
+
+    async def summarize_session(
+        self,
+        *,
+        previous_summary: str,
+        messages: list[dict[str, str]],
+        trace_id: str,
+        tenant_key: str,
+    ) -> str | None:
+        """会话摘要回调:POST /internal/summarize-session。失败(不可达/非 200/
+        坏报文/generated=False)一律返回 None 永不抛;调用方保持旧摘要。"""
+        try:
+            async with self._client(30.0) as client:
+                resp = await client.post(
+                    "/internal/summarize-session",
+                    json={
+                        "previous_summary": previous_summary,
+                        "messages": messages,
+                        "trace_id": trace_id,
+                        "tenant_key": tenant_key,
+                    },
+                )
+        except httpx.HTTPError as e:
+            log.warning("会话摘要回调异常: %s", e)
+            return None
+        if resp.status_code != 200:
+            log.warning("会话摘要非 200: HTTP %s", resp.status_code)
+            return None
+        try:
+            data = _obj_dict(resp.json())
+        except (ValueError, TypeError, AttributeError) as e:
+            log.warning("会话摘要响应解析失败: %s", e)
+            return None
+        if data is None or data.get("generated") is not True:
+            return None
+        summary = str(data.get("summary") or "").strip()
+        return summary or None
 
     async def score_answer(
         self, *, material: str, trace_id: str = "", tenant_key: str = ""

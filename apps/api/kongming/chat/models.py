@@ -38,6 +38,15 @@ class MessageMeta:
 
 
 @dataclass(frozen=True)
+class SessionSummaryState:
+    """会话前情摘要状态:正文、已摘要水位(最后一条消息 id)与 CAS 版本。"""
+
+    summary: str
+    watermark: str | None
+    revision: int
+
+
+@dataclass(frozen=True)
 class Suggestion:
     """对话冷启动建议问题缓存行:租户+数据源唯一,questions 为
     3-5 条中文自然语言问句。"""

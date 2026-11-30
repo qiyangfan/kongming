@@ -12,6 +12,12 @@ from evals.judge.client import JudgeLlm
 from evals.judge.objects import ObjectClient, gather_objects
 from evals.judge.rubrics import rubric_version
 from evals.judge.runner import run_judge
+from evals.runtime_metrics import (
+    JudgeUsage,
+    format_judge_usage_line,
+    judge_cost,
+    load_model_prices,
+)
 from kongming.db import get_sessionmaker
 from kongming.evalj.models import (
     OBJECT_TYPES,
@@ -97,14 +103,21 @@ async def test_judge_gate_sampling() -> None:
         pytest.skip("评审对象全部空缺(环境无产出),judge 层如实记录")
     llm = JudgeLlm()  # 凭证缺失在此显式失败(spec 口径)
     store = _ShortTxnRunStore()  # LLM 调用不跨事务(短事务逐调用提交)
+    prices = load_model_prices()
     failures: list[str] = []
     for object_type in OBJECT_TYPES:
         objects = per_type.get(object_type) or []
         if not objects:
             print(f"[judge:{object_type}] 类型空缺,如实记录(不计失败)")
             continue
+        usage = JudgeUsage()
         run_id, outcomes, summary = await run_judge(
-            llm, store, object_type, objects, note="scheduled-gate sampling"
+            llm, store, object_type, objects, note="scheduled-gate sampling", usage=usage
+        )
+        cost, currency = judge_cost(usage, llm.model, prices)
+        print(
+            f"[judge:{object_type}] " + format_judge_usage_line(usage, llm.model, cost, currency),
+            flush=True,
         )
         previous = await store.latest_completed(object_type=object_type, exclude_run_id=run_id)
         rate = summary.pass_rate or 0.0

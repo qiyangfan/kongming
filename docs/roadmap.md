@@ -132,8 +132,8 @@ CANCELLED);实时语音通话(`add-voice-call`,提案已备、未开工)以本�
 
 **2026-11-25**:`add-voice-call`(语音通话)落地——声音浏览器直连阿里实时模型,
 控制回后端(文字事件通道 + 通话状态机),语音模型只当耳嘴(每一轮语音提问走与
-打字提问相同的问答链路);ADR-013 记取舍。真机冒烟(真实麦克风/扬声器)待 owner
-配合验证。
+打字提问相同的问答链路);ADR-013 记取舍。真机冒烟(真实麦克风/扬声器)由用户
+确认完成(见 HANDOFF 验收记录)。
 
 ### 089 工具网关:后续域接入清单(2026-10-09 登记,2026-10-13 更新现态)
 
@@ -149,9 +149,11 @@ MCP 出站维持不收编(mcp-interop 自有注册面,见 089 Non-goals)。
 
 初版待办五项(STT/OCR 选型、真实支付通道、个性化推荐、Slack 事件源、zhparser
 切默认)已全部处置:STT 落地 114、个性化推荐早已存在(039),OCR/Slack/
-zhparser/真实支付四项见下方否定裁决登记。**现开放产品待办=零**,立项候选仅剩
-工具网关后续域(见 089 节,等真实对接对象);通用文档理解已另立 OpenSpec
-提案 `add-multimodal-document-ingestion`(未实施,不计入待办)。
+zhparser/真实支付四项见下方否定裁决登记。**2026-11-29 更正**:6 个 active
+OpenSpec 提案(chat-turn-resume / eval-latency-cost / session-context-summary /
+llm-usage-provenance / doc-entity-graph-index / multimodal-document-ingestion)
+即当前实施待办,按各自 `tasks.md` 逐项推进;此前「未实施,不计入待办」的
+标注作废。工具网关后续域(见 089 节)仍等真实对接对象。
 
 **2026-10-12 现态**:下列原待办已落地归档——可视化拖拽画布(107)、MCP
 resources/prompts(109)、Bot 版本化上架(104)、用户/TEAM 维度配额(103)、

@@ -5948,6 +5948,10 @@ const schema31 = {
     },
     UsageRecordIn: {
       properties: {
+        record_id: {
+          anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
+          title: "Record Id",
+        },
         trace_id: {
           anyOf: [{ type: "string", maxLength: 64 }, { type: "null" }],
           title: "Trace Id",
@@ -5989,6 +5993,13 @@ const schema31 = {
         protocol: {
           anyOf: [{ type: "string", maxLength: 16 }, { type: "null" }],
           title: "Protocol",
+        },
+        via: {
+          anyOf: [
+            { type: "string", enum: ["muniu", "direct", "unknown"] },
+            { type: "null" },
+          ],
+          title: "Via",
         },
       },
       type: "object",

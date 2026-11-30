@@ -15,11 +15,18 @@ from kongming.chat.costgate import ChatCostGate
 from kongming.chat.inflight import InflightTurns
 from kongming.chat.memory_tasks import extract_memory_task
 from kongming.chat.ports import StreamStore, StreamStoreFactory
-from kongming.chat.repository import ChatRepository, SuggestionRepository
+from kongming.chat.redis_replay import build_replay_store
+from kongming.chat.repository import (
+    ChatRepository,
+    SqlSessionSummaryStore,
+    SqlTurnStateStore,
+    SuggestionRepository,
+)
 from kongming.chat.scoring_tasks import score_answer_task
 from kongming.chat.service import ChatService
 from kongming.chat.session_service import ChatSessionService
 from kongming.chat.suggestions import SuggestionsService
+from kongming.chat.summary_tasks import summarize_session
 from kongming.chat.title_tasks import rewrite_session_title
 from kongming.chat.turn_federation import RedisTurnFederation
 from kongming.chat.wiring import SchemaOverviewSource
@@ -152,6 +159,9 @@ def get_chat_service(
         turns=_TURNS,  # 在途轮登记(取消端点与流式消费共用同一张表)
         federation=_FEDERATION,
         voice_binding=_VOICE_REGISTRY,  # 语音轮关联字段(签发/绑定/终态回填)
+        replay=build_replay_store(get_redis(), get_settings().chat_replay_ttl_sec),
+        turn_store=SqlTurnStateStore(session),
+        summary_store=SqlSessionSummaryStore(session),
     )
 
 
@@ -200,8 +210,10 @@ def _stream_store_factory(agent: AgentClient) -> StreamStoreFactory:
         async with get_sessionmaker()() as s:
             yield StreamStore(
                 repo=ChatRepository(s),
+                turns=SqlTurnStateStore(s),
                 history_writer=get_rag_service(s),
                 trigger_title_rewrite=lambda sid: rewrite_session_title(sid, agent),
+                trigger_session_summary=lambda sid, tid, tk: summarize_session(sid, tid, tk, agent),
             )
 
     return _open

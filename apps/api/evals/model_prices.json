@@ -1,0 +1,50 @@
+{
+  "qwen-plus": {
+    "input_per_1m": 0.8,
+    "output_per_1m": 2.0,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) qwen-plus 0<Token≤128K",
+    "effective_date": "2026-11-29",
+    "note": "输出按非思考模式 2 元/百万;思考模式 8 元/百万与 >128K 阶梯未建模(用量行不含档位)"
+  },
+  "qwen-flash": {
+    "input_per_1m": 0.15,
+    "output_per_1m": 1.5,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) qwen-flash 0<Token≤128K",
+    "effective_date": "2026-11-29",
+    "note": "128K-256K(0.6/6)与 256K-1M(1.2/12)阶梯未建模"
+  },
+  "qwen3.7-text-embedding": {
+    "input_per_1m": 0.5,
+    "output_per_1m": 0.0,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) 文本向量",
+    "effective_date": "2026-11-29",
+    "note": "embedding 输出不计费"
+  },
+  "text-embedding-v2": {
+    "input_per_1m": 0.7,
+    "output_per_1m": 0.0,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) 文本向量",
+    "effective_date": "2026-11-29",
+    "note": "embedding 输出不计费"
+  },
+  "qwen3-rerank": {
+    "input_per_1m": 0.5,
+    "output_per_1m": 0.0,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) 文本排序",
+    "effective_date": "2026-11-29",
+    "note": "文本输入按 token 计费;排序无输出 token"
+  },
+  "gte-rerank-v2": {
+    "input_per_1m": 0.8,
+    "output_per_1m": 0.0,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) 文本排序",
+    "effective_date": "2026-11-29",
+    "note": "文本输入按 token 计费;排序无输出 token"
+  }
+}

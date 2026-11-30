@@ -6,7 +6,7 @@
 
 import json
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -446,12 +446,20 @@ def _event_payload(event: ProductEvent) -> dict[str, object]:
         "user_id": event.user_id,
         "bot_key": event.bot_key,
         "attributes": event.attributes,
+        # 通用用量事件字段;旧行缺省按 PRODUCT/1/event/null 回放
+        "kind": event.kind,
+        "quantity": event.quantity,
+        "unit": event.unit,
+        "model": event.model,
+        "tenant_key": event.tenant_key,
     }
 
 
 def _event_from_payload(payload: dict[str, object]) -> ProductEvent:
     occurred = payload.get("occurred_at")
     attributes = payload.get("attributes")
+    kind: Literal["PRODUCT", "LLM"] = "LLM" if payload.get("kind") == "LLM" else "PRODUCT"
+    quantity = payload.get("quantity")
     return ProductEvent(
         event_id=str(payload.get("event_id") or ""),
         event_type=str(payload.get("event_type") or ""),
@@ -460,4 +468,9 @@ def _event_from_payload(payload: dict[str, object]) -> ProductEvent:
         user_id=str(payload["user_id"]) if payload.get("user_id") else None,
         bot_key=str(payload["bot_key"]) if payload.get("bot_key") else None,
         attributes=cast("dict[str, object]", attributes or {}),
+        kind=kind,
+        quantity=quantity if isinstance(quantity, int) else 1,
+        unit=str(payload.get("unit") or "event"),
+        model=str(payload["model"]) if payload.get("model") else None,
+        tenant_key=str(payload["tenant_key"]) if payload.get("tenant_key") else None,
     )

@@ -335,16 +335,16 @@ async def test_query_react_requires_token() -> None:
 
 def _collector_spy(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """检查请求级用量收集器已挂载到端点调用中。"""
-    import kongming_agent.llm as llm_mod
+    import kongming_agent.llm_usage as llm_usage_mod
 
     calls: list[int] = []
-    orig = llm_mod.set_usage_collector
+    orig = llm_usage_mod.set_usage_collector
 
     def _spy(collector: list[dict[str, object]]):  # type: ignore[no-untyped-def]
         calls.append(1)
         return orig(collector)
 
-    monkeypatch.setattr(llm_mod, "set_usage_collector", _spy)
+    monkeypatch.setattr(llm_usage_mod, "set_usage_collector", _spy)
     return calls
 
 

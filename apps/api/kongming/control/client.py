@@ -221,7 +221,8 @@ class ControlPlaneClient:
             return
         items: list[dict[str, object]] = []
         for event in events:
-            tenant_key = (
+            # LLM 事件自带 tenant_key(本地用量行维度);产品事件按 tenant_id 反解
+            tenant_key = event.tenant_key or (
                 await self._tenant_keys.key_for_id(event.tenant_id)
                 if self._tenant_keys is not None
                 else None
@@ -229,11 +230,13 @@ class ControlPlaneClient:
             item: dict[str, object] = {
                 "eventId": event.event_id,
                 "metric": event.event_type,
-                "quantity": 1,
-                "unit": "event",
-                "kind": "PRODUCT",
+                "quantity": event.quantity,
+                "unit": event.unit,
+                "kind": event.kind,
                 "occurredAt": event.occurred_at.isoformat().replace("+00:00", "Z"),
             }
+            if event.model:
+                item["model"] = event.model
             if tenant_key:
                 item["tenantKey"] = tenant_key
             if event.user_id:

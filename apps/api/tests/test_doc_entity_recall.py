@@ -2,7 +2,7 @@
 # pyright: reportPrivateUsage=false
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from httpx import AsyncClient, MockTransport, Request, Response
@@ -142,6 +142,7 @@ def _entity_settings(
     api_key: str = "sk-x",
     model: str = "m",
     allow_private: bool = False,
+    via: Literal["muniu", "direct", "unknown"] = "unknown",
 ) -> Settings:
     """实体抽取测试配置基座(显式逐参,防 ** 解包让全字段漂成 bool | str)。"""
     return Settings(
@@ -150,6 +151,7 @@ def _entity_settings(
         doc_entity_llm_api_key=api_key,
         doc_entity_llm_model=model,
         doc_entity_allow_private_llm=allow_private,
+        doc_entity_llm_via=via,
     )
 
 
@@ -166,6 +168,12 @@ def test_build_extractor_disabled_returns_none() -> None:
 def test_build_extractor_incomplete_config_returns_none() -> None:
     assert build_doc_entity_extractor(_entity_settings()) is not None
     assert build_doc_entity_extractor(_entity_settings(api_key="")) is None
+
+
+def test_build_extractor_passes_via() -> None:
+    """KM_DOC_ENTITY_LLM_VIA 透传到抽取器(默认 unknown)。"""
+    assert build_doc_entity_extractor(_entity_settings())._via == "unknown"  # type: ignore[union-attr]
+    assert build_doc_entity_extractor(_entity_settings(via="direct"))._via == "direct"  # type: ignore[union-attr]
 
 
 def test_build_extractor_private_host_requires_explicit_exemption() -> None:
@@ -481,12 +489,15 @@ def _llm_handler(content: bytes | None) -> Callable[[Request], Response]:
     return handler
 
 
-def _extractor_with_transport(handler: Callable[[Request], Response]) -> DocEntityExtractor:
+def _extractor_with_transport(
+    handler: Callable[[Request], Response], *, via: str = "unknown"
+) -> DocEntityExtractor:
     return DocEntityExtractor(
         base_url="https://llm.example.com/v1",
         api_key="sk-x",
         model="m",
         timeout_s=1.0,
+        via=via,
         transport=MockTransport(handler),
     )
 
@@ -507,6 +518,87 @@ async def test_extract_success_records_usage(session: AsyncSession) -> None:
     out = await extractor.extract("父块文本", ["子块一"])
     assert out == [["vip"]]
     assert await _doc_entity_usage_statuses(session) == ["SUCCESS"]
+
+
+def _llm_handler_with_usage(content: bytes, usage: dict[str, int]) -> Callable[[Request], Response]:
+    def handler(request: Request) -> Response:
+        return Response(
+            200,
+            json={
+                "choices": [{"message": {"content": content.decode()}}],
+                "usage": usage,
+            },
+        )
+
+    return handler
+
+
+async def test_extract_success_persists_usage_tokens(session: AsyncSession) -> None:
+    """成功响应 usage 落 prompt/completion/total 与 via(缺失 usage 仍记 0)。"""
+    extractor = _extractor_with_transport(
+        _llm_handler_with_usage(
+            b'{"entities": [["vip"]]}',
+            {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        ),
+        via="direct",
+    )
+    assert await extractor.extract("父块文本", ["子块一"]) == [["vip"]]
+    row = (
+        await session.execute(
+            text(
+                "SELECT prompt_tokens, completion_tokens, total_tokens, via, status"
+                " FROM public.sys_llm_usage"
+                " WHERE task='doc_entity' AND model='m'"
+                " ORDER BY created_at DESC LIMIT 1"
+            )
+        )
+    ).one()
+    assert tuple(row) == (5, 3, 8, "direct", "SUCCESS")
+
+
+class _EntityEventReporter:
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    def enqueue(self, event: Any) -> None:
+        self.events.append(event)
+
+
+class _EntityRuntimeStub:
+    def __init__(self, reporter: _EntityEventReporter) -> None:
+        self.usage = reporter
+
+
+async def test_direct_success_entity_emits_event_only(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """实体抽取与 agent 上报同口径:仅 direct+SUCCESS 入队;失败/muniu 零事件。"""
+    from kongming.llmusage import events as llm_events
+
+    reporter = _EntityEventReporter()
+    monkeypatch.setattr(
+        llm_events, "control_runtime_optional", lambda: _EntityRuntimeStub(reporter)
+    )
+    monkeypatch.setattr(
+        llm_events,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"control_llm_usage_report": True}),
+    )
+    handler = _llm_handler_with_usage(
+        b'{"entities": [["vip"]]}',
+        {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+    )
+    await _extractor_with_transport(handler, via="direct").extract("父块", ["子块"])
+    assert len(reporter.events) == 1
+    event = reporter.events[0]
+    assert event.kind == "LLM" and event.quantity == 8 and event.model == "m"
+    # 失败调用:本地照常留痕,但不生成事件(事件无 status,0-token 失败只会污染调用量)
+    with pytest.raises(EntityExtractError):
+        await _extractor_with_transport(_llm_handler(None), via="direct").extract("父块", ["子块"])
+    assert len(reporter.events) == 1
+    # 经 muniu 的出口不上报
+    await _extractor_with_transport(handler, via="muniu").extract("父块", ["子块"])
+    assert len(reporter.events) == 1
 
 
 async def test_extract_malformed_body_records_error(session: AsyncSession) -> None:

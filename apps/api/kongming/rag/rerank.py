@@ -273,8 +273,9 @@ async def record_rerank_usage(
 ) -> None:
     """rerank 出站留痕(sys_llm_usage;独立短事务,失败只告警不阻断)。
 
-    task 固定 doc_rerank;rerank 无 completion 概念,token 三列记 0;
-    trace_id 取请求级单源;凭证不落任何列。"""
+    task 固定 doc_rerank;rerank 无 completion 概念,token 三列记 0,因此
+    不进入控制面 LLM 事件范围(事件按 token 计量);trace_id 取请求级单源;
+    凭证不落任何列。"""
     try:
         async with get_sessionmaker()() as s:
             await s.execute(

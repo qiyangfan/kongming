@@ -1,11 +1,10 @@
 """Agent LLM 客户端:OpenAI/Anthropic/Responses 三协议(ADR-008),逐次记录
 用量,按策略重试与单层回退;Bot 指定模型失败时不回退。"""
 
-import contextvars
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Literal, cast
@@ -30,41 +29,25 @@ from kongming_agent.llm_protocol import (
 )
 from kongming_agent.llm_protocol import LlmError as LlmError  # 显式 re-export
 from kongming_agent.llm_protocol import LlmToolCall as LlmToolCall  # 显式 re-export
+from kongming_agent.llm_usage import Reporter, report_usage
 from kongming_agent.retry import call_with_retry, is_transient_error
-from kongming_agent.settings import DEFAULT_PROTOCOL, VALID_PROTOCOLS, Settings
+from kongming_agent.settings import (
+    DEFAULT_PROTOCOL,
+    DEFAULT_VIA,
+    VALID_PROTOCOLS,
+    Settings,
+    normalize_via,
+)
 
 log = logging.getLogger(__name__)
 
-# 出站目标三元组(协议客户端, 实际模型名, 出站协议);_resolve 产物客户端可为
-# None(未配 key),降级链解析后过滤
-Target = tuple["AsyncOpenAI | AnthropicClient", str, str]
-ResolvedTarget = tuple["AsyncOpenAI | AnthropicClient | None", str, str]
-
-
-# usage 上报后台任务强引用集(防 GC;完成即摘)
-_BACKGROUND_REPORTS: set[object] = set()
+# 出站目标四元组(协议客户端, 实际模型名, 出站协议, 出口归因);_resolve 产物
+# 客户端可为 None(未配 key),降级链解析后过滤
+Target = tuple["AsyncOpenAI | AnthropicClient", str, str, str]
+ResolvedTarget = tuple["AsyncOpenAI | AnthropicClient | None", str, str, str]
 
 # 路由回退告警去重(按 task+name,防每节点刷屏)
 _ROUTE_MISS_WARNED: set[tuple[str, str]] = set()
-
-# Bot 请求内收集用量并随响应返回。
-# 收集器启用时不做后台上报，避免重复记录。
-# chat、titler 等调用保留 fire-and-forget 行为。
-_USAGE_COLLECTOR: contextvars.ContextVar[list[dict[str, object]] | None] = contextvars.ContextVar(
-    "km_usage_collector", default=None
-)
-
-
-def set_usage_collector(
-    collector: list[dict[str, object]],
-) -> contextvars.Token[list[dict[str, object]] | None]:
-    return _USAGE_COLLECTOR.set(collector)
-
-
-def reset_usage_collector(
-    token: contextvars.Token[list[dict[str, object]] | None],
-) -> None:
-    _USAGE_COLLECTOR.reset(token)
 
 
 @dataclass(frozen=True)
@@ -96,7 +79,7 @@ def _parse_tool_calls(msg: Any) -> list[LlmToolCall]:
 
 
 def _same_target(a: ResolvedTarget, b: ResolvedTarget) -> bool:
-    """同目标判定(降级链去重):客户端实例 + 模型名 + 协议三元一致。"""
+    """同目标判定(降级链去重):客户端实例 + 模型名 + 协议三元一致(via 不参与)。"""
     return a[0] is not None and b[0] is not None and a[0] is b[0] and a[1] == b[1] and a[2] == b[2]
 
 
@@ -108,9 +91,7 @@ class LlmClient:
     def __init__(
         self,
         settings: Settings,
-        usage_reporter: (
-            Callable[[list[dict[str, object]]], Coroutine[Any, Any, None]] | None
-        ) = None,  # async callable(list[dict]),fire-and-forget
+        usage_reporter: Reporter | None = None,  # async callable(list[dict]),fire-and-forget
     ) -> None:
         self._model = settings.llm_model
         # 多协议(ADR-008):主模型协议(畸形值已在 fail_closed_checks 告警回退;
@@ -136,6 +117,8 @@ class LlmClient:
         # 注册表池(主模型恒为 default;畸形/白名单外条目已在 parse 期剔除)
         # 多协议(ADR-008):池条目携带协议 (client, model, protocol)
         self._pool: dict[str, tuple[AsyncOpenAI | AnthropicClient, str, str]] = {}
+        self._pool_via: dict[str, str] = {}  # 条目出口归因(只写用量,不参与路由)
+        self._main_via = normalize_via(settings.llm_via, scope="KM_AGENT_LLM_VIA")
         self._image_limits: dict[str, float] = {}  # 各模型允许的最大图片体积。
         self._pool_windows: dict[str, int] = {}  # 条目上下文窗口
         for name, entry in settings.parse_registry().items():
@@ -152,6 +135,7 @@ class LlmClient:
                     timeout=settings.llm_timeout_sec,
                 )
             self._pool[name] = (entry_client, entry.model, entry.protocol)
+            self._pool_via[name] = entry.via
             if entry.max_image_mb is not None:
                 self._image_limits[name] = entry.max_image_mb
             if entry.context_window is not None:
@@ -235,16 +219,17 @@ class LlmClient:
 
     def _resolve(
         self, task: str | None, model_override: str | None = None
-    ) -> tuple[AsyncOpenAI | AnthropicClient | None, str, str]:
+    ) -> tuple[AsyncOpenAI | AnthropicClient | None, str, str, str]:
         """任务路由(单点):路由表命中注册表→该客户端;否则主模型。
         model_override(Bot 配置)优先于任务路由;注册表未命中告警回退;
         路由目标不在注册表时告警一次(按 task+name 去重防刷屏)。
-        多协议(ADR-008):返回 (client, model, protocol)——openai/responses 条目
-        持 AsyncOpenAI 客户端,anthropic 条目持 AnthropicClient。"""
+        多协议(ADR-008):返回 (client, model, protocol, via)——openai/responses
+        条目持 AsyncOpenAI 客户端,anthropic 条目持 AnthropicClient;via 只随
+        实际出口写入用量记录。"""
         if model_override:
             if model_override in self._pool:
                 client, model, protocol = self._pool[model_override]
-                return client, model, protocol
+                return client, model, protocol, self._pool_via.get(model_override, DEFAULT_VIA)
             marker = ("__override__", model_override)
             if marker not in _ROUTE_MISS_WARNED:
                 _ROUTE_MISS_WARNED.add(marker)
@@ -254,12 +239,12 @@ class LlmClient:
             if name:
                 if name in self._pool:
                     client, model, protocol = self._pool[name]
-                    return client, model, protocol
+                    return client, model, protocol, self._pool_via.get(name, DEFAULT_VIA)
                 marker = (task, name)
                 if marker not in _ROUTE_MISS_WARNED:
                     _ROUTE_MISS_WARNED.add(marker)
                     log.warning("任务 %s 路由目标 %s 不在注册表,回退主模型", task, name)
-        return self._client, self._model, self._protocol
+        return self._client, self._model, self._protocol, self._main_via
 
     def _degrade_chain(self, task: str | None, model_override: str | None) -> list[ResolvedTarget]:
         """降级链:主目标(路由/override)→ 主模型(若不同)→
@@ -273,15 +258,24 @@ class LlmClient:
             self._client,
             self._model,
             self._protocol,
+            self._main_via,
         )
         if not _same_target(primary, main):
             chain.append(main)
         if self._fallback_name:
             fallback = self._pool.get(self._fallback_name)
-            if fallback is not None and not any(
-                _same_target(t, cast("ResolvedTarget", fallback)) for t in chain if t[0] is not None
+            fallback_target: ResolvedTarget | None = None
+            if fallback is not None:
+                fallback_target = (
+                    fallback[0],
+                    fallback[1],
+                    fallback[2],
+                    self._pool_via.get(self._fallback_name, DEFAULT_VIA),
+                )
+            if fallback_target is not None and not any(
+                _same_target(t, fallback_target) for t in chain if t[0] is not None
             ):
-                chain.append(fallback)
+                chain.append(fallback_target)
         return chain
 
     async def _resilient_call(
@@ -291,7 +285,7 @@ class LlmClient:
         model_override: str | None,
         trace_id: str | None,
         tenant_key: str | None,
-        call_target: Callable[[AsyncOpenAI | AnthropicClient, str, str], Awaitable[Any]],
+        call_target: Callable[[AsyncOpenAI | AnthropicClient, str, str, str], Awaitable[Any]],
     ) -> Any:
         """韧性单点:链上目标依次尝试,瞬时故障按退避重发,耗尽才降级;
         主目标分得预算大头(总预算 − 下游目标各保留 1 次),下游不再重试。
@@ -380,22 +374,19 @@ class LlmClient:
         task: str,
         trace_id: str | None,
         tenant_key: str | None,
+        via: str,
     ) -> str:
         """anthropic / responses 条目的 chat / chat_vision 通道(ADR-008):
         翻译出站 → usage 归一回 _report;调用失败/应答畸形收敛 LlmError 并按
         既有 ERROR 采集口径落记录。每次尝试一条 usage(由外层重试
-        循环逐次调用本函数,模型名取当次目标)。"""
-        messages: list[dict[str, object]] = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
+        循环逐次调用本函数,模型名与出口归因取当次目标)。"""
         t0 = time.monotonic()
         try:
             reply = await self._protocol_create(
                 client,
                 protocol,
                 model=model,
-                messages=messages,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 tools=[],
                 temperature=temperature,
                 max_tokens=max_tokens,
@@ -410,6 +401,7 @@ class LlmClient:
                 status="ERROR",
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 protocol=protocol,
+                via=via,
             )
             raise LlmError(f"LLM 调用失败: {e}") from e
         self._report(
@@ -420,6 +412,7 @@ class LlmClient:
             usage=reply.usage,
             latency_ms=int((time.monotonic() - t0) * 1000),
             protocol=protocol,
+            via=via,
         )
         return reply.content or ""
 
@@ -434,35 +427,21 @@ class LlmClient:
         status: Literal["SUCCESS", "ERROR"] = "SUCCESS",  # 失败调用也采集
         latency_ms: int | None = None,  # 调用耗时(毫秒)
         protocol: str = DEFAULT_PROTOCOL,  # 出站协议归因(三通道各透传)
+        via: str = DEFAULT_VIA,  # 出口归因(实际尝试目标;embedding 恒 unknown)
     ) -> None:
         """用量上报失败只记录日志，不影响模型响应；请求级收集器启用时由响应携带用量。"""
-        record: dict[str, object] = {
-            "trace_id": trace_id,
-            "tenant_key": tenant_key,
-            "model": model,
-            "task": task,
-            "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
-            "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
-            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
-            "status": status,
-            "latency_ms": latency_ms,
-            "protocol": protocol,  # api 侧落库(内部契约,不进 OpenAPI)
-        }
-        collector = _USAGE_COLLECTOR.get()
-        if collector is not None:
-            collector.append({**record, "seq": len(collector)})
-            return
-        if self._reporter is None:
-            return
-        try:
-            import asyncio
-
-            task_obj = asyncio.create_task(self._reporter([record]))
-            # 防 GC(后台任务强引用,完成即摘;同款)
-            _BACKGROUND_REPORTS.add(task_obj)
-            task_obj.add_done_callback(_BACKGROUND_REPORTS.discard)
-        except Exception:
-            log.warning("usage 上报调度失败(不阻断)", exc_info=True)
+        report_usage(
+            self._reporter,
+            task=task,
+            model=model,
+            trace_id=trace_id,
+            tenant_key=tenant_key,
+            usage=usage,
+            status=status,
+            latency_ms=latency_ms,
+            protocol=protocol,
+            via=via,
+        )
 
     async def chat(
         self,
@@ -480,6 +459,7 @@ class LlmClient:
             client: AsyncOpenAI | AnthropicClient,
             model: str,
             protocol: str,
+            via: str,
         ) -> str:
             if protocol != PROTOCOL_OPENAI:
                 return await self._chat_via_protocol(
@@ -493,6 +473,7 @@ class LlmClient:
                     task=task or "CHAT",
                     trace_id=trace_id,
                     tenant_key=tenant_key,
+                    via=via,
                 )
             # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
             oai = cast("AsyncOpenAI", client)
@@ -527,6 +508,7 @@ class LlmClient:
                     status="ERROR",
                     latency_ms=int((time.monotonic() - t0) * 1000),
                     protocol=PROTOCOL_OPENAI,
+                    via=via,
                 )
                 raise
             try:
@@ -542,6 +524,7 @@ class LlmClient:
                     status="ERROR",
                     latency_ms=int((time.monotonic() - t0) * 1000),
                     protocol=PROTOCOL_OPENAI,
+                    via=via,
                 )
                 raise LlmError(f"LLM 应答畸形: {e}") from e
             self._report(
@@ -552,6 +535,7 @@ class LlmClient:
                 usage=resp.usage,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 protocol=PROTOCOL_OPENAI,
+                via=via,
             )
             return content
 
@@ -589,6 +573,7 @@ class LlmClient:
             client: AsyncOpenAI | AnthropicClient,
             model: str,
             protocol: str,
+            via: str,
         ) -> str:
             if protocol != PROTOCOL_OPENAI:
                 content: list[dict[str, object]] = [{"type": "text", "text": user}]
@@ -610,6 +595,7 @@ class LlmClient:
                     task=task or "VISION",
                     trace_id=trace_id,
                     tenant_key=tenant_key,
+                    via=via,
                 )
             # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
             oai = cast("AsyncOpenAI", client)
@@ -640,6 +626,7 @@ class LlmClient:
                     status="ERROR",
                     latency_ms=int((time.monotonic() - t0) * 1000),
                     protocol=PROTOCOL_OPENAI,
+                    via=via,
                 )
                 raise
             try:
@@ -655,6 +642,7 @@ class LlmClient:
                     status="ERROR",
                     latency_ms=int((time.monotonic() - t0) * 1000),
                     protocol=PROTOCOL_OPENAI,
+                    via=via,
                 )
                 raise LlmError(f"vision 应答畸形: {e}") from e
             self._report(
@@ -665,6 +653,7 @@ class LlmClient:
                 usage=resp.usage,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 protocol=PROTOCOL_OPENAI,
+                via=via,
             )
             return text
 
@@ -697,19 +686,16 @@ class LlmClient:
         task: str | None,
         trace_id: str | None,
         tenant_key: str | None,
+        via: str,
     ) -> ToolChatReply:
         """非 OpenAI 协议的工具调用:消息史原样翻译出站,应答回既有结构。"""
-        protocol_messages: list[dict[str, object]] = [
-            {"role": "system", "content": system},
-            *[dict(m) for m in messages],
-        ]
         t0 = time.monotonic()
         try:
             reply = await self._protocol_create(
                 client,
                 protocol,
                 model=model,
-                messages=protocol_messages,
+                messages=[{"role": "system", "content": system}, *[dict(m) for m in messages]],
                 tools=tools,
                 temperature=temperature,
                 max_tokens=None,
@@ -724,6 +710,7 @@ class LlmClient:
                 status="ERROR",
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 protocol=protocol,
+                via=via,
             )
             raise LlmError(f"LLM 调用失败: {e}") from e
         self._report(
@@ -734,6 +721,7 @@ class LlmClient:
             usage=reply.usage,
             latency_ms=int((time.monotonic() - t0) * 1000),
             protocol=protocol,
+            via=via,
         )
         return ToolChatReply(content=reply.content, tool_calls=reply.tool_calls)
 
@@ -749,21 +737,23 @@ class LlmClient:
         task: str | None,
         trace_id: str | None,
         tenant_key: str | None,
+        via: str,
     ) -> ToolChatReply:
         """OpenAI 协议的工具调用:tools 有无两分支,应答畸形归 ERROR 采集。"""
         # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
-        oai = cast("AsyncOpenAI", client)
         t0 = time.monotonic()
         try:
-            resp = await self._openai_create(oai, model, system, messages, tools, temperature)
+            resp = await self._openai_create(
+                cast("AsyncOpenAI", client), model, system, messages, tools, temperature
+            )
         except Exception:
             self._report_tool_call(
-                task, model, trace_id, tenant_key, None, "ERROR", t0, PROTOCOL_OPENAI
+                task, model, trace_id, tenant_key, None, "ERROR", t0, PROTOCOL_OPENAI, via
             )
             raise
-        msg = self._tool_reply_message(resp, task, model, trace_id, tenant_key, t0)
+        msg = self._tool_reply_message(resp, task, model, trace_id, tenant_key, t0, via)
         self._report_tool_call(
-            task, model, trace_id, tenant_key, resp.usage, "SUCCESS", t0, PROTOCOL_OPENAI
+            task, model, trace_id, tenant_key, resp.usage, "SUCCESS", t0, PROTOCOL_OPENAI, via
         )
         content = (msg.content or "").strip() or None
         return ToolChatReply(content=content, tool_calls=_parse_tool_calls(msg))
@@ -804,6 +794,7 @@ class LlmClient:
         trace_id: str | None,
         tenant_key: str | None,
         t0: float,
+        via: str,
     ) -> ChatCompletionMessage:
         """取应答首条消息;应答畸形时按 ERROR 上报并转为 LlmError。"""
         try:
@@ -811,7 +802,7 @@ class LlmClient:
         except (IndexError, AttributeError, TypeError) as e:
             # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
             self._report_tool_call(
-                task, model, trace_id, tenant_key, resp.usage, "ERROR", t0, PROTOCOL_OPENAI
+                task, model, trace_id, tenant_key, resp.usage, "ERROR", t0, PROTOCOL_OPENAI, via
             )
             raise LlmError(f"LLM 应答畸形: {e}") from e
 
@@ -825,8 +816,9 @@ class LlmClient:
         status: Literal["SUCCESS", "ERROR"],
         t0: float,
         protocol: str,
+        via: str,
     ) -> None:
-        """按已经过的时长上报一次工具调用(用量/状态/协议)。"""
+        """按已经过的时长上报一次工具调用(用量/状态/协议/出口)。"""
         self._report(
             task=task or "CHAT_TOOLS",
             model=model,
@@ -836,6 +828,7 @@ class LlmClient:
             status=status,
             latency_ms=int((time.monotonic() - t0) * 1000),
             protocol=protocol,
+            via=via,
         )
 
     async def chat_with_tools(
@@ -857,6 +850,7 @@ class LlmClient:
             client: AsyncOpenAI | AnthropicClient,
             model: str,
             protocol: str,
+            via: str,
         ) -> ToolChatReply:
             if protocol != PROTOCOL_OPENAI:
                 return await self._protocol_tool_reply(
@@ -870,6 +864,7 @@ class LlmClient:
                     task=task,
                     trace_id=trace_id,
                     tenant_key=tenant_key,
+                    via=via,
                 )
             return await self._openai_tool_reply(
                 client,
@@ -881,6 +876,7 @@ class LlmClient:
                 task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
+                via=via,
             )
 
         try:

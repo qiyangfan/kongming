@@ -166,6 +166,11 @@ class ControlRuntime:
         return self._executor
 
     @property
+    def usage(self) -> UsageReporter | None:
+        """用量上报器(standalone/未装配为 None;直连 LLM 事件经此入 outbox)。"""
+        return self._usage
+
+    @property
     def reader_verifier(self) -> ServiceTokenVerifier:
         return self._reader_verifier
 

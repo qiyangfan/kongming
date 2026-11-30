@@ -192,6 +192,15 @@ class ProductEvent:
     user_id: str | None = None
     bot_key: str | None = None
     attributes: dict[str, object] = field(default_factory=dict[str, object])
+    # 通用用量事件口径(锦官 /ingest/events):产品事件默认 PRODUCT/1/event;
+    # 直连 LLM 非计费事件为 LLM/total_tokens/tokens,model 可选。
+    kind: Literal["PRODUCT", "LLM"] = "PRODUCT"
+    quantity: int = 1
+    unit: str = "event"
+    model: str | None = None
+    # 直连 LLM 事件直接携带 tenant_key(本地行的已知维度,免 UUID 反解);
+    # 产品事件保持 None,由客户端按 tenant_id 反解。
+    tenant_key: str | None = None
 
 
 @dataclass(frozen=True)

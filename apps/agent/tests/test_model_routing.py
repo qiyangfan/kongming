@@ -156,6 +156,7 @@ async def test_task_routing_and_usage_report() -> None:
     assert len(recorder.records) == 2
     for rec in recorder.records:
         assert set(rec) == {
+            "record_id",  # 稳定行 ID(API 幂等落库)
             "trace_id",
             "tenant_key",
             "model",
@@ -166,6 +167,7 @@ async def test_task_routing_and_usage_report() -> None:
             "status",
             "latency_ms",
             "protocol",  # 出站协议归因
+            "via",  # 出口归因
         }
         assert rec["prompt_tokens"] == 11 and rec["total_tokens"] == 18
         assert rec["status"] == "SUCCESS"
@@ -221,6 +223,7 @@ async def test_failure_call_reported_as_error() -> None:
     rec = recorder.records[0]
     # 失败路径字段集全键钉(与成功路径同构防线)
     assert set(rec) == {
+        "record_id",  # 稳定行 ID(API 幂等落库)
         "trace_id",
         "tenant_key",
         "model",
@@ -231,6 +234,7 @@ async def test_failure_call_reported_as_error() -> None:
         "status",
         "latency_ms",
         "protocol",  # 出站协议归因
+        "via",  # 出口归因
     }
     assert rec["status"] == "ERROR"
     assert rec["prompt_tokens"] == 0 and rec["total_tokens"] == 0
@@ -383,3 +387,55 @@ def test_model_entry_has_no_price_fields() -> None:
     names = {f.name for f in fields(ModelEntry)}
     assert "price_input" not in names
     assert "price_output" not in names
+
+
+# ============ 出口归因(llm-usage-provenance) ============
+
+
+def test_registry_via_parse_and_malformed_defaults_unknown() -> None:
+    """条目 via 取值域:muniu/direct/unknown;畸形告警按 unknown 但不剔除条目。"""
+    reg = json.loads(REG)
+    reg[0]["via"] = "direct"
+    reg[1]["via"] = "gateway"  # 取值域外 → 畸形
+    s = _settings(model_registry_json=json.dumps(reg))
+    out = s.parse_registry()
+    assert out["coder"].via == "direct"
+    assert out["fast"].via == "unknown"
+    assert "fast" in out  # 不拒配整条目
+    # 缺省 unknown
+    s2 = _settings(model_registry_json=REG)
+    assert s2.parse_registry()["coder"].via == "unknown"
+
+
+def test_main_via_malformed_falls_back_unknown() -> None:
+    """KM_AGENT_LLM_VIA 畸形按 unknown,合法值(大小写归一)原样采用。"""
+    assert LlmClient(_settings(llm_via="sidecar"))._main_via == "unknown"  # type: ignore[attr-defined]
+    assert LlmClient(_settings(llm_via="MUNIU"))._main_via == "muniu"  # type: ignore[attr-defined]
+
+
+async def test_via_recorded_per_actual_target() -> None:
+    """混合路由:direct 条目与 muniu 主模型各自写入实际出口,不串。"""
+    reg = json.loads(REG)
+    reg[0]["via"] = "direct"
+    s = _settings(
+        model_registry_json=json.dumps(reg),
+        model_routes_json='{"SQL_GEN": "coder"}',
+        llm_api_key="sk-main",
+        llm_via="muniu",
+    )
+    recorder = _Recorder()
+    client = LlmClient(s, usage_reporter=recorder)
+    main_comp, coder_comp = _FakeCompletions(), _FakeCompletions()
+    client._client = _FakeClient(main_comp)  # type: ignore[assignment]
+    client._pool["coder"] = (_FakeClient(coder_comp), "qwen-coder-plus", "openai")  # type: ignore[assignment]
+    await client.chat("s", "u", task="SQL_GEN", trace_id="t1", tenant_key="sakila")
+    await client.chat("s", "u", task="SUMMARIZE", trace_id="t2")
+    import asyncio
+
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert [r["via"] for r in recorder.records] == ["direct", "muniu"]
+    # record_id 稳定 UUID 形态且每次尝试不同
+    ids = [r["record_id"] for r in recorder.records]
+    assert all(isinstance(i, str) and len(i) == 36 for i in ids)
+    assert ids[0] != ids[1]

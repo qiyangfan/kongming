@@ -12,7 +12,8 @@ from typing import Any, cast
 from kongming_agent import task_prompts as tp
 from kongming_agent.apiclient import ApiClient
 from kongming_agent.graph.checkpoints import thread_id_for_task
-from kongming_agent.llm import LlmError, reset_usage_collector, set_usage_collector
+from kongming_agent.llm import LlmError
+from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)

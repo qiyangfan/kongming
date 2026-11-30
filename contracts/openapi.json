@@ -866,6 +866,104 @@
         }
       }
     },
+    "/chat/sessions/{session_id}/stream": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Replay Session Stream",
+        "description": "重看会话当前轮(刷新/断线后补看过程帧并续读至终态)。",
+        "operationId": "replay_session_stream_chat_sessions__session_id__stream_get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          },
+          {
+            "name": "x-tenant-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tenant-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "重放当前轮已发公开帧并续读至终态;帧与直播 SSE 同形(data 为 {\"type\",\"data\"} 信封,id 为重放偏移)。",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "会话不存在、无当前轮或缓存已过期(同形拒绝,防枚举)。"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/chat/artifacts/rerun": {
       "post": {
         "tags": [
@@ -5347,7 +5445,7 @@
           "internal"
         ],
         "summary": "Report Usage",
-        "description": "agent 用量上报:tenant_key 反解 tenant_id(失败 NULL,聚合归 unknown)。",
+        "description": "agent 用量上报:tenant_key 反解 tenant_id(失败 NULL,聚合归 unknown)。\nrecord_id 作行 ID 幂等落库;直连(via=direct)且显式开启时为首次落库的\n记录生成非计费 LLM 事件,异步补发,不阻断本请求。",
         "operationId": "report_usage_internal_llm_usage_post",
         "requestBody": {
           "content": {
@@ -24417,6 +24515,18 @@
       },
       "UsageRecordIn": {
         "properties": {
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          },
           "trace_id": {
             "anyOf": [
               {
@@ -24503,6 +24613,22 @@
               }
             ],
             "title": "Protocol"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "muniu",
+                  "direct",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
           }
         },
         "type": "object",

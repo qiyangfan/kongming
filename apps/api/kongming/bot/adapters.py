@@ -121,10 +121,17 @@ class UsageSinkAdapter:
     async def insert_bot_usage(
         self, records: list[dict[str, object]], *, tenant_id: str, bot_id: str
     ) -> int:
-        from kongming.db import get_sessionmaker
+        from kongming.db import get_sessionmaker, uuid7
+        from kongming.llmusage.events import enqueue_direct_llm_events
         from kongming.llmusage.repository import SqlLlmUsageRepo
 
+        # 复制并固化行 ID:落库与事件幂等键同源(旧 agent 无 record_id 时补生成)
+        rows = [dict(r) for r in records]
+        for row in rows:
+            row["record_id"] = str(row.get("record_id") or uuid7())
         async with get_sessionmaker()() as s:
-            return await SqlLlmUsageRepo(s).insert_bot_usage_batch(
-                records, tenant_id=tenant_id, bot_id=bot_id
+            inserted = await SqlLlmUsageRepo(s).insert_bot_usage_batch(
+                rows, tenant_id=tenant_id, bot_id=bot_id
             )
+        enqueue_direct_llm_events(rows, set(inserted))
+        return len(inserted)

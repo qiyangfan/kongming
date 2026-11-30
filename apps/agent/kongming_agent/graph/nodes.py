@@ -70,6 +70,7 @@ _PRI_SKILL_EXAMPLES = 5
 _PRI_HISTORY_SQL = 6
 _PRI_GRAPH = 6
 _PRI_SCHEMA = 7
+_PRI_SESSION_SUMMARY = 8
 
 
 def _seg(texts: dict[str, str], key: str, prefix: str, suffix: str = "") -> str:
@@ -81,6 +82,7 @@ def _seg(texts: dict[str, str], key: str, prefix: str, suffix: str = "") -> str:
 def _render_user(question: str, texts: dict[str, str]) -> str:
     """按固定分段布局渲染 user 文本(空段不留痕迹)。"""
     memory_part = _seg(texts, "memory", "", "\n\n")
+    summary_part = _seg(texts, "session_summary", "更早轮次概要：\n", "\n\n")
     graph_part = _seg(texts, "graph", "\n\n结构事实：\n")
     semantic = "\n\n".join(
         filter(
@@ -104,7 +106,7 @@ def _render_user(question: str, texts: dict[str, str]) -> str:
     skill_part = f"\n\n{skill}" if skill else ""
     history_part = _seg(texts, "history_sql", "\n\n参考历史成功 SQL：\n")
     return (
-        f"问题：{question}\n\n{memory_part}可用表结构：\n"
+        f"问题：{question}\n\n{memory_part}{summary_part}可用表结构：\n"
         f"{texts.get('schema_hint') or ''}{graph_part}{semantic_part}{skill_part}{history_part}"
         f"{texts.get('selfheal') or ''}\n\n生成 SQL："
     )
@@ -123,6 +125,7 @@ def assemble_generate_user_prompt(
     extra: str,
     budget_tokens: int,
     graph_hint: str = "",
+    history_summary: str = "",
 ) -> tuple[str, dict[str, int], int]:
     """generate 的 user 提示八段装配 + 预算收敛(纯函数,可单测)。
 
@@ -135,6 +138,7 @@ def assemble_generate_user_prompt(
         Segment("system", SQL_GEN_SYSTEM),
         Segment("question", f"问题：{question}"),
         Segment("memory", memory_hint, priority=_PRI_MEMORY),
+        Segment("session_summary", history_summary, priority=_PRI_SESSION_SUMMARY, lines=True),
         Segment("schema_hint", schema_hint, priority=_PRI_SCHEMA, lines=True, keep_head=1),
         Segment("graph", graph_hint, priority=_PRI_GRAPH, lines=True),
         Segment("relations", relations_hint, priority=_PRI_RELATIONS),
@@ -165,10 +169,12 @@ def legacy_generate_user_prompt(
     history_sql: str,
     extra: str,
     graph_hint: str = "",
+    history_summary: str = "",
 ) -> str:
     """按原有分段布局组装用户提示词;预算充足时与预算收敛版逐字一致(测试锚)。"""
     texts = {
         "memory": memory_hint,
+        "session_summary": history_summary,
         "schema_hint": schema_hint,
         "graph": graph_hint,
         "relations": relations_hint,
@@ -215,15 +221,20 @@ async def understand(state: AgentState) -> dict[str, object]:
             "stats": {"dialogue_reply_passthrough": 1},
         }
     history = state.get("history", [])[-MAX_HISTORY:]
+    history_summary = (state.get("history_summary") or "").strip()
+    summary_text = f"更早轮次概要：\n{history_summary}\n\n" if history_summary else ""
     last_clarification = (state.get("last_clarification") or "").strip()
     if history:
         system = UNDERSTAND_MULTI_SYSTEM
         history_text = "\n".join(f"第{i + 1}轮：{q}" for i, q in enumerate(history))
         clarify_text = f"\n上一轮澄清问句：{last_clarification}" if last_clarification else ""
         prompt = (
-            f"历史问题：\n{history_text}{clarify_text}\n\n"
+            f"{summary_text}历史问题：\n{history_text}{clarify_text}\n\n"
             f"当前问题：{question}\n\n补全后的完整问题："
         )
+    elif history_summary:
+        system = UNDERSTAND_MULTI_SYSTEM
+        prompt = f"{summary_text}当前问题：{question}\n\n补全后的完整问题："
     else:
         system = UNDERSTAND_SINGLE_SYSTEM
         prompt = f"用户问题：{question}\n请输出改写后的清晰问题（一行）。"
@@ -455,6 +466,8 @@ def _sql_hints(state: AgentState) -> dict[str, str]:
         "graph": (format_prompt_hint(graph_for_prompt(graph, schema)) if graph is not None else ""),
         # 记忆提示放在表结构前；为空时不改变提示词。
         "memory": (state.get("memory_hint") or "").strip(),
+        # 会话前情摘要（可裁段；为空时不改变提示词）。
+        "summary": (state.get("history_summary") or "").strip(),
         # 关系和指标提示放在表结构与历史 SQL 之间；为空时不改变提示词。
         "relations": (state.get("relations_hint") or "").strip(),
         "metric": (state.get("metric_hints") or "").strip(),
@@ -521,6 +534,7 @@ async def generate(state: AgentState) -> dict[str, object]:
         extra=extra,
         budget_tokens=budget,
         graph_hint=hints["graph"],
+        history_summary=hints["summary"],
     )
     if cut:
         emit_event(

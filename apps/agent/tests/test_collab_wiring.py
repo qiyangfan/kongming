@@ -71,7 +71,7 @@ def _make_react_recorder(
     """react 假体:记录请求载荷,按子目标给 verdict,统一 token 用量。"""
     reqs: list[dict[str, object]] = []
     verdict_map = verdicts or {}
-    from kongming_agent.llm import _USAGE_COLLECTOR
+    from kongming_agent.llm_usage import USAGE_COLLECTOR as _USAGE_COLLECTOR
 
     async def runner(req: object) -> dict[str, object]:
         r = dict(req) if isinstance(req, dict) else {}
@@ -437,7 +437,7 @@ async def test_roundtable_full_chain_ledger() -> None:
     回写 → 收口(共识 dissent=False);用量按参与者归集并回注总账。"""
     api = FakeCollabApi(topology=dict(_ROUNDTABLE_TOPO))
     # 覆写摘要带立场行(圆桌发言契约)
-    from kongming_agent.llm import _USAGE_COLLECTOR
+    from kongming_agent.llm_usage import USAGE_COLLECTOR as _USAGE_COLLECTOR
 
     async def react_speech(req: object) -> dict[str, object]:
         r = dict(req) if isinstance(req, dict) else {}
@@ -689,7 +689,7 @@ async def test_roundtable_roster_execution_cap_disclosed() -> None:
 async def test_roundtable_abstain_participant_skipped_row() -> None:
     """全程弃权参与者:worker 行 SKIPPED(诚实弃权非失败),发言账为零。"""
     api = FakeCollabApi(topology=dict(_ROUNDTABLE_TOPO))
-    from kongming_agent.llm import _USAGE_COLLECTOR
+    from kongming_agent.llm_usage import USAGE_COLLECTOR as _USAGE_COLLECTOR
 
     async def react_mixed(req: object) -> dict[str, object]:
         r = dict(req) if isinstance(req, dict) else {}

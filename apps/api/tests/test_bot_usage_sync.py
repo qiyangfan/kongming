@@ -163,7 +163,7 @@ async def test_bot_usage_insert_idempotent_on_retry(
         repo = SqlLlmUsageRepo(s)
         n1 = await repo.insert_bot_usage_batch(records, tenant_id=str(tid), bot_id=bot_id)
         n2 = await repo.insert_bot_usage_batch(records, tenant_id=str(tid), bot_id=bot_id)
-    assert n1 == 1 and n2 == 0  # 第二次全去重
+    assert len(n1) == 1 and len(n2) == 0  # 第二次全去重
     cnt = int(
         (
             await session.execute(

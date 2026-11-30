@@ -59,6 +59,7 @@ async def react_llm(state: ReactState) -> dict[str, object]:
                     state["question"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
                     state.get("history", [])[-5:],
                     state.get("memory_hint", ""),
+                    state.get("history_summary", ""),
                 ),
             }
         ]

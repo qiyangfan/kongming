@@ -1550,3 +1550,82 @@ async def test_cost_gate_entitlement_missing_fails_closed() -> None:
     )
     with pytest.raises(ChatQuotaUnavailable):
         await gate.check_login(tenant_id="t", user_id="u")
+
+
+# ============ 直连 LLM 非计费事件(llm-usage-provenance) ============
+
+
+def _llm_event() -> ProductEvent:
+    from kongming.control.usage import build_llm_usage_event
+
+    return build_llm_usage_event(
+        event_id="0192f0aa-0000-7000-8000-00000000abcd",
+        occurred_at=datetime(2026, 11, 30, 8, 0, tzinfo=UTC),
+        tenant_id="tid-1",
+        tenant_key="t1",
+        model="qwen-plus",
+        total_tokens=1200,
+    )
+
+
+def test_llm_event_fields_and_outbox_payload_roundtrip() -> None:
+    """LLM 事件只有计量字段;outbox 序列化往返保留 kind/quantity/unit/model/tenant_key,
+    旧 payload 缺字段按 PRODUCT/1/event 回放。"""
+    from kongming.control.store import _event_from_payload, _event_payload
+
+    event = _llm_event()
+    assert event.kind == "LLM" and event.event_type == "llm.tokens"
+    assert event.quantity == 1200 and event.unit == "tokens"
+    assert event.model == "qwen-plus" and event.tenant_key == "t1"
+    assert event.attributes == {}
+    restored = _event_from_payload(_event_payload(event))
+    assert restored == event
+    legacy = _event_from_payload({"event_id": "e-old", "event_type": "chat.turn", "tenant_id": "t"})
+    assert legacy.kind == "PRODUCT" and legacy.quantity == 1 and legacy.unit == "event"
+    assert legacy.model is None and legacy.tenant_key is None
+
+
+async def test_send_usage_maps_llm_event_to_jinguan_contract() -> None:
+    """send_usage 输出对齐锦官 usage-events v1:eventId/metric/quantity/unit/kind/
+    occurredAt(+model/tenantKey),LLM 事件带 tenant_key 时不再反解 UUID。"""
+    bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ingest/events"
+        bodies.append(cast("dict[str, object]", json.loads(request.content)))
+        return httpx.Response(200, json={"accepted": 1, "replayed": 0})
+
+    client = ControlPlaneClient(
+        base_url="http://control.local",
+        service_id="kongming",
+        environment="local",
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(handler),
+    )
+    product = build_product_event(
+        event_id="p-1",
+        event_type="chat.turn",
+        occurred_at=datetime(2026, 11, 30, 8, 0, tzinfo=UTC),
+        tenant_id="tid-1",
+    )
+    await client.send_usage([product, _llm_event()])
+    items = cast("list[dict[str, object]]", bodies[0]["events"])
+    assert items[0] == {
+        "eventId": "p-1",
+        "metric": "chat.turn",
+        "quantity": 1,
+        "unit": "event",
+        "kind": "PRODUCT",
+        "occurredAt": "2026-11-30T08:00:00Z",
+    }
+    llm = items[1]
+    assert llm == {
+        "eventId": "0192f0aa-0000-7000-8000-00000000abcd",
+        "metric": "llm.tokens",
+        "quantity": 1200,
+        "unit": "tokens",
+        "kind": "LLM",
+        "model": "qwen-plus",
+        "tenantKey": "t1",
+        "occurredAt": "2026-11-30T08:00:00Z",
+    }

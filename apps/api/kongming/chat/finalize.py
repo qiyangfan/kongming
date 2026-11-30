@@ -22,7 +22,13 @@ from kongming.chat.models import (
     resolve_column_labels,
     suggest_charts,
 )
-from kongming.chat.ports import ChatRepo, ChatStoreError, GuardrailPort, PendingToolReader
+from kongming.chat.ports import (
+    ChatRepo,
+    ChatStoreError,
+    GuardrailPort,
+    PendingToolReader,
+    TurnStateStore,
+)
 from kongming.chat.results import ChatOutcome
 from kongming.control.events import report_product_event
 from kongming.rag.ports import ColumnCommentReader, QueryHistoryWriter
@@ -255,6 +261,7 @@ def _dumps_result_json(
 async def persist_unavailable(
     repo: ChatRepo,
     *,
+    turns: TurnStateStore | None = None,
     sid: str | None,
     trace_id: str | None = None,  # 本轮标识(流式失败行携带;取消收敛按它查重)
     datasource_key: str = "default",
@@ -281,6 +288,10 @@ async def persist_unavailable(
                 attachments=attachments,  # 与成功路径回显对称
                 meta=MessageMeta(trace_id=trace_id, stage_trace=stage_trace),
             )
+            if turns is not None and trace_id:
+                await turns.settle_turn(
+                    trace_id=trace_id, session_id=sid, status="FAILED", assistant_message_id=mid
+                )
             await touch_quietly(repo, sid)
         except ChatStoreError:
             mid = None  # 落库失败即无消息 id(与未落库语义一致)
@@ -295,9 +306,21 @@ async def persist_unavailable(
     )
 
 
+_TURN_STATUS_BY_MESSAGE = {
+    "SUCCESS": "COMPLETED",
+    "CANCELLED": "CANCELLED",
+}
+
+
+def _turn_status_for_message(status: str) -> str:
+    """消息终态 → 轮终态;业务失败/拒绝/无数据同归 FAILED(轮已收束)。"""
+    return _TURN_STATUS_BY_MESSAGE.get(status, "FAILED")
+
+
 async def persist_cancelled(
     repo: ChatRepo,
     *,
+    turns: TurnStateStore | None = None,
     sid: str | None,
     trace_id: str,
     user_id: str,
@@ -332,6 +355,18 @@ async def persist_cancelled(
     try:
         if existing is not None:
             status = str(existing["status"])
+            try:
+                if turns is not None:
+                    await turns.settle_turn(
+                        trace_id=trace_id,
+                        session_id=sid,
+                        status=_turn_status_for_message(status),
+                        assistant_message_id=str(existing["id"]),
+                    )
+                await repo.commit()
+            except ChatStoreError:
+                log.warning("已取消收敛轮状态更新失败 session=%s", sid)
+                await repo.rollback()
             return ChatOutcome(
                 session_id=sid,
                 success=status == "SUCCESS",
@@ -361,6 +396,10 @@ async def persist_cancelled(
             meta=MessageMeta(trace_id=trace_id, stage_trace=stage_trace),
             created_at=created_at,
         )
+        if turns is not None:
+            await turns.settle_turn(
+                trace_id=trace_id, session_id=sid, status="CANCELLED", assistant_message_id=mid
+            )
         await touch_quietly(repo, sid)
     except ChatStoreError:
         log.warning("已取消消息落库失败(会话可能已被删除) session=%s", sid)
@@ -410,6 +449,7 @@ class ReplyFinalizer:
         attachments: list[dict[str, object]] | None = None,
         is_react: bool = False,  # ReAct 链路轮不评分(spec 评分范围)
         stage_trace: list[dict[str, object]] | None = None,  # 节点轨迹(流式轮;同步轮 None)
+        turns: TurnStateStore | None = None,  # 轮状态收敛(同步路径 None)
     ) -> ChatOutcome:
         """终态落库与响应组装(同步/流式共用唯一实现):
         三态映射 → chart 建议 → error 文案 → result_json 落库(容错)→ 回写。
@@ -429,6 +469,7 @@ class ReplyFinalizer:
                 tenant_id=tenant_id,
                 datasource_key=datasource_key,
                 stage_trace=stage_trace,
+                turns=turns,
             ),
             sid=sid,
             tenant_id=tenant_id,
@@ -437,7 +478,7 @@ class ReplyFinalizer:
             user_id=user_id,
         )
 
-    async def _commit(
+    async def _commit(  # pylint: disable=too-many-locals  # 参数与终态落库契约逐项对应
         self,
         reply: AgentReply,
         *,
@@ -452,6 +493,7 @@ class ReplyFinalizer:
         tenant_id: str,
         datasource_key: str,
         stage_trace: list[dict[str, object]] | None,
+        turns: TurnStateStore | None = None,
     ) -> _Committed:
         """呈现准备 → 落库 → 回写 → 聚合待确认调用(顺序即契约)。"""
         stage = await self._prepare(
@@ -470,6 +512,7 @@ class ReplyFinalizer:
             traced=trace_id,
             attachments=attachments,
             stage_trace=stage_trace,
+            turns=turns,
         )
         await _writeback_history(
             reply,
@@ -617,6 +660,7 @@ class ReplyFinalizer:
         traced: str,
         attachments: list[dict[str, object]] | None,
         stage_trace: list[dict[str, object]] | None,
+        turns: TurnStateStore | None = None,
     ) -> str | None:
         """落库 assistant 消息(result_json 由呈现要素组装);返回 message_id。"""
         # 落库先于回写:message_id 是再执行/反馈的引用锚点,顺序不可换
@@ -629,6 +673,7 @@ class ReplyFinalizer:
             traced=traced,
             attachments=attachments,
             stage_trace=stage_trace,
+            turns=turns,
             result_json=_dumps_result_json(
                 reply=reply,
                 column_labels=stage.presentation.column_labels,
@@ -656,6 +701,7 @@ class ReplyFinalizer:
         stage_trace: list[dict[str, object]] | None,
         result_json: str,
         summary: str,
+        turns: TurnStateStore | None = None,
     ) -> str | None:
         """ASSISTANT 消息落库(整体容错;失败即无消息 id);返回 message_id。"""
         if sid is None:
@@ -680,6 +726,10 @@ class ReplyFinalizer:
                     stage_trace=stage_trace,
                 ),
             )
+            if turns is not None and traced:
+                await turns.settle_turn(
+                    trace_id=traced, session_id=sid, status="COMPLETED", assistant_message_id=mid
+                )
             await touch_quietly(repo, sid)
         except ChatStoreError:
             log.warning("assistant 消息落库失败(会话可能已被删除) session=%s", sid)

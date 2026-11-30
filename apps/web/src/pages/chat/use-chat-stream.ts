@@ -63,6 +63,116 @@ function makeContextResetters(env: {
   return { resetStream, shutdown };
 }
 
+/** 发起流:冻结请求体、创建在途态;防重复提交与上下文守卫在提交前收口。 */
+function makeSubmit(env: {
+  streaming: StreamingTurnStart | null;
+  sessionIdRef: RefObject<string | null>;
+  tenantRef: RefObject<string | null>;
+  dsRef: RefObject<string | null>;
+  abortRef: RefObject<AbortController | null>;
+  streamCtxRef: RefObject<StreamCtx | null>;
+  traceIdRef: RefObject<string | null>;
+  stopSeqRef: RefObject<number>;
+  turnSeqRef: RefObject<number>;
+  forceBottomRef: RefObject<boolean>;
+  setStreaming: (value: StreamingTurnStart | null) => void;
+  setFinalized: (value: { question: string; out: ChatQueryOut } | null) => void;
+  setStoppedNotice: (value: StopNotice | null) => void;
+  setAskError: (message: string | null) => void;
+  setAttachments: (value: StreamInputs["attachments"]) => void;
+  setDraft: (value: string) => void;
+  setFollowBottom: (value: boolean) => void;
+}) {
+  return function submit(text: string | undefined, inputs: StreamInputs): void {
+    const { draft, attachments, uploading } = inputs;
+    // 建议 chips 直发(text 显式传入,保留草稿不被清空);缺省=输入框草稿
+    const fromDraft = text === undefined;
+    const q = (text ?? draft).trim();
+    // question 至少包含一个非空字符；上传未完成时不提交,避免请求遗漏附件。
+    if (!q || uploading) return;
+    // 语音新问顶掉旧轮(旧轮由 onTurnRequest 显式取消收口);打字轮仍防重复提交
+    if (env.streaming !== null && !inputs.voiceTurnToken) return;
+    const attIds = attachments.map((a) => a.id);
+    const attSnapshot = attachments; // 失败恢复用快照
+    env.setAttachments([]);
+    // 草稿直发即清空；建议 chips 直发保留用户未发送的草稿
+    if (fromDraft) env.setDraft("");
+    env.setAskError(null);
+    env.setStoppedNotice(null);
+    env.setFinalized(null); // 新一轮提问顶掉上一轮快照
+    env.stopSeqRef.current += 1; // 上一轮若仍有取消应答在途,不再落到本轮
+    env.traceIdRef.current = null;
+    const ac = new AbortController();
+    env.abortRef.current = ac;
+    env.streamCtxRef.current = {
+      sid: env.sessionIdRef.current,
+      tenant: env.tenantRef.current,
+      ds: env.dsRef.current,
+    };
+    // 在途态一次性创建,占位只插一次;过程事件由 StreamingTurn 自持
+    env.setStreaming({
+      id: ++env.turnSeqRef.current,
+      question: q,
+      ac,
+      attSnapshot,
+      body: buildStreamBody({
+        question: q,
+        inputs,
+        attIds,
+        sessionId: env.sessionIdRef.current,
+        ds: env.dsRef.current,
+      }),
+    });
+    // 主动提问:强制贴底(用户明确要从最新开始看本轮)
+    env.forceBottomRef.current = true;
+    env.setFollowBottom(true);
+  };
+}
+
+/** 重看控制:单次补看当前轮;不可用时静默清态,由有界回查兜底。 */
+function makeReplayControls(env: {
+  streaming: StreamingTurnStart | null;
+  finalized: { question: string; out: ChatQueryOut } | null;
+  abortRef: RefObject<AbortController | null>;
+  streamCtxRef: RefObject<StreamCtx | null>;
+  traceIdRef: RefObject<string | null>;
+  turnSeqRef: RefObject<number>;
+  forceBottomRef: RefObject<boolean>;
+  setStreaming: (value: StreamingTurnStart | null) => void;
+  setFollowBottom: (value: boolean) => void;
+  tenant: string | null;
+  ds: string | null;
+}) {
+  function resumeSession(sessionId: string, question: string): void {
+    if (env.streaming !== null || env.finalized !== null) return;
+    const ac = new AbortController();
+    env.abortRef.current = ac;
+    env.streamCtxRef.current = { sid: sessionId, tenant: env.tenant, ds: env.ds };
+    env.traceIdRef.current = null;
+    env.setStreaming({
+      id: ++env.turnSeqRef.current,
+      question,
+      body: null,
+      attSnapshot: [],
+      ac,
+      replay: { sessionId },
+    });
+    env.forceBottomRef.current = true;
+    env.setFollowBottom(true);
+  }
+
+  function cancelReplay(): void {
+    if (env.streaming?.replay) {
+      env.abortRef.current?.abort();
+      env.abortRef.current = null;
+      env.streamCtxRef.current = null;
+      env.setStreaming(null);
+    }
+  }
+
+  return { resumeSession, cancelReplay };
+}
+
 /** 在途流、终态快照与待确认卡等状态及其引用。 */
 function useStreamState() {
   const [streaming, setStreaming] = useState<StreamingTurnStart | null>(null);
@@ -160,51 +270,25 @@ export function useChatStream(
     setAttachments,
   });
 
-  /** 发起流：记录发起上下文并创建在途态，由 StreamingTurn 消费。 */
-  function submit(text: string | undefined, inputs: StreamInputs): void {
-    const { draft, attachments, uploading } = inputs;
-    // 建议 chips 直发(text 显式传入,保留草稿不被清空);缺省=输入框草稿
-    const fromDraft = text === undefined;
-    const q = (text ?? draft).trim();
-    // question 至少包含一个非空字符；上传未完成时不提交,避免请求遗漏附件。
-    if (!q || uploading) return;
-    // 语音新问顶掉旧轮(旧轮由 onTurnRequest 显式取消收口);打字轮仍防重复提交
-    if (streaming !== null && !inputs.voiceTurnToken) return;
-    const attIds = attachments.map((a) => a.id);
-    const attSnapshot = attachments; // 失败恢复用快照
-    setAttachments([]);
-    // 草稿直发即清空；建议 chips 直发保留用户未发送的草稿
-    if (fromDraft) setDraft("");
-    setAskError(null);
-    setStoppedNotice(null);
-    setFinalized(null); // 新一轮提问顶掉上一轮快照
-    stopSeqRef.current += 1; // 上一轮若仍有取消应答在途,不再落到本轮
-    traceIdRef.current = null;
-    const ac = new AbortController();
-    abortRef.current = ac;
-    streamCtxRef.current = {
-      sid: sessionIdRef.current,
-      tenant: tenantRef.current,
-      ds: dsRef.current,
-    };
-    // 在途态一次性创建,占位只插一次;过程事件由 StreamingTurn 自持
-    setStreaming({
-      id: ++turnSeqRef.current,
-      question: q,
-      ac,
-      attSnapshot,
-      body: buildStreamBody({
-        question: q,
-        inputs,
-        attIds,
-        sessionId: sessionIdRef.current,
-        ds: dsRef.current,
-      }),
-    });
-    // 主动提问:强制贴底(用户明确要从最新开始看本轮)
-    forceBottomRef.current = true;
-    setFollowBottom(true);
-  }
+  const submit = makeSubmit({
+    streaming,
+    sessionIdRef,
+    tenantRef,
+    dsRef,
+    abortRef,
+    streamCtxRef,
+    traceIdRef,
+    stopSeqRef,
+    turnSeqRef,
+    forceBottomRef,
+    setStreaming,
+    setFinalized,
+    setStoppedNotice,
+    setAskError,
+    setAttachments,
+    setDraft,
+    setFollowBottom,
+  });
 
   const stopTurn = makeStopTurn({ traceIdRef, stopSeqRef, setStoppedNotice, setDraft });
 
@@ -217,6 +301,20 @@ export function useChatStream(
     setStreaming(null);
     stopTurn(s, options);
   }
+
+  const { resumeSession, cancelReplay } = makeReplayControls({
+    streaming,
+    finalized,
+    abortRef,
+    streamCtxRef,
+    traceIdRef,
+    turnSeqRef,
+    forceBottomRef,
+    setStreaming,
+    setFollowBottom,
+    tenant: tenantRef.current,
+    ds: dsRef.current,
+  });
 
   const { resetStream, shutdown } = makeContextResetters({
     abortRef,
@@ -243,6 +341,8 @@ export function useChatStream(
     finalizeOk,
     finalizeError,
     submit,
+    resumeSession,
+    cancelReplay,
     stopStreaming,
     resetStream,
     shutdown,

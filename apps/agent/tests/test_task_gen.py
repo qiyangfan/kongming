@@ -361,7 +361,7 @@ async def test_stale_epoch_exits_silently_without_finish() -> None:
 @pytest.mark.asyncio
 async def test_tokens_reported_per_step_increment() -> None:
     """token 上报=每步增量(控制面负责累加;上报累计值会 O(n²) 膨胀账本)。"""
-    from kongming_agent.llm import _USAGE_COLLECTOR
+    from kongming_agent.llm_usage import USAGE_COLLECTOR as _USAGE_COLLECTOR
 
     llm = FakeLlm([_plan_json({"goal": "s1"}, {"goal": "s2"})])
     api = FakeApi(step_ids=["a", "b"])

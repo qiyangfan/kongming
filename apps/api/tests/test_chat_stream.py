@@ -818,8 +818,11 @@ async def test_result_encode_failure_sends_output_failed(
     reply = _pass_reply()
     _install(fake_agent, StreamFakeAgent(_frames_for(reply), reply=reply))
     _uid, token = await _user_with_chat_perm(session, make_user, "stream-enc")
+    # 编码单源已移至 stream_encode(直播与重看共用),故障注入点在编码模块
+    import kongming.chat.stream_encode as stream_encode
+
     monkeypatch.setattr(
-        chat_router,
+        stream_encode,
         "to_chat_query_out",
         lambda _o: (_ for _ in ()).throw(ValueError("boom")),  # type: ignore[arg-type,return-value]
     )

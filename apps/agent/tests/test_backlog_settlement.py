@@ -11,10 +11,11 @@ from httpx import AsyncClient
 from openai import AsyncOpenAI
 
 import kongming_agent.deps as deps
-import kongming_agent.llm as llm_mod
+import kongming_agent.llm_usage as llm_usage_mod
 from kongming_agent.apiclient import ToolExecuteOutcome
 from kongming_agent.graph.react.build import get_react_graph
-from kongming_agent.llm import LlmClient, reset_usage_collector, set_usage_collector
+from kongming_agent.llm import LlmClient
+from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.main import _build_query_out
 from kongming_agent.multimodal import AttachmentError
 from tests.test_model_routing import _Recorder, _settings
@@ -131,13 +132,13 @@ async def test_attachment_error_carries_usage_records(
         raise AttachmentError("第 2 张图片预处理失败")
 
     monkeypatch.setattr(main_mod, "_combine_with_attachments", _boom)
-    orig_set = llm_mod.set_usage_collector
+    orig_set = llm_usage_mod.set_usage_collector
 
     def _spy_set(collector: list[dict[str, object]]) -> object:
         collector.append({"trace_id": "tr-x", "model": "m", "task": "VISION", "seq": 0})
         return orig_set(collector)
 
-    monkeypatch.setattr(llm_mod, "set_usage_collector", _spy_set)
+    monkeypatch.setattr(llm_usage_mod, "set_usage_collector", _spy_set)
     from httpx import ASGITransport
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
@@ -161,7 +162,7 @@ async def test_stream_attachment_error_carries_usage_records(
         raise AttachmentError("第 2 张图片预处理失败")
 
     monkeypatch.setattr(main_mod, "_combine_with_attachments", _boom)
-    orig_set = llm_mod.set_usage_collector
+    orig_set = llm_usage_mod.set_usage_collector
     seen_collectors: list[list[dict[str, object]]] = []
 
     def _spy_set(collector: list[dict[str, object]]) -> object:
@@ -169,7 +170,7 @@ async def test_stream_attachment_error_carries_usage_records(
         collector.append({"trace_id": "tr-s", "model": "m", "task": "VISION", "seq": 0})
         return orig_set(collector)
 
-    monkeypatch.setattr(llm_mod, "set_usage_collector", _spy_set)
+    monkeypatch.setattr(llm_usage_mod, "set_usage_collector", _spy_set)
     from httpx import ASGITransport
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:

@@ -31,18 +31,27 @@ class SqlLlmUsageRepo:
         ).all()
         return {str(r.tenant_key): str(r.id) for r in rows}
 
-    async def insert_batch(self, records: list[dict[str, Any]]) -> int:
+    async def insert_batch(self, records: list[dict[str, Any]]) -> list[str]:
+        """批量落库(幂等:行 ID 取 agent 生成的 record_id);返回实际插入的行 ID。
+
+        重投同一 record_id 不新增行(ON CONFLICT DO NOTHING),调用方据此只为
+        首次落库的 via=direct 记录生成控制事件。
+        """
+        inserted: list[str] = []
         for r in records:
-            await self._s.execute(
+            rid = str(r.get("id") or uuid7())
+            res = await self._s.execute(
                 text(
                     "INSERT INTO public.sys_llm_usage"
                     " (id, trace_id, tenant_id, model, task, prompt_tokens,"
-                    "  completion_tokens, total_tokens, latency_ms, status, protocol)"
+                    "  completion_tokens, total_tokens, latency_ms, status, protocol, via)"
                     " VALUES (:id, :trace_id, CAST(:tenant_id AS uuid), :model, :task,"
-                    "         :pt, :ct, :tt, :latency_ms, :status, :proto)"
+                    "         :pt, :ct, :tt, :latency_ms, :status, :proto, :via)"
+                    " ON CONFLICT (id) DO NOTHING"
+                    " RETURNING id"
                 ),
                 {
-                    "id": str(uuid7()),
+                    "id": rid,
                     "trace_id": r.get("trace_id"),
                     "tenant_id": r.get("tenant_id"),
                     "model": r["model"],
@@ -53,34 +62,37 @@ class SqlLlmUsageRepo:
                     "latency_ms": r.get("latency_ms"),
                     "status": r.get("status") or "SUCCESS",
                     "proto": r.get("protocol"),
+                    "via": r.get("via") or "unknown",
                 },
             )
+            if res.scalar_one_or_none() is not None:
+                inserted.append(rid)
         await self._s.commit()
-        return len(records)
+        return inserted
 
     async def insert_bot_usage_batch(
         self, records: list[dict[str, Any]], *, tenant_id: str, bot_id: str
-    ) -> int:
+    ) -> list[str]:
         """同步保存 Bot 请求用量，tenant_id 和 bot_id 取自 API key 绑定。
 
-        trace_id 与 seq 唯一约束用于重试去重；方法自行提交事务。
+        record_id 作行 ID(id 主键或 trace_id+seq 唯一索引冲突均跳过)；返回实际
+        插入的行 ID,供调用方只为首次落库的 via=direct 记录生成控制事件。
         """
-        inserted = 0
+        inserted: list[str] = []
         for r in records:
+            rid = str(r.get("record_id") or uuid7())
             res = await self._s.execute(
                 text(
                     "INSERT INTO public.sys_llm_usage"
                     " (id, trace_id, tenant_id, bot_id, model, task, prompt_tokens,"
-                    "  completion_tokens, total_tokens, seq, latency_ms, status, protocol)"
+                    "  completion_tokens, total_tokens, seq, latency_ms, status, protocol, via)"
                     " VALUES (:id, :trace_id, CAST(:tenant_id AS uuid),"
                     "         CAST(:bot_id AS uuid), :model, :task,"
-                    "         :pt, :ct, :tt, :seq, :latency_ms, :status, :proto)"
-                    " ON CONFLICT (trace_id, seq)"
-                    " WHERE trace_id IS NOT NULL AND bot_id IS NOT NULL"
-                    " DO NOTHING"
+                    "         :pt, :ct, :tt, :seq, :latency_ms, :status, :proto, :via)"
+                    " ON CONFLICT DO NOTHING"
                 ),
                 {
-                    "id": str(uuid7()),
+                    "id": rid,
                     "trace_id": r.get("trace_id"),
                     "tenant_id": tenant_id,
                     "bot_id": bot_id,
@@ -93,9 +105,11 @@ class SqlLlmUsageRepo:
                     "latency_ms": r.get("latency_ms"),
                     "status": r.get("status") or "SUCCESS",
                     "proto": r.get("protocol"),
+                    "via": r.get("via") or "unknown",
                 },
             )
-            inserted += getattr(res, "rowcount", 0) or 0
+            if getattr(res, "rowcount", 0):
+                inserted.append(rid)
         await self._s.commit()
         return inserted
 

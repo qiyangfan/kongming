@@ -20,6 +20,11 @@ log = logging.getLogger(__name__)
 VALID_PROTOCOLS: tuple[str, ...] = ("openai", "anthropic", "responses")
 DEFAULT_PROTOCOL = "openai"
 
+# LLM 调用出口归因:muniu=网关(计费行由 muniu 报),direct=官方端点(非计费
+# 事件由 kongming 报),unknown=不归因(默认不上报)。
+VALID_VIA: tuple[str, ...] = ("muniu", "direct", "unknown")
+DEFAULT_VIA = "unknown"
+
 
 @dataclass(frozen=True)
 class ModelEntry:
@@ -35,6 +40,17 @@ class ModelEntry:
     # 上下文窗口(装配预算输入;None=未声明→回退全局缺省)。进程内配置,
     # 不出现在任何响应/管理面输出(与 api_key 同级的私密性口径)
     context_window: int | None = None
+    # 出口归因(只写用量记录,不参与路由/协议/白名单判定)
+    via: str = DEFAULT_VIA
+
+
+def normalize_via(raw: str, *, scope: str) -> str:
+    """出口归因取值域收敛:畸形按 unknown 处理并告警,不拒配。"""
+    value = (raw or "").strip().lower()
+    if value not in VALID_VIA:
+        log.warning("%s 的 via 畸形: %r,按 unknown 处理", scope, raw)
+        return DEFAULT_VIA
+    return value
 
 
 def _parse_max_image(item: dict[str, object], name: str) -> float | None:
@@ -94,6 +110,11 @@ def _registry_entry(
     if protocol not in VALID_PROTOCOLS:
         log.warning("注册表条目 %s protocol 非法: %s,剔除该条目", name, protocol)
         return None
+    # 出口归因:缺省 unknown;畸形只告警并按 unknown,不拒配整条目
+    raw_via = item.get("via")
+    via = (
+        DEFAULT_VIA if raw_via is None else normalize_via(str(raw_via), scope=f"注册表条目 {name}")
+    )
     return ModelEntry(
         name=name,
         base_url=base_url,
@@ -102,6 +123,7 @@ def _registry_entry(
         capabilities=[str(c) for c in cast("list[object]", item.get("capabilities") or [])],
         max_image_mb=max_image_mb,
         protocol=protocol,
+        via=via,
         context_window=_parse_context_window(item, name),
     )
 
@@ -169,6 +191,9 @@ class Settings(BaseSettings):
 
     # 多协议出站(ADR-008):主模型出站协议;非法值启动期告警回退 openai
     llm_protocol: str = DEFAULT_PROTOCOL
+
+    # 主模型出口归因(KM_AGENT_LLM_VIA):muniu|direct|unknown;畸形按 unknown
+    llm_via: str = DEFAULT_VIA
 
     # 生成提示词装配预算:窗口缺省值 + 预留输出 + 安全边际;
     # 预算 = 窗口 − 预留输出 − 安全边际(条目级 context_window 优先)

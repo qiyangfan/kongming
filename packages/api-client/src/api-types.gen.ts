@@ -330,6 +330,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/sessions/{session_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Replay Session Stream
+         * @description 重看会话当前轮(刷新/断线后补看过程帧并续读至终态)。
+         */
+        get: operations["replay_session_stream_chat_sessions__session_id__stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/artifacts/rerun": {
         parameters: {
             query?: never;
@@ -1527,6 +1547,8 @@ export interface paths {
         /**
          * Report Usage
          * @description agent 用量上报:tenant_key 反解 tenant_id(失败 NULL,聚合归 unknown)。
+         *     record_id 作行 ID 幂等落库;直连(via=direct)且显式开启时为首次落库的
+         *     记录生成非计费 LLM 事件,异步补发,不阻断本请求。
          */
         post: operations["report_usage_internal_llm_usage_post"];
         delete?: never;
@@ -7907,6 +7929,8 @@ export interface components {
         };
         /** UsageRecordIn */
         UsageRecordIn: {
+            /** Record Id */
+            record_id?: string | null;
             /** Trace Id */
             trace_id?: string | null;
             /** Tenant Key */
@@ -7940,6 +7964,8 @@ export interface components {
             status: "SUCCESS" | "ERROR";
             /** Protocol */
             protocol?: string | null;
+            /** Via */
+            via?: ("muniu" | "direct" | "unknown") | null;
         };
         /** UsageReportIn */
         UsageReportIn: {
@@ -8791,6 +8817,49 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TurnCancelOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replay_session_stream_chat_sessions__session_id__stream_get: {
+        parameters: {
+            query?: {
+                after?: string | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 重放当前轮已发公开帧并续读至终态;帧与直播 SSE 同形(data 为 {"type","data"} 信封,id 为重放偏移)。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description 会话不存在、无当前轮或缓存已过期(同形拒绝,防枚举)。 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

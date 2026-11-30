@@ -10,7 +10,8 @@ from typing import Any, Protocol, cast
 
 from kongming_agent import report_prompts as rp
 from kongming_agent.apiclient import SchemaMeta, ToolExecuteOutcome
-from kongming_agent.llm import LlmError, reset_usage_collector, set_usage_collector
+from kongming_agent.llm import LlmError
+from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from kongming.chat.models import MessageMeta, Suggestion
+from kongming.chat.models import MessageMeta, SessionSummaryState, Suggestion
 from kongming.rag.ports import QueryHistoryWriter
 
 if TYPE_CHECKING:
@@ -78,6 +78,49 @@ class ChatRepo(Protocol):
     async def rollback(self) -> None: ...
 
 
+class SessionSummaryStore(Protocol):
+    """会话前情摘要持久化端口(add-session-context-summary D1)。
+
+    与 ChatRepo 分开,避免会话仓储方法数随摘要机制膨胀;组合根绑到同一会话。
+    水位=已摘要到的最后一条消息 id;并发写入以版本条件收口(不双写)。
+    """
+
+    async def get_state(self, session_id: str) -> SessionSummaryState | None: ...
+    async def get_summary(self, session_id: str) -> str: ...
+    async def messages_after(
+        self, session_id: str, watermark: str | None
+    ) -> list[dict[str, object]]: ...
+    def cas_update(
+        self, *, session_id: str, seen_revision: int, summary: str, watermark: str
+    ) -> Coroutine[Any, Any, bool]: ...
+
+
+class TurnStateStore(Protocol):
+    """轮状态持久化端口(add-chat-turn-resume D1):与消息同事务写入/收敛。
+
+    独立于 ChatRepo,避免会话仓储随重看机制膨胀;两者由组合根绑到同一会话。
+    """
+
+    def insert_turn(
+        self, *, trace_id: str, session_id: str, user_id: str
+    ) -> Coroutine[Any, Any, bool]: ...
+    def settle_turn(
+        self,
+        *,
+        trace_id: str,
+        session_id: str,
+        status: str,
+        assistant_message_id: str | None = None,
+    ) -> Coroutine[Any, Any, None]: ...
+    def attach_turn_message(
+        self, *, trace_id: str, session_id: str, message_id: str | None
+    ) -> Coroutine[Any, Any, None]: ...
+    async def latest_turn(self, *, session_id: str) -> dict[str, object] | None: ...
+    def claim_dangling_turns(
+        self, *, limit: int = 100, created_before: datetime | None = None
+    ) -> Coroutine[Any, Any, list[dict[str, object]]]: ...
+
+
 class TurnRegistry(Protocol):
     """在途轮登记端口(进程内实现:取消请求与发起请求须经同一进程才命中)。"""
 
@@ -132,9 +175,12 @@ class StreamStore:
     """
 
     repo: ChatRepo
+    turns: TurnStateStore | None = None
     history_writer: QueryHistoryWriter | None = None
     # 标题改写触发(组合根绑定 title_tasks.rewrite_session_title;None=未接线)
     trigger_title_rewrite: Callable[[str], Coroutine[Any, Any, None]] | None = None
+    # 前情摘要触发(组合根绑定 summary_tasks.summarize_session;None=未接线)
+    trigger_session_summary: Callable[[str, str, str], Coroutine[Any, Any, None]] | None = None
 
 
 class StreamStoreFactory(Protocol):

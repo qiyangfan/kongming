@@ -35,6 +35,8 @@ interface ChatThreadProps {
   onTraceId: (traceId: string) => void;
   onResult: (out: ChatQueryOut) => void;
   onError: (message: string) => void;
+  /** 重看不可用:静默清重看态,回落有界回查 */
+  onReplayFailed?: (() => void) | undefined;
   onAllResolved: () => void;
 }
 
@@ -94,24 +96,31 @@ function StreamingBlock({
   onResult,
   onError,
   onTraceId,
+  onReplayFailed,
 }: {
   streaming: StreamingTurnStart;
   onResult: ChatThreadProps["onResult"];
   onError: ChatThreadProps["onError"];
   onTraceId: ChatThreadProps["onTraceId"];
+  onReplayFailed?: ChatThreadProps["onReplayFailed"] | undefined;
 }) {
   return (
     <>
-      <div className="flex justify-end">
-        <ChatBubble variant="user">{streaming.question}</ChatBubble>
-      </div>
+      {/* 重看模式下问句已在历史消息里,不再重复渲染用户气泡 */}
+      {!streaming.replay && (
+        <div className="flex justify-end">
+          <ChatBubble variant="user">{streaming.question}</ChatBubble>
+        </div>
+      )}
       <div className="max-w-full">
         <StreamingTurn
           body={streaming.body}
+          replay={streaming.replay}
           signal={streaming.ac.signal}
           onResult={onResult}
           onError={onError}
           onTraceId={onTraceId}
+          onReplayFailed={onReplayFailed}
         />
       </div>
     </>
@@ -152,6 +161,7 @@ function ThreadBody(props: ChatThreadProps) {
           onResult={props.onResult}
           onError={props.onError}
           onTraceId={props.onTraceId}
+          onReplayFailed={props.onReplayFailed}
         />
       )}
       {props.pendingConfirm && (

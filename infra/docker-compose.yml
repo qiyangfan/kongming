@@ -39,6 +39,8 @@ services:
       KM_INTERNAL_TOKEN: ${KM_INTERNAL_TOKEN:?KM_INTERNAL_TOKEN required}
       # 容器间通过服务名访问；localhost 会指向当前容器。
       KM_AGENT_BASE_URL: http://agent:8001
+      # 直连 LLM 非计费观测上报(默认关闭;仅 managed + via=direct 生效)
+      KM_CONTROL_LLM_USAGE_REPORT: ${KM_CONTROL_LLM_USAGE_REPORT:-false}
     ports:
       - "${KM_API_HOST_PORT:-8000}:8000"
     restart: unless-stopped
@@ -62,6 +64,8 @@ services:
       # 宿主机上的 muniu/ollama 等本地网关用 host.containers.internal
       # (容器内 localhost 指容器自身;具体基址仍由 .env/环境变量决定)
       KM_AGENT_LLM_MODEL: ${KM_AGENT_LLM_MODEL:-qwen-plus}
+      # 出口归因(只进用量记录,不参与路由):muniu|direct|unknown
+      KM_AGENT_LLM_VIA: ${KM_AGENT_LLM_VIA:-unknown}
       # 多模型注册表/路由/白名单(双端点编队;空=单模型零回归)
       KM_AGENT_MODEL_REGISTRY_JSON: ${KM_AGENT_MODEL_REGISTRY_JSON:-}
       KM_AGENT_MODEL_ROUTES_JSON: ${KM_AGENT_MODEL_ROUTES_JSON:-}

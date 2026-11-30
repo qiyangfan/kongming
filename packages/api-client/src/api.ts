@@ -421,6 +421,42 @@ async function drainSseStream(
   }
 }
 
+/* 带 401 单飞刷新重试的 GET 请求 */
+async function getWithRefresh(
+  path: string,
+  init: RequestInit,
+): Promise<Response> {
+  const resp = await doFetch(path, init);
+  if (resp.status === 401 && (await tryRefresh())) return doFetch(path, init);
+  return resp;
+}
+
+/**
+ * 重看会话当前轮(GET SSE):按偏移回放已发帧并续读至终态。
+ * 404=无在途轮且缓存已过期/不存在,调用方回落到有界历史回查。
+ */
+export async function streamChatReplay(
+  sessionId: string,
+  handlers: StreamHandlers,
+  signal: AbortSignal,
+  after?: string | null,
+): Promise<void> {
+  const suffix = after ? `?after=${encodeURIComponent(after)}` : "";
+  const path = `/chat/sessions/${encodeURIComponent(sessionId)}/stream${suffix}`;
+  const resp = await getWithRefresh(path, { method: "GET", signal });
+  if (resp.status === 404) {
+    const err = new Error("本轮过程不可重看") as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  if (!resp.ok) throw await toStatusError(resp);
+  handlers.onTraceId?.(resp.headers.get("X-Trace-Id"));
+  const reader = resp.body?.getReader();
+  if (!reader) throw new Error("重看响应不可用");
+  const terminated = await drainSseStream(reader, handlers, signal);
+  if (!terminated && !signal.aborted) throw new Error("重看连接中断");
+}
+
 /** 发起流式问答请求并以 ReadableStream 解析 SSE;HTTP 错误抛给调用方 */
 export async function streamChatQuery(
   body: unknown,

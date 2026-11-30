@@ -8,7 +8,8 @@ ERROR;解析失败同 prompt 重试一次再收口。通过率口径=PASS/总对
 
 import logging
 import re
-from typing import Protocol, cast
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Protocol, cast
 
 from evals.judge.client import JudgeLlmError, parse_json_object
 from evals.judge.rubrics import (
@@ -17,6 +18,7 @@ from evals.judge.rubrics import (
     judge_prompt_fingerprint,
     rubric_version,
 )
+from evals.runtime_metrics import JudgeUsage
 from kongming.evalj.models import (
     OBJECT_TYPES,
     RUN_COMPLETED,
@@ -100,7 +102,36 @@ def parse_verdict(raw: str, valid_dimensions: dict[str, str]) -> JudgeOutcome:
     )
 
 
-async def judge_one(llm: JudgeChat, obj: JudgeObject) -> JudgeOutcome:
+async def _ask_judge(llm: JudgeChat, system: str, user: str, usage: JudgeUsage | None) -> str:
+    """优先 usage 回传通道;客户端仅 chat 时只记调用次数(两形态都不阻断评审)。"""
+    raw_with_usage: object = getattr(llm, "chat_with_usage", None)
+    if callable(raw_with_usage):
+        with_usage = cast(
+            "Callable[[str, str], Awaitable[tuple[str, Mapping[str, Any]]]]", raw_with_usage
+        )
+        try:
+            content, usage_obj = await with_usage(system, user)
+        except Exception:
+            if usage is not None:
+                usage.add(None)  # 调用次数必记:失败调用同样计一次(用量不可得)
+            raise
+        if usage is not None:
+            usage.add(usage_obj)
+        return content
+    try:
+        content = await llm.chat(system, user)
+    except Exception:
+        if usage is not None:
+            usage.add(None)
+        raise
+    if usage is not None:
+        usage.add(None)
+    return content
+
+
+async def judge_one(
+    llm: JudgeChat, obj: JudgeObject, usage: JudgeUsage | None = None
+) -> JudgeOutcome:
     """单对象评审(独立收口):解析/调用失败重试一次,再失败=ERROR+原始输出。"""
     system, user = build_judge_prompt(obj.object_type, obj.object_ref, obj.text[:_MAX_TEXT])
     valid_dims = _RUBRICS[obj.object_type].dimensions
@@ -108,7 +139,7 @@ async def judge_one(llm: JudgeChat, obj: JudgeObject) -> JudgeOutcome:
     last_error = ""
     for attempt in (1, 2):
         try:
-            raw = await llm.chat(system, user)
+            raw = await _ask_judge(llm, system, user, usage)
             parsed = parse_verdict(raw, valid_dims)
             return JudgeOutcome(
                 object_id=obj.object_id,
@@ -138,6 +169,7 @@ async def run_judge(
     objects: list[JudgeObject],
     *,
     note: str = "",
+    usage: JudgeUsage | None = None,
 ) -> tuple[str, list[JudgeOutcome], RunSummary]:
     """一次 judge run:开 run → 逐对象独立收口 → 汇总落库。
     返回 (run_id, 逐对象结果, run 汇总)。空对象集=合法空 run(0/0)。
@@ -156,7 +188,7 @@ async def run_judge(
     )
     outcomes: list[JudgeOutcome] = []
     for obj in objects:
-        outcome = await judge_one(llm, obj)
+        outcome = await judge_one(llm, obj, usage)
         outcomes.append(outcome)
         await repo.save_result(run_id, outcome, obj.object_ref)
     summary = summarize(outcomes)

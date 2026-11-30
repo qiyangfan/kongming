@@ -228,11 +228,15 @@ def build_react_system(
     return bot + "\n\n" + discipline
 
 
-def initial_user_prompt(question: str, history: list[str], memory_hint: str = "") -> str:
-    """首轮 user 消息:多轮历史(旧→新)+ 当前问题(与 8 节点图 history 语义同构);
-    memory_hint 非空时追加「已知信息」段(控制面注入)。"""
+def initial_user_prompt(
+    question: str, history: list[str], memory_hint: str = "", history_summary: str = ""
+) -> str:
+    """首轮 user 消息:更早轮次概要 + 多轮历史(旧→新)+ 当前问题;
+    memory_hint/history_summary 非空时分别追加控制面注入段。"""
     memory_part = f"{memory_hint.strip()}\n\n" if memory_hint.strip() else ""
+    summary = history_summary.strip()
+    summary_part = f"更早轮次概要:\n{summary}\n\n" if summary else ""
     if history:
         history_text = "\n".join(f"第{i + 1}轮:{q}" for i, q in enumerate(history))
-        return f"历史问题:\n{history_text}\n\n{memory_part}当前问题:{question}"
-    return f"{memory_part}用户问题:{question}"
+        return f"{summary_part}历史问题:\n{history_text}\n\n{memory_part}当前问题:{question}"
+    return f"{summary_part}{memory_part}用户问题:{question}"

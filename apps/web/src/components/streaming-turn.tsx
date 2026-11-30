@@ -5,14 +5,19 @@ import { useEffect, useRef, useState } from "react";
 import { StreamCard, mergeToolCall } from "@kongming/ui/stream-card";
 import {
   streamChatQuery,
+  streamChatReplay,
   type ChatQueryOut,
   type StreamStageOut,
   type StreamToolCallOut,
 } from "@kongming/api-client/api";
 
 interface StreamingTurnProps {
-  /** 发起时冻结的请求体(单次生效,不随页面重渲染变更) */
-  body: unknown;
+  /** 发起时冻结的请求体(单次生效,不随页面重渲染变更);重看模式下不用 */
+  body?: unknown;
+  /** 重看模式:补看会话当前轮(刷新/断线后的过程帧与续读) */
+  replay?: { sessionId: string } | undefined;
+  /** 重看不可用(404/网络失败):静默回落有界回查,不向用户报错 */
+  onReplayFailed?: (() => void) | undefined;
   signal: AbortSignal;
   /** 终态回调:result 到达(乐观快照接管) */
   onResult: (out: ChatQueryOut) => void;
@@ -22,7 +27,15 @@ interface StreamingTurnProps {
   onTraceId: (traceId: string) => void;
 }
 
-export function StreamingTurn({ body, signal, onResult, onError, onTraceId }: StreamingTurnProps) {
+export function StreamingTurn({
+  body,
+  replay,
+  signal,
+  onResult,
+  onError,
+  onTraceId,
+  onReplayFailed,
+}: StreamingTurnProps) {
   const [stages, setStages] = useState<StreamStageOut[]>([]);
   const [sql, setSql] = useState<string | null>(null);
   const [summary, setSummary] = useState("");
@@ -34,6 +47,8 @@ export function StreamingTurn({ body, signal, onResult, onError, onTraceId }: St
   onErrorRef.current = onError;
   const onTraceIdRef = useRef(onTraceId);
   onTraceIdRef.current = onTraceId;
+  const onReplayFailedRef = useRef(onReplayFailed);
+  onReplayFailedRef.current = onReplayFailed;
   // 存活标志提为 ref:开发模式严格模式会把挂载效应跑两遍(挂→卸→挂),
   // 若用闭包变量,第二次挂载会再发一次请求——同一问句跑两轮模型、双倍 token;
   // 提为 ref 后清理与二次挂载共享同一标志,请求仍只发一次(fired 门禁),
@@ -47,35 +62,41 @@ export function StreamingTurn({ body, signal, onResult, onError, onTraceId }: St
       firedRef.current = true;
       void (async () => {
         try {
-          await streamChatQuery(
-            body,
-            {
-              onStage: (d) => {
-                if (aliveRef.current) setStages((prev) => [...prev, d]);
-              },
-              onSql: (d) => {
-                if (aliveRef.current) setSql(d.sql);
-              },
-              onSummary: (d) => {
-                if (aliveRef.current) setSummary((prev) => prev + d.delta);
-              },
-              onToolCall: (d) => {
-                if (aliveRef.current) setToolCalls((prev) => mergeToolCall(prev, d));
-              },
-              onResult: (out) => {
-                if (aliveRef.current) onResultRef.current(out);
-              },
-              onError: (d) => {
-                if (aliveRef.current) onErrorRef.current(d.error);
-              },
-              onTraceId: (traceId) => {
-                if (aliveRef.current && traceId) onTraceIdRef.current(traceId);
-              },
+          const handlers: Parameters<typeof streamChatQuery>[1] = {
+            onStage: (d) => {
+              if (aliveRef.current) setStages((prev) => [...prev, d]);
             },
-            signal,
-          );
+            onSql: (d) => {
+              if (aliveRef.current) setSql(d.sql);
+            },
+            onSummary: (d) => {
+              if (aliveRef.current) setSummary((prev) => prev + d.delta);
+            },
+            onToolCall: (d) => {
+              if (aliveRef.current) setToolCalls((prev) => mergeToolCall(prev, d));
+            },
+            onResult: (out) => {
+              if (aliveRef.current) onResultRef.current(out);
+            },
+            onError: (d) => {
+              if (aliveRef.current) onErrorRef.current(d.error);
+            },
+            onTraceId: (traceId: string | null) => {
+              if (aliveRef.current && traceId) onTraceIdRef.current(traceId);
+            },
+          };
+          if (replay) {
+            await streamChatReplay(replay.sessionId, handlers, signal);
+          } else {
+            await streamChatQuery(body, handlers, signal);
+          }
         } catch (err) {
           if (signal.aborted) return; // 主动取消:静默(呈现由取消/停止入口清理)
+          if (replay) {
+            // 重看不可用(缓存过期/网络失败):静默回落既有有界回查
+            if (aliveRef.current) onReplayFailedRef.current?.();
+            return;
+          }
           if (aliveRef.current) {
             onErrorRef.current(err instanceof Error ? err.message : "问答服务异常");
           }

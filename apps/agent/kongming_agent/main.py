@@ -39,6 +39,7 @@ from kongming_agent.llm import LlmError
 from kongming_agent.logging_setup import setup_logging
 from kongming_agent.prompt_fingerprint import prompt_fingerprint
 from kongming_agent.report_gen import run_report_generation
+from kongming_agent.session_summary_api import router as session_summary_router
 from kongming_agent.settings import Settings
 from kongming_agent.streaming import consume_chunk as _consume_chunk
 from kongming_agent.streaming import sse_frame as _sse_frame
@@ -65,6 +66,7 @@ app = FastAPI(
     version="0.1.0",
     description="Agent 面:零凭证、纯脑力。不直面用户流量。",
 )
+app.include_router(session_summary_router)
 
 
 @app.middleware("http")
@@ -480,6 +482,8 @@ class QueryIn(BaseModel):
     datasource_key: str = "default"
     # 控制面注入的用户记忆提示；为空时不注入。
     memory_hint: str = ""
+    # 更早轮次概要(控制面后端补全时注入;显式 history 轮次为空)
+    history_summary: str = Field(default="", max_length=4000)
     # 图片附件引用(一次性消费;空=纯文本)
     attachment_ids: list[str] = []
     # 上一轮兜底分类(澄清防循环判据;诊断字段,缺省不携带)
@@ -552,6 +556,7 @@ def _initial_state(req: QueryIn) -> AgentState:
         "datasource_key": req.datasource_key,
         "retry_count": 0,
         "memory_hint": req.memory_hint,
+        "history_summary": req.history_summary,
         "has_attachments": bool(req.attachment_ids),  # 图片附件会影响问答分流。
     }
     if req.last_fallback:
@@ -742,6 +747,7 @@ def _initial_react_state(req: QueryReactIn) -> ReactState:
         "tools": req.tools,
         "rounds": 0,
         "memory_hint": req.memory_hint,
+        "history_summary": req.history_summary,
         "bot_system_prompt": req.bot_system_prompt,
         "model_override": req.model,
         "channel": req.channel,
@@ -879,7 +885,7 @@ async def _run_react(req: QueryReactIn) -> dict[str, object]:
 @app.post("/query_react", response_model=QueryOut, tags=["agent"])
 async def query_react(req: QueryReactIn) -> QueryOut:
     """执行 ReAct 问答并返回与 /query 同形的结果；启用用量采集时随响应返回明细。"""
-    from kongming_agent.llm import reset_usage_collector, set_usage_collector
+    from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
     from kongming_agent.multimodal import AttachmentError
 
     collector: list[dict[str, object]] = []
@@ -939,7 +945,7 @@ async def _react_stream_frames(
     req: QueryReactIn, collector: list[dict[str, object]]
 ) -> AsyncIterator[str]:
     """ReAct 流式帧:过程事件 + 终态 result;收集器在生成器上下文内挂载。"""
-    from kongming_agent.llm import reset_usage_collector, set_usage_collector
+    from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
     from kongming_agent.multimodal import AttachmentError
 
     # 收集器在生成器上下文内挂载/卸载:流式响应的迭代任务与端点 handler

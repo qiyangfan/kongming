@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.audit.repository import AuditRepository
 from kongming.auth.deps import require_perm
-from kongming.db import get_session
+from kongming.db import get_session, uuid7
+from kongming.llmusage.events import enqueue_direct_llm_events
 from kongming.llmusage.repository import SqlLlmUsageRepo
 from kongming.toolcall.repository import SqlToolCallRepo
 
@@ -26,6 +27,8 @@ MAX_RECORDS_PER_CALL = 64  # 单请求记录上限(防离谱请求体)
 
 
 class UsageRecordIn(BaseModel):
+    # agent 生成的稳定行 ID(UUID);缺省 None=旧版 agent,API 自生成
+    record_id: uuid.UUID | None = None
     trace_id: str | None = Field(default=None, max_length=64)
     tenant_key: str | None = Field(default=None, max_length=64)
     model: str = Field(min_length=1, max_length=64)
@@ -38,6 +41,8 @@ class UsageRecordIn(BaseModel):
     status: Literal["SUCCESS", "ERROR"] = "SUCCESS"
     # 出站协议归因(openai|anthropic|responses;缺省 None=旧版 agent 上报)
     protocol: str | None = Field(default=None, max_length=16)
+    # 出口归因(muniu|direct|unknown);缺省 None=旧版 agent,落库 unknown 不转发
+    via: Literal["muniu", "direct", "unknown"] | None = None
 
 
 class UsageReportIn(BaseModel):
@@ -52,28 +57,33 @@ class UsageReportOut(BaseModel):
 async def report_usage(
     req: UsageReportIn, session: Annotated[AsyncSession, Depends(get_session)]
 ) -> UsageReportOut:
-    """agent 用量上报:tenant_key 反解 tenant_id(失败 NULL,聚合归 unknown)。"""
+    """agent 用量上报:tenant_key 反解 tenant_id(失败 NULL,聚合归 unknown)。
+    record_id 作行 ID 幂等落库;直连(via=direct)且显式开启时为首次落库的
+    记录生成非计费 LLM 事件,异步补发,不阻断本请求。"""
     repo = SqlLlmUsageRepo(session)
     keys = {r.tenant_key for r in req.records if r.tenant_key}
     key_to_id = await repo.resolve_tenants({k for k in keys if k})
-    accepted = await repo.insert_batch(
-        [
-            {
-                "trace_id": r.trace_id,
-                "tenant_id": key_to_id.get(r.tenant_key or ""),
-                "model": r.model,
-                "task": r.task,
-                "prompt_tokens": r.prompt_tokens,
-                "completion_tokens": r.completion_tokens,
-                "total_tokens": r.total_tokens,
-                "latency_ms": r.latency_ms,
-                "status": r.status,
-                "protocol": r.protocol,
-            }
-            for r in req.records
-        ]
-    )
-    return UsageReportOut(accepted=accepted)
+    rows = [
+        {
+            "id": str(r.record_id or uuid7()),
+            "trace_id": r.trace_id,
+            "tenant_id": key_to_id.get(r.tenant_key or ""),
+            "model": r.model,
+            "task": r.task,
+            "prompt_tokens": r.prompt_tokens,
+            "completion_tokens": r.completion_tokens,
+            "total_tokens": r.total_tokens,
+            "latency_ms": r.latency_ms,
+            "status": r.status,
+            "protocol": r.protocol,
+            "via": r.via,
+            "tenant_key": r.tenant_key,
+        }
+        for r in req.records
+    ]
+    inserted = set(await repo.insert_batch(rows))
+    enqueue_direct_llm_events(rows, inserted)
+    return UsageReportOut(accepted=len(inserted))
 
 
 class UsageSummaryItem(BaseModel):

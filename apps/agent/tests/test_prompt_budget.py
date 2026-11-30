@@ -365,3 +365,39 @@ async def test_generate_no_trace_when_under_budget(monkeypatch: pytest.MonkeyPat
     }
     await nodes_mod.generate(state)  # pyright: ignore[reportArgumentType]
     assert events == []
+
+
+def test_session_summary_cut_after_evidence() -> None:
+    """摘要段可裁但晚于证据段:预算收紧先丢表结构/历史,再丢摘要。"""
+    segments = [
+        Segment("session_summary", "早期结论行\n" * 3, priority=8, lines=True),
+        Segment(
+            "schema_hint",
+            "public.t(c int)\n" * 100,
+            priority=7,
+            lines=True,
+            keep_head=1,
+        ),
+    ]
+    loose = converge(segments, budget_tokens=40)
+    assert "schema_hint" in loose.cut and "session_summary" not in loose.cut
+    tight = converge(segments, budget_tokens=5)
+    assert "session_summary" in tight.cut
+
+
+def test_session_summary_renders_in_generate_prompt() -> None:
+    user, cut, _ = assemble_generate_user_prompt(
+        question="q",
+        memory_hint="",
+        schema_hint="public.t(a)",
+        relations_hint="",
+        metric_hints="",
+        skill_terms="",
+        skill_examples="",
+        history_sql="",
+        extra="",
+        history_summary="更早轮次:用户限定华北区",
+        budget_tokens=100_000,
+    )
+    assert "更早轮次概要" in user and "华北区" in user
+    assert cut == {}

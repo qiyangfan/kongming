@@ -14,7 +14,7 @@ import json
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -34,6 +34,7 @@ from kongming.chat.ports import (
     TurnRegistry,
     VoiceTurnBinding,
 )
+from kongming.chat.replay import ReplayStore
 from kongming.chat.results import ChatOutcome
 from kongming.chat.schemas import (
     StreamSqlEvent,
@@ -42,6 +43,8 @@ from kongming.chat.schemas import (
     StreamToolCallEvent,
 )
 from kongming.chat.stage_trace import StageTraceCollector
+from kongming.chat.stream_encode import encode_outbound
+from kongming.chat.stream_types import StreamFailure
 
 log = logging.getLogger(__name__)
 
@@ -51,13 +54,6 @@ _PROCESS_EVENTS = frozenset({"stage", "sql", "summary", "tool_call"})
 _PROCESS_ADAPTER: TypeAdapter[
     StreamStageEvent | StreamSqlEvent | StreamSummaryEvent | StreamToolCallEvent
 ] = TypeAdapter(StreamStageEvent | StreamSqlEvent | StreamSummaryEvent | StreamToolCallEvent)
-
-
-@dataclass(frozen=True)
-class StreamFailure:
-    """传输/意外失败标记:发送端据此下发预制的 AGENT_UNAVAILABLE 错误结尾。"""
-
-    reason_code: Literal["AGENT_UNAVAILABLE"] = "AGENT_UNAVAILABLE"
 
 
 # 出站帧:已校验的过程事件、领域终态、失败标记;None=终止标记
@@ -95,11 +91,13 @@ class PreparedQuery:
     sid: str | None
     effective_history: list[str]
     trace_id: str
+    history_summary: str = ""  # 后端补全时携带的会话前情摘要(显式 history 时为空)
     user_id: str = ""  # 护栏审计主体
     attachments: list[dict[str, object]] | None = None  # 附件摘要(归属已验)
     last_fallback: str = ""  # 上一轮兜底分类(澄清防循环判据;空=不携带)
     last_clarification: str = ""  # 上一轮澄清问句(补全用户补充回答用)
     user_message_id: str | None = None  # 本轮用户消息 id(已取消行按它定位原轮时序)
+    turn_open: bool = False  # 本轮是否建了状态行(未建不镜像重看)
 
 
 @dataclass
@@ -109,6 +107,7 @@ class StreamHandle:
 
     queue: "asyncio.Queue[OutboundFrame | None]"
     task: "asyncio.Task[None]"
+    trace_id: str = ""  # 本轮实际 trace(响应头回填;短路轮同样携带)
 
 
 # 后台流任务强引用(防 GC 边角;完成即摘)
@@ -144,6 +143,7 @@ class AgentStreamConsumer:
         turns: TurnRegistry | None = None,
         federation: TurnFederation | None = None,
         voice_binding: "VoiceTurnBinding | None" = None,
+        replay: ReplayStore | None = None,
     ) -> None:
         self._agent = agent
         self._stream_store_factory = stream_store_factory
@@ -153,6 +153,7 @@ class AgentStreamConsumer:
         self._turns = turns
         self._federation = federation
         self._voice_binding = voice_binding
+        self._replay = replay
 
     def begin(
         self,
@@ -187,7 +188,7 @@ class AgentStreamConsumer:
                 pref_revision=pref_revision,
             )
         )
-        return StreamHandle(queue=queue, task=task)
+        return StreamHandle(queue=queue, task=task, trace_id=p.trace_id)
 
     async def consume(
         self,
@@ -245,6 +246,18 @@ class AgentStreamConsumer:
                 trace_id=run.p.trace_id, token=run.registration.federation_token
             )
 
+    async def mirror_terminal(
+        self, trace_id: str, item: ChatOutcome | StreamFailure, *, enabled: bool
+    ) -> None:
+        """终态帧镜像并置宽限 TTL;仅落库轮启用,缓存不可用只告警(直播零依赖)。"""
+        if self._replay is None or not enabled:
+            return
+        try:
+            await self._replay.append(trace_id, encode_outbound(item))
+        except Exception:
+            log.warning("重看终态镜像失败 trace_id=%s", trace_id, exc_info=True)
+        await self._replay.finish(trace_id)
+
     async def _register(self, run: "_StreamRun") -> None:
         """本地 + 跨实例两级在途登记,产物记在 run.registration(句柄与注销凭据)。"""
         if self._turns is not None:
@@ -287,7 +300,14 @@ class AgentStreamConsumer:
                 else:
                     log.warning("agent error 帧形状不合格(跳帧) trace_id=%s", run.p.trace_id)
             elif event in _PROCESS_EVENTS:
-                await _forward_process(event, data_json, run.queue, run.collector, run.p.trace_id)
+                await _forward_process(
+                    event,
+                    data_json,
+                    run.queue,
+                    run.collector,
+                    run.p.trace_id,
+                    self._replay if run.p.turn_open else None,
+                )
             # trace 与未知事件不出公开流(诊断信号限 agent 内部)
 
         try:
@@ -303,6 +323,7 @@ class AgentStreamConsumer:
                 on_frame=on_frame,
                 react_tools=run.react_tools,
                 memory_hint=run.memory_hint,
+                history_summary=run.p.history_summary,
                 attachment_ids=run.attachment_ids,
                 last_fallback=run.p.last_fallback,
                 last_clarification=run.p.last_clarification,
@@ -370,10 +391,12 @@ class AgentStreamConsumer:
                     attachments=p.attachments,
                     stage_trace=stage_trace,
                     user_message_id=p.user_message_id,
+                    turns=store.turns if p.turn_open else None,
                 )
         run.terminal.settlement = TurnSettlement(
             "CANCELLED" if outcome.verdict == "CANCELLED" else "COMPLETED", outcome.message_id
         )
+        await self.mirror_terminal(p.trace_id, outcome, enabled=p.turn_open)
         await run.queue.put(outcome)
 
     async def finalize_stream(
@@ -390,6 +413,7 @@ class AgentStreamConsumer:
     ) -> ChatOutcome:
         """流式终态落库(独立 StreamStore 会话;断线后照常执行)+标题任务触发。"""
         title_trigger: Callable[[str], Coroutine[Any, Any, None]] | None = None
+        summary_trigger: Callable[[str, str, str], Coroutine[Any, Any, None]] | None = None
         if self._stream_store_factory is not None:
             async with self._stream_store_factory() as store:
                 outcome = await self._finalizer.finalize(
@@ -406,8 +430,10 @@ class AgentStreamConsumer:
                     user_id=p.user_id,
                     is_react=is_react,
                     stage_trace=stage_trace,
+                    turns=store.turns if p.turn_open else None,
                 )
                 title_trigger = store.trigger_title_rewrite
+                summary_trigger = store.trigger_session_summary
         else:  # 组合根未接线(部署缺陷):终态仍要回给前端,仅放弃断线持久化
             log.error("stream_store_factory 未注入,流式终态不落库")
             return await self._finalizer.finalize(
@@ -424,17 +450,15 @@ class AgentStreamConsumer:
                 attachments=p.attachments,  # 兜底分支与主分支同源
                 stage_trace=stage_trace,
             )
-        if (
-            title_trigger is not None
-            and outcome.success
-            and persist
-            and outcome.session_id is not None
-        ):
-            # 标题任务触发条件与同步端点一致;result 帧已可先发,这里不阻塞
-            spawn_background(title_trigger(outcome.session_id))
-            self._spawn_implicit_memory(
-                outcome, p=p, question=question, pref_revision=pref_revision
-            )
+        if outcome.success and persist and outcome.session_id is not None:
+            # 后台任务条件与同步端点一致;result 帧已可先发,这里不阻塞
+            if title_trigger is not None:
+                spawn_background(title_trigger(outcome.session_id))
+                self._spawn_implicit_memory(
+                    outcome, p=p, question=question, pref_revision=pref_revision
+                )
+            if summary_trigger is not None:
+                spawn_background(summary_trigger(outcome.session_id, p.trace_id, p.resolved_key))
         return outcome
 
     def _spawn_implicit_memory(
@@ -487,6 +511,7 @@ class AgentStreamConsumer:
             async with self._stream_store_factory() as store:
                 return await persist_unavailable(
                     store.repo,
+                    turns=store.turns if p.turn_open else None,
                     sid=p.sid,
                     trace_id=p.trace_id,
                     datasource_key=datasource_key,
@@ -585,6 +610,7 @@ class _TerminalState:
             # 业务终态已落库(result 先finalize):即使读尾传输异常也按成功下发,
             # 不叠加 FAILED 消息(双落库收敛)
             self.settlement = TurnSettlement("COMPLETED", self.outcome.message_id)
+            await agent_sink.mirror_terminal(p.trace_id, self.outcome, enabled=p.turn_open)
             await queue.put(self.outcome)
             return
         if self.error_text is None:
@@ -596,6 +622,7 @@ class _TerminalState:
             p, datasource_key=datasource_key, stage_trace=stage_trace
         )
         self.settlement = TurnSettlement("COMPLETED", failed.message_id)
+        await agent_sink.mirror_terminal(p.trace_id, StreamFailure(), enabled=p.turn_open)
         await queue.put(StreamFailure())
 
 
@@ -636,6 +663,7 @@ async def _forward_process(
     queue: "asyncio.Queue[OutboundFrame | None]",
     collector: StageTraceCollector,
     trace_id: str,
+    replay: ReplayStore | None = None,
 ) -> None:
     """过程帧入队:组合信封后按公开模型校验;坏消息跳过并按类别记日志(不含原文)。
 
@@ -662,6 +690,11 @@ async def _forward_process(
         return
     if event == "stage":
         collector.add_stage(frame.data.model_dump())  # 轨迹只收有效 stage
+    if replay is not None:
+        try:
+            await replay.append(trace_id, encode_outbound(frame))
+        except Exception:
+            log.warning("重看过程帧镜像失败 trace_id=%s", trace_id, exc_info=True)
     await queue.put(frame)
 
 

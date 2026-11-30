@@ -2,6 +2,7 @@
 
 import socket
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -244,6 +245,11 @@ class Settings(BaseSettings):
     # 问答结果行数上限:chat 面 SQL 执行行数统一配置(取代 inline 魔数,
     # 与导出路径 export_max_rows 同语义不同阀:结果表渲染上限远低于导出)
     chat_result_max_rows: int = Field(default=1000, ge=1)
+    # 断线重看缓存:终态后宽限期(秒);Redis 键 chat:replay:{trace_id} 的 TTL
+    chat_replay_ttl_sec: int = Field(default=1800, ge=60)
+    # 会话前情摘要:未摘要消息条数或估算 token 达阈值才触发(离线后台任务)
+    session_summary_min_messages: int = Field(default=6, ge=1)
+    session_summary_max_tokens: int = Field(default=2000, ge=100)
 
     # 沙箱默认关闭:开启且宿主 podman 可用才接 runner;
     # 镜像名/超时/内存/CPU 限额进容器参数(常量拼装)
@@ -294,6 +300,9 @@ class Settings(BaseSettings):
     doc_entity_llm_base_url: str = ""  # openai 兼容 chat 端点(…/v1)
     doc_entity_llm_api_key: str = ""
     doc_entity_llm_model: str = ""
+    # 出口归因(与 agent 同语义):muniu=经网关(计费行由 muniu 报),
+    # direct=直连端点(可上报非计费观测),unknown=不归因(缺省,不上报)
+    doc_entity_llm_via: Literal["muniu", "direct", "unknown"] = "unknown"
     doc_entity_timeout_ms: int = Field(default=8000, ge=500, le=60000)
     doc_entity_query_max: int = Field(default=8, ge=1, le=50)  # 实体路并入候选池配额
     doc_entity_allow_private_llm: bool = False  # 私网/本机 LLM 端点显式豁免(本地 dev)
@@ -336,6 +345,9 @@ class Settings(BaseSettings):
     control_command_poll_sec: int = Field(default=15, ge=5)
     control_usage_flush_sec: int = Field(default=10, ge=1)
     control_usage_buffer_max: int = Field(default=500, ge=1)
+    # 直连 LLM 非计费观测上报(默认关闭):仅 via=direct 的本地用量生成
+    # kind=LLM 事件;经 muniu 的调用由 muniu 报计费行,不重复上报。
+    control_llm_usage_report: bool = False
     # 本地控制数据保留(天):delivered 用量、终态命令回执、失联注册实例
     control_usage_retention_days: int = Field(default=90, ge=1)
     control_receipt_retention_days: int = Field(default=180, ge=1)

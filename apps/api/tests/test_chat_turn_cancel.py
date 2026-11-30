@@ -176,6 +176,8 @@ class _FakeRepo:
         self.messages: list[dict[str, object]] = []
         self.after_commit: Callable[[], None] | None = None
         self.inserted = asyncio.Event()  # 首条 assistant 行已写入
+        self.turn_status: str | None = None
+        self.turn_message_id: str | None = None
 
     async def insert_message(
         self,
@@ -217,6 +219,33 @@ class _FakeRepo:
 
     async def touch_session(self, session_id: str) -> None:
         return None
+
+    # 轮状态端口(内存替身:只记录,不参与本文件断言)
+    async def insert_turn(self, *, trace_id: str, session_id: str, user_id: str) -> str:
+        self.turn_status = "RUNNING"
+        return f"t-{trace_id}"
+
+    async def settle_turn(
+        self,
+        *,
+        trace_id: str,
+        session_id: str,
+        status: str,
+        assistant_message_id: str | None = None,
+    ) -> None:
+        self.turn_status = status
+        self.turn_message_id = assistant_message_id
+
+    async def attach_turn_message(
+        self, *, trace_id: str, session_id: str, message_id: str | None
+    ) -> None:
+        self.turn_message_id = message_id
+
+    async def latest_turn(self, *, session_id: str) -> dict[str, object] | None:
+        return None
+
+    async def claim_dangling_turns(self, *, limit: int = 100) -> list[dict[str, object]]:
+        return []
 
     async def commit(self) -> None:
         if self.after_commit is not None:

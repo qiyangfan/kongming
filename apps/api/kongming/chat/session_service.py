@@ -12,7 +12,7 @@ from kongming.chat.export import to_csv, to_xlsx
 from kongming.chat.message_view import row_to_message
 from kongming.chat.ports import ChatRepo, OperLogger
 from kongming.chat.results import SessionMessage, SessionSummary
-from kongming.chat.service import resolve_tenant
+from kongming.chat.tenant_resolve import resolve_tenant
 
 log = logging.getLogger(__name__)
 

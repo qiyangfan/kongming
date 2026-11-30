@@ -9,9 +9,9 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncIterator, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import (
@@ -25,7 +25,6 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import TypeAdapter
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.chat.costgate import (
@@ -50,14 +49,13 @@ from kongming.chat.domain_errors import (
     TurnNotFound,
     VoiceTurnInvalid,
 )
-from kongming.chat.finalize import AGENT_UNAVAILABLE_TEXT
 from kongming.chat.memory_tasks import extract_memory_task
+from kongming.chat.replay_open import ReplayHandle
 from kongming.chat.results import ChatOutcome
 from kongming.chat.schemas import (
     STREAM_RESPONSES,
     ChatQueryIn,
     ChatQueryOut,
-    ChatStreamEvent,
     ExplainIn,
     ExplainOut,
     ExportIn,
@@ -65,9 +63,6 @@ from kongming.chat.schemas import (
     RerunIn,
     SessionItemOut,
     SessionMessageOut,
-    StreamErrorEvent,
-    StreamErrorOut,
-    StreamResultEvent,
     SuggestionsOut,
     TurnCancelOut,
     to_chat_query_out,
@@ -75,8 +70,15 @@ from kongming.chat.schemas import (
 )
 from kongming.chat.service import ChatService
 from kongming.chat.session_service import ChatSessionService
-from kongming.chat.stream_runner import OutboundFrame, StreamFailure, StreamHandle
+from kongming.chat.stream_encode import (
+    STREAM_OUTPUT_FAILED_DATA,
+    encode_outbound,
+    is_terminal_payload,
+)
+from kongming.chat.stream_runner import StreamHandle
+from kongming.chat.stream_types import StreamFailure
 from kongming.chat.suggestions import SuggestionsService
+from kongming.chat.summary_tasks import summarize_session
 from kongming.chat.title_tasks import rewrite_session_title
 from kongming.config import get_settings
 
@@ -154,6 +156,13 @@ async def chat_query(
     # persist=false 临时对话无会话可改写;REJECTED/FAILED 轮不触发(违规/失败问句不作素材)
     if outcome.success and req.persist and outcome.session_id is not None:
         background.add_task(rewrite_session_title, outcome.session_id, svc.agent_for_tasks)
+        background.add_task(
+            summarize_session,
+            outcome.session_id,
+            outcome.trace_id,
+            outcome.tenant_key,
+            svc.agent_for_tasks,
+        )
         # 隐式记忆(首 SUCCESS 轮同款触发点;best-effort;
         # 显式短路轮排除——防同内容再落一条 IMPLICIT);
         # 携带准备期人工版本快照,捕获失败(None)不挂任务
@@ -201,34 +210,10 @@ async def chat_suggestions(
 
 # ============ 流式问答(query-streaming) ============
 
-_EVENT_ADAPTER: TypeAdapter[ChatStreamEvent] = TypeAdapter(ChatStreamEvent)
-
 
 def _sse_data(data_json: str) -> str:
     """公开流只用默认 SSE 消息(type 在 JSON 内),命名 event: 行不再下发。"""
     return f"data: {data_json}\n\n"
-
-
-def _prebuilt_error_data(reason_code: Literal["AGENT_UNAVAILABLE", "STREAM_OUTPUT_FAILED"]) -> str:
-    """预制错误结尾的 data 载荷(构造期编码,发送路径上不再有可失败的编码)。"""
-    out = StreamErrorOut(error=AGENT_UNAVAILABLE_TEXT, reason_code=reason_code)
-    return _EVENT_ADAPTER.dump_json(StreamErrorEvent(type="error", data=out)).decode()
-
-
-_AGENT_UNAVAILABLE_DATA = _prebuilt_error_data("AGENT_UNAVAILABLE")
-_STREAM_OUTPUT_FAILED_DATA = _prebuilt_error_data("STREAM_OUTPUT_FAILED")
-
-
-def _encode_outbound(item: OutboundFrame) -> str:
-    """出站元素 → 信封 data 载荷;转换或编码失败按输出失败收尾(调用方处理)。"""
-    if isinstance(item, ChatOutcome):
-        # 统一出口:正常/业务失败/无需 Agent/已取消的终态都与同步响应同构
-        return _EVENT_ADAPTER.dump_json(
-            StreamResultEvent(type="result", data=to_chat_query_out(item))
-        ).decode()
-    if isinstance(item, StreamFailure):
-        return _AGENT_UNAVAILABLE_DATA
-    return _EVENT_ADAPTER.dump_json(item).decode()
 
 
 async def _relay_gen(handle: StreamHandle) -> AsyncIterator[str]:
@@ -249,17 +234,17 @@ async def _relay_gen(handle: StreamHandle) -> AsyncIterator[str]:
             if isinstance(item, (ChatOutcome, StreamFailure)):
                 saw_terminal = True
             try:
-                yield _sse_data(_encode_outbound(item))
+                yield _sse_data(encode_outbound(item))
             except Exception:
                 # 结尾转换/编码失败:发预制的输出失败结尾并结束;不改动已保存状态,
                 # 不触发第二次落库(该错误只描述答案传输)
                 log.exception("公开结尾事件编码失败,按输出失败收尾")
                 saw_terminal = True
-                yield _sse_data(_STREAM_OUTPUT_FAILED_DATA)
+                yield _sse_data(STREAM_OUTPUT_FAILED_DATA)
                 return
         if not saw_terminal:
             # 队列提前结束且没有任何结尾:输出失败收尾(连接仍可写时恰发一条)
-            yield _sse_data(_STREAM_OUTPUT_FAILED_DATA)
+            yield _sse_data(STREAM_OUTPUT_FAILED_DATA)
     finally:
         if not delivered:
             # 前端已收不到(断开、取消、发送失败):就地丢弃消费任务后续入队的帧直到
@@ -306,6 +291,9 @@ async def chat_query_stream(
         )
     # 达预警线的 X-Quota-Warning 随流响应头回落(不拒绝)
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    if handle.trace_id:
+        # 入站 trace 重名时服务端已换新值:响应头必须回填本轮真实标识
+        headers["X-Trace-Id"] = handle.trace_id
     warn = quota_warn_var.get()
     if warn:
         headers["X-Quota-Warning"] = warn
@@ -333,6 +321,81 @@ async def cancel_query_stream(
         # 他人轮次、不存在的轮次与已结束未落库的轮次统一 404(不泄露轮次是否存在)
         raise HTTPException(status_code=404, detail="TURN_NOT_FOUND") from None
     return TurnCancelOut(outcome=settled.outcome, message_id=settled.message_id)
+
+
+def _replay_gen(handle: ReplayHandle) -> AsyncIterator[str]:
+    """重看流:先按偏移回放已发帧,再阻塞续读;心跳注释行与直播同频;终态帧收束。"""
+
+    async def _gen() -> AsyncIterator[str]:
+        try:
+            for entry_id, payload in handle.frames:
+                yield f"id: {entry_id}\ndata: {payload}\n\n"
+                if is_terminal_payload(payload):
+                    return
+            if handle.status != "RUNNING":
+                return
+            async for item in handle.tail:
+                if item is None:
+                    yield ": ping\n\n"
+                    continue
+                entry_id, payload = item
+                yield f"id: {entry_id}\ndata: {payload}\n\n"
+                if is_terminal_payload(payload):
+                    return
+        finally:
+            aclose = getattr(handle.tail, "aclose", None)
+            if aclose is not None:
+                with suppress(Exception):  # 收束/取消时关闭迭代器,异常不影响连接收尾
+                    await aclose()
+
+    return _gen()
+
+
+@router.get(
+    "/sessions/{session_id}/stream",
+    dependencies=[Depends(require_perm("chat:execute"))],
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": (
+                "重放当前轮已发公开帧并续读至终态;帧与直播 SSE 同形"
+                '(data 为 {"type","data"} 信封,id 为重放偏移)。'
+            ),
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        404: {"description": "会话不存在、无当前轮或缓存已过期(同形拒绝,防枚举)。"},
+    },
+)
+async def replay_session_stream(
+    session_id: Annotated[str, Path(min_length=1, max_length=64)],
+    user: CurrentUser,
+    svc: Annotated[ChatService, Depends(get_chat_service)],
+    after: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    x_tenant_id: Annotated[str | None, Header()] = None,
+) -> StreamingResponse:
+    """重看会话当前轮(刷新/断线后补看过程帧并续读至终态)。"""
+    try:
+        handle = await svc.open_replay(
+            user_id=user.user_id,
+            tenant_key=x_tenant_id,
+            session_id=session_id,
+            after=after or last_event_id,
+        )
+    except TenantForbidden:
+        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    except (SessionNotFound, TurnNotFound):
+        raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
+    return StreamingResponse(
+        _replay_gen(handle),
+        media_type="text/event-stream",
+        # 回填被重看轮的 trace:前端「停止」据此取消真正的在途轮
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Trace-Id": handle.trace_id,
+        },
+    )
 
 
 # ============ 会话列表/消息历史/删除(web-nav 支撑端点) ============

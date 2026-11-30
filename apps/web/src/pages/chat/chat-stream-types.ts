@@ -10,6 +10,8 @@ export interface StreamingTurnStart {
   body: unknown;
   attSnapshot: { id: string; filename: string }[];
   ac: AbortController;
+  /** 重看模式:补看会话当前轮(刷新/断线后的过程帧与续读) */
+  replay?: { sessionId: string };
 }
 
 export interface ChatCtx {
@@ -51,6 +53,10 @@ export interface ChatStreamApi {
     attSnapshot?: { id: string; filename: string }[],
   ) => void;
   submit: (text: string | undefined, inputs: StreamInputs) => void;
+  /** 重看当前轮(单次);失败由 cancelReplay 静默回落有界回查 */
+  resumeSession: (sessionId: string, question: string) => void;
+  /** 重看不可用/上下文切换:中止并清在途态(不报错、不改草稿) */
+  cancelReplay: () => void;
   stopStreaming: (options?: { restoreDraft?: boolean }) => void;
   /** 取消闸：中止在途流并清空残留呈现（上下文切换/卸载时调用）。 */
   resetStream: () => void;

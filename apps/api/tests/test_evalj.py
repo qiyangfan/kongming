@@ -332,3 +332,77 @@ def test_judge_llm_missing_credential_explicit_failure(monkeypatch: pytest.Monke
     monkeypatch.delenv("KM_AGENT_LLM_API_KEY", raising=False)
     with pytest.raises(JudgeLlmError, match="凭证缺失"):
         llm_api_key()
+
+
+async def test_run_judge_records_usage_two_forms() -> None:
+    """judge 开销两形态:含 usage 回传则累计 token;仅 chat 则记次数并标不可得。"""
+    from typing import Any
+
+    from evals.judge.runner import run_judge
+    from evals.runtime_metrics import JudgeUsage
+    from kongming.evalj.models import OBJECT_REPORT, JudgeObject
+
+    reply = (
+        '{"verdict":"PASS","dimensions":{"结构完整性":4,"数据准确性":4,'
+        '"洞察价值":3,"表述质量":4},"quotes":["依据"]}'
+    )
+    objs = [
+        JudgeObject(object_type=OBJECT_REPORT, object_id=f"u{i}", object_ref=f"报告{i}", text="t")
+        for i in range(2)
+    ]
+
+    class _UsageLlm:
+        async def chat(self, system: str, user: str, *, max_tokens: int = 1200) -> str:
+            return reply
+
+        async def chat_with_usage(
+            self, system: str, user: str, *, max_tokens: int = 1200
+        ) -> tuple[str, dict[str, Any]]:
+            return reply, {"prompt_tokens": 100, "completion_tokens": 50}
+
+    class _ChatOnlyLlm:
+        async def chat(self, system: str, user: str, *, max_tokens: int = 1200) -> str:
+            return reply
+
+    class _Store:
+        async def create_run(
+            self, *, object_type: str, rubric_version: str, prompt_fingerprint: str, note: str = ""
+        ) -> str:
+            return "run-u"
+
+        async def save_result(self, run_id: str, outcome: JudgeOutcome, object_ref: str) -> None:
+            return None
+
+        async def finish_run(self, run_id: str, summary: RunSummary, status: str) -> None:
+            return None
+
+    usage = JudgeUsage()
+    await run_judge(_UsageLlm(), _Store(), OBJECT_REPORT, objs, usage=usage)
+    assert usage.calls == 2
+    assert usage.usage_unavailable_calls == 0
+    assert usage.prompt_tokens == 200 and usage.completion_tokens == 100
+
+    fallback = JudgeUsage()
+    await run_judge(_ChatOnlyLlm(), _Store(), OBJECT_REPORT, objs, usage=fallback)
+    assert fallback.calls == 2
+    assert fallback.usage_unavailable_calls == 2
+    assert fallback.prompt_tokens == 0
+
+
+async def test_judge_usage_counts_failed_calls() -> None:
+    """调用次数必记:LLM 失败调用同样计一次(用量按不可得标注)。"""
+    from evals.judge.client import JudgeLlmError
+    from evals.judge.runner import judge_one
+    from evals.runtime_metrics import JudgeUsage
+    from kongming.evalj.models import OBJECT_REPORT, JudgeObject
+
+    class _FailLlm:
+        async def chat(self, system: str, user: str, *, max_tokens: int = 1200) -> str:
+            raise JudgeLlmError("boom")
+
+    obj = JudgeObject(object_type=OBJECT_REPORT, object_id="u1", object_ref="报告", text="t")
+    usage = JudgeUsage()
+    outcome = await judge_one(_FailLlm(), obj, usage)
+    assert outcome.verdict == "ERROR"
+    assert usage.calls == 2  # 解析/调用失败重试一次 → 恰两次尝试
+    assert usage.usage_unavailable_calls == 2

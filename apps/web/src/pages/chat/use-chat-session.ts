@@ -61,6 +61,9 @@ export function useChatSession(params: ChatSessionParams & { scroll: ChatScrollA
 
   useContextReset(params);
   useRouteShutdown(stream);
+  // 重看优先:刷新后末条 USER 无应答时先补看当前轮(过程帧+续读);
+  // 失败静默回落既有有界回查,回查行为不变
+  useRecoveryResume({ sessionId, messagesData: messages.data, stream });
   useRecoveryPoll({ sessionId, messagesData: messages.data, refetch: messages.refetch });
   // 停止收口后刷新一次列表:服务端该轮已落定终态(已取消/已结束),而在途态与
   // 快照都不含该行——不回查则已取消卡片不出现(实测:列表末条仍是上一轮答句,
@@ -145,6 +148,35 @@ function useSnapshotRetire(
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messagesData, stream.finalized]);
+}
+
+interface RecoveryResumeParams {
+  sessionId: string | undefined;
+  messagesData: SessionMessageOut[] | undefined;
+  stream: ChatStreamApi;
+}
+
+/**
+ * 重看尝试——每次「末条 USER 无应答」只发起一次(按会话+问句 id 去重);
+ * 重看不可用由 StreamingTurn 调 cancelReplay 清态,回查继续兜底。
+ */
+function useRecoveryResume({ sessionId, messagesData, stream }: RecoveryResumeParams): void {
+  const attemptedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId || !needsTurnRecovery(messagesData)) {
+      attemptedRef.current = null;
+      return;
+    }
+    if (stream.streaming) return;
+    const lastUser = [...(messagesData ?? [])].reverse().find((m) => m.role === "USER");
+    if (!lastUser) return;
+    const key = `${sessionId}:${lastUser.id}`;
+    if (attemptedRef.current === key) return;
+    attemptedRef.current = key;
+    stream.resumeSession(sessionId, lastUser.question ?? "");
+    // 只随数据/会话变化触发;stream 方法引用不参与判定
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, messagesData, stream.streaming]);
 }
 
 interface RecoveryParams {

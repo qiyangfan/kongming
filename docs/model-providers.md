@@ -146,3 +146,23 @@ KM_AGENT_LLM_API_KEY=sk-...
 
 > 白名单:以上条目的主机名(除随 `llm_base_url` 自动入白名单的主模型主机外)
 > 须写入 `KM_AGENT_MODEL_ALLOWED_HOSTS`,否则启动即拒配(021 fail-closed)。
+
+## 出口归因(直连 vs 经 muniu)
+
+`via` 只写用量记录,不参与任务路由、出站协议或白名单判定。配置方式:
+
+- 单模型(主模型):`KM_AGENT_LLM_VIA=muniu|direct|unknown`,缺省 unknown。
+- 注册表条目:`"via": "direct"`(经 muniu 的条目填 `muniu`);缺省 unknown。
+- 畸形值按 unknown 处理并告警,不拒配条目/不拒启。
+
+控制面口径:LLM 计费行只由 muniu 上报;kongming 只在 api 侧
+`KM_CONTROL_LLM_USAGE_REPORT=true` 且该次调用实际出口为 `direct` 时,生成
+`kind=LLM`/`metric=llm.tokens`/`unit=tokens` 的非计费事件(幂等键=本地
+record_id,不含提示词/结果/费用/凭据)。`muniu`/`unknown` 不生成事件,
+避免与 muniu 计费行双计。两侧开关默认关闭。
+
+事件范围只含**成功且 token 计量**的调用:失败/0-token 调用只保留本地观测
+(`calls_error`),不进入控制面——事件通道只有 quantity 没有 status,上报失败
+会把失败计成调用量。API 进程内直连的实体抽取(`doc_entity`)按
+`KM_DOC_ENTITY_LLM_VIA` 归因并走同一入队口径;精排等无 token 计量的辅助
+出站不进入事件范围。

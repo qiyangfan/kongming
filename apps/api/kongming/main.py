@@ -9,6 +9,7 @@
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -254,6 +255,18 @@ async def _startup(session: AsyncSession) -> None:
     # 全文检索必须使用数据库中存在的分词配置；配置无效时阻止启动。
     await assert_fulltext_ts_config_available(session, get_settings().rag_fulltext_ts_config)
     await seed_all(session, get_settings())
+    # 聊天悬空轮收尾(design D4):认领 RUNNING 行、落 FAILED 应答、清重看缓存;
+    # 失败只告警不阻断启动(DB 已在更早步骤可用性校验过)
+    from kongming.chat.redis_replay import build_replay_store
+    from kongming.chat.turn_recovery import settle_dangling_turns
+    from kongming.redis_client import get_redis
+
+    try:
+        await settle_dangling_turns(
+            session, replay=build_replay_store(get_redis(), get_settings().chat_replay_ttl_sec)
+        )
+    except Exception:
+        log.exception("聊天悬空轮启动收尾失败(不阻断启动)")
     await _mark_stale_tasks_interrupted()
     await _mark_stale_reports_failed()
     _warn_websearch_misconfiguration()  # 开发环境告警；生产环境配置检查会拒绝启动。
@@ -344,14 +357,20 @@ app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 app.add_middleware(ClientIpMiddleware)
 
 
+_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # 与 trace_id 列宽 64 对齐
+
+
 class _TraceIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: _Req, call_next):  # type: ignore[no-untyped-def]
-        # 入站头透传,否则生成一次;chat/用量/审计与响应头用同一 contextvar 值
-        tid = request.headers.get("X-Trace-Id") or new_trace_id()
+        # 入站头仅在合法形态内透传,否则生成一次;chat/用量/审计与响应头同值
+        inbound = request.headers.get("X-Trace-Id", "")
+        tid = inbound if _TRACE_ID_RE.match(inbound) else new_trace_id()
         set_trace_id(tid)
         request.state.trace_id = tid
         response: _Resp = await call_next(request)
-        response.headers["X-Trace-Id"] = get_trace_id() or tid
+        # 端点可显式指定本轮标识(重看端点回填被重看轮的 trace);
+        # 未指定时回落本请求 trace
+        response.headers.setdefault("X-Trace-Id", get_trace_id() or tid)
         return response
 
 
