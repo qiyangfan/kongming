@@ -13,6 +13,7 @@ import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +62,7 @@ from kongming.mcp.inbound import McpInboundProxy
 from kongming.mcp.router import router as mcp_router
 from kongming.memory.router import router as memory_router
 from kongming.quality.router import router as quality_router
+from kongming.rag.document_import_router import router as rag_document_import_router
 from kongming.rag.router import doc_router as rag_doc_router
 from kongming.rag.router import internal_router as rag_internal_router
 from kongming.rag.router import router as rag_router
@@ -248,6 +250,69 @@ async def _mark_stale_reports_failed() -> None:
             log.info("启动扫描:%d 个滞留 GENERATING 的报告标记 FAILED", nr)
 
 
+async def _recover_doc_imports() -> None:
+    """收敛遗留 RUNNING 作业(单节点启动恢复;与导入开关无关,防状态谎报)。"""
+    from kongming.db import get_sessionmaker as _gsm
+    from kongming.rag.document_imports import DocumentImportRepo
+
+    async with _gsm()() as s:
+        repo = DocumentImportRepo(s)
+        n = await repo.recover_running()
+        m = await repo.fail_queued_without_source()
+    if n:
+        log.info("启动扫描:%d 个滞留 RUNNING 的文档导入作业标记 FAILED/INTERRUPTED", n)
+    if m:
+        log.info("启动扫描:%d 个无源文件的 QUEUED 文档导入作业标记 FAILED", m)
+
+
+async def _doc_import_worker() -> None:
+    """有界 worker 循环:领取 QUEUED 作业处理;空闲轮询,异常不退出。"""
+    from kongming.rag.document_import_processing import process_next_import
+
+    while True:
+        try:
+            processed = await process_next_import()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("文档导入 worker 异常(下轮重试)")
+            processed = False
+        if not processed:
+            await asyncio.sleep(2)
+
+
+async def _doc_import_cleanup_loop() -> None:
+    """源文件保留期清理循环;独立短会话,失败下轮重试。"""
+    from kongming.rag.document_imports import (
+        DocumentImportRepo,
+        DocumentImportStorage,
+        cleanup_expired_sources,
+    )
+
+    while True:
+        try:
+            settings = get_settings()
+            storage = DocumentImportStorage(Path(settings.doc_import_storage_dir))
+            async with get_sessionmaker()() as s:
+                repo = DocumentImportRepo(s)
+                n = await cleanup_expired_sources(
+                    repo,
+                    storage,
+                    retention_sec=settings.doc_import_retention_sec,
+                )
+                stale = await repo.fail_queued_without_source(older_than_sec=300)
+            if n:
+                log.info("文档导入源文件清理:%d 件", n)
+            if stale:
+                log.info("文档导入无源文件 QUEUED 作业收敛:%d 件", stale)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("文档导入源文件清理异常(下轮重试)", exc_info=True)
+        interval = min(300, max(60, get_settings().doc_import_retention_sec))
+        await asyncio.sleep(interval)
+
+
 async def _startup(session: AsyncSession) -> None:
     """lifespan 启动段:检索配置自检 + 播种 + 存量任务/报告收敛 + 工具与域启停装配。"""
     from kongming.rag.catalog import assert_fulltext_ts_config_available
@@ -269,6 +334,7 @@ async def _startup(session: AsyncSession) -> None:
         log.exception("聊天悬空轮启动收尾失败(不阻断启动)")
     await _mark_stale_tasks_interrupted()
     await _mark_stale_reports_failed()
+    await _recover_doc_imports()
     _warn_websearch_misconfiguration()  # 开发环境告警；生产环境配置检查会拒绝启动。
     _warn_rerank_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
     _warn_doc_entity_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
@@ -295,6 +361,15 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         await _startup(session)
     archive_task = asyncio.create_task(_daily_archive_loop())
     attach_task = asyncio.create_task(_attachment_cleanup_loop())
+    doc_import_cleanup_task = asyncio.create_task(_doc_import_cleanup_loop())
+    doc_import_workers = (
+        [
+            asyncio.create_task(_doc_import_worker())
+            for _ in range(get_settings().doc_import_concurrency)
+        ]
+        if get_settings().doc_import_enabled
+        else []
+    )
     # 看门狗开关关闭则不创建循环(停用即回到既有收口链行为)
     watchdog_task = (
         asyncio.create_task(_task_watchdog_loop()) if get_settings().watchdog_enabled else None
@@ -329,12 +404,17 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
             await mcp_sm_cm.__aexit__(None, None, None)
         archive_task.cancel()
         attach_task.cancel()
+        doc_import_cleanup_task.cancel()
+        for worker in doc_import_workers:
+            worker.cancel()
         if watchdog_task is not None:
             watchdog_task.cancel()
         # 收割防 pending 残留
         await asyncio.gather(
             archive_task,
             attach_task,
+            doc_import_cleanup_task,
+            *doc_import_workers,
             return_exceptions=True,
         )
         await stop_trigger_scheduler()
@@ -387,6 +467,7 @@ app.include_router(datasource_router)
 app.include_router(rag_router)
 app.include_router(rag_internal_router)
 app.include_router(rag_doc_router)
+app.include_router(rag_document_import_router)
 app.include_router(feedback_chat_router)
 app.include_router(quality_router)
 app.include_router(feedback_router)

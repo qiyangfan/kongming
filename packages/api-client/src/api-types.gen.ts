@@ -1037,6 +1037,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/document/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Imports
+         * @description 按数据源列作业(管理台轮询列表)。
+         */
+        get: operations["list_imports_system_document_imports_get"];
+        put?: never;
+        /**
+         * Create Import
+         * @description 创建异步导入作业:源文件先落盘,由 worker 领取;旧上传不受影响。
+         */
+        post: operations["create_import_system_document_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/document/imports/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Import
+         * @description 读取作业状态;跨租户/数据源同形 404。
+         */
+        get: operations["get_import_system_document_imports__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/document/imports/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Import
+         * @description 取消 QUEUED/RUNNING 作业;终态/越界返回 404 同形。
+         */
+        post: operations["cancel_import_system_document_imports__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/document/imports/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retry Import
+         * @description 失败/取消作业重试:复用保留源文件，创建新作业。
+         */
+        post: operations["retry_import_system_document_imports__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/messages/{message_id}/feedback": {
         parameters: {
             query?: never;
@@ -3647,6 +3731,18 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /** Body_create_import_system_document_imports_post */
+        Body_create_import_system_document_imports_post: {
+            /** File */
+            file: string;
+            /** Datasource Key */
+            datasource_key: string;
+            /**
+             * Parse Profile
+             * @default auto
+             */
+            parse_profile: string;
+        };
         /** Body_transcribe_audio_chat_stt_post */
         Body_transcribe_audio_chat_stt_post: {
             /**
@@ -4575,6 +4671,13 @@ export interface components {
             doc_name: string;
             /** Block Count */
             block_count: number;
+            /**
+             * Page Count
+             * @default 0
+             */
+            page_count: number;
+            /** Parse Profile */
+            parse_profile?: string | null;
             /** Updated At */
             updated_at: string;
         };
@@ -4919,6 +5022,55 @@ export interface components {
             distinct_questions: number;
             /** Cap */
             cap: number;
+        };
+        /**
+         * ImportCreatedOut
+         * @description 创建响应:作业排队,客户端轮询 job。
+         */
+        ImportCreatedOut: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Status
+             * @default QUEUED
+             */
+            status: string;
+        };
+        /**
+         * ImportJobOut
+         * @description 作业可见面(不返回 source_path 等本机存储细节)。
+         */
+        ImportJobOut: {
+            /** Id */
+            id: string;
+            /** Doc Name */
+            doc_name: string;
+            /** Status */
+            status: string;
+            /** Parser Profile */
+            parser_profile: string;
+            /** Pages Total */
+            pages_total: number;
+            /** Pages Done */
+            pages_done: number;
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Document Id */
+            document_id?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Parser Version */
+            parser_version?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Finished At */
+            finished_at?: string | null;
         };
         /** IntrospectIn */
         IntrospectIn: {
@@ -6236,6 +6388,42 @@ export interface components {
             /** Sql */
             sql: string;
         };
+        /**
+         * RetrievalProbeEntityGraphOut
+         * @description 实体图门禁/邻居观测;neighbor 路命中分=共享实体数。
+         */
+        RetrievalProbeEntityGraphOut: {
+            /** Switch */
+            switch: boolean;
+            /** Active */
+            active: boolean;
+            /** Reason */
+            reason: string;
+            /** Coverage */
+            coverage: {
+                [key: string]: number;
+            };
+            /**
+             * Seed Children
+             * @default 0
+             */
+            seed_children: number;
+            /**
+             * Seed Entities
+             * @default 0
+             */
+            seed_entities: number;
+            /**
+             * Candidates
+             * @default 0
+             */
+            candidates: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /** RetrievalProbeFusedOut */
         RetrievalProbeFusedOut: {
             /** Child Id */
@@ -6264,6 +6452,7 @@ export interface components {
             fused_children: components["schemas"]["RetrievalProbeFusedOut"][];
             /** Parents */
             parents: components["schemas"]["RetrievalProbeParentOut"][];
+            entity_graph?: components["schemas"]["RetrievalProbeEntityGraphOut"] | null;
         };
         /** RetrievalProbeParentOut */
         RetrievalProbeParentOut: {
@@ -10338,6 +10527,181 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentChunkOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_imports_system_document_imports_get: {
+        parameters: {
+            query?: {
+                datasource_key?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportJobOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_import_system_document_imports_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-tenant-id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_create_import_system_document_imports_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportCreatedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_import_system_document_imports__job_id__get: {
+        parameters: {
+            query?: {
+                datasource_key?: string;
+            };
+            header?: {
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_import_system_document_imports__job_id__cancel_post: {
+        parameters: {
+            query?: {
+                datasource_key?: string;
+            };
+            header?: {
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportJobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_import_system_document_imports__job_id__retry_post: {
+        parameters: {
+            query?: {
+                datasource_key?: string;
+            };
+            header?: {
+                "x-tenant-id"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportCreatedOut"];
                 };
             };
             /** @description Validation Error */

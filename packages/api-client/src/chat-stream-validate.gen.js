@@ -145,6 +145,28 @@ const schema31 = {
       required: ["datasource_key", "enabled"],
       title: "BindIn",
     },
+    Body_create_import_system_document_imports_post: {
+      properties: {
+        file: {
+          type: "string",
+          contentMediaType: "application/octet-stream",
+          title: "File",
+        },
+        datasource_key: {
+          type: "string",
+          pattern: "^[a-z][a-z0-9_]{1,63}$",
+          title: "Datasource Key",
+        },
+        parse_profile: {
+          type: "string",
+          title: "Parse Profile",
+          default: "auto",
+        },
+      },
+      type: "object",
+      required: ["file", "datasource_key"],
+      title: "Body_create_import_system_document_imports_post",
+    },
     Body_transcribe_audio_chat_stt_post: {
       properties: {
         file: {
@@ -1510,6 +1532,11 @@ const schema31 = {
         id: { type: "string", title: "Id" },
         doc_name: { type: "string", title: "Doc Name" },
         block_count: { type: "integer", title: "Block Count" },
+        page_count: { type: "integer", title: "Page Count", default: 0 },
+        parse_profile: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Parse Profile",
+        },
         updated_at: { type: "string", title: "Updated At" },
       },
       type: "object",
@@ -2012,6 +2039,69 @@ const schema31 = {
       type: "object",
       required: ["success_count", "distinct_questions", "cap"],
       title: "HistoryOverviewOut",
+    },
+    ImportCreatedOut: {
+      properties: {
+        job_id: { type: "string", title: "Job Id" },
+        status: { type: "string", title: "Status", default: "QUEUED" },
+      },
+      type: "object",
+      required: ["job_id"],
+      title: "ImportCreatedOut",
+      description: "创建响应:作业排队,客户端轮询 job。",
+    },
+    ImportJobOut: {
+      properties: {
+        id: { type: "string", title: "Id" },
+        doc_name: { type: "string", title: "Doc Name" },
+        status: { type: "string", title: "Status" },
+        parser_profile: { type: "string", title: "Parser Profile" },
+        pages_total: { type: "integer", title: "Pages Total" },
+        pages_done: { type: "integer", title: "Pages Done" },
+        error_code: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Error Code",
+        },
+        error_message: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Error Message",
+        },
+        document_id: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Document Id",
+        },
+        provider: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Provider",
+        },
+        model: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Model",
+        },
+        parser_version: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Parser Version",
+        },
+        created_at: { type: "string", title: "Created At" },
+        updated_at: { type: "string", title: "Updated At" },
+        finished_at: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+          title: "Finished At",
+        },
+      },
+      type: "object",
+      required: [
+        "id",
+        "doc_name",
+        "status",
+        "parser_profile",
+        "pages_total",
+        "pages_done",
+        "created_at",
+        "updated_at",
+      ],
+      title: "ImportJobOut",
+      description: "作业可见面(不返回 source_path 等本机存储细节)。",
     },
     IntrospectIn: {
       properties: {
@@ -3759,6 +3849,28 @@ const schema31 = {
       description:
         "SQL 卡再执行:message_id 引用 + 编辑后 SQL;归属与六层防御在\nservice/实现侧(与 EXPLAIN 同范式)。",
     },
+    RetrievalProbeEntityGraphOut: {
+      properties: {
+        switch: { type: "boolean", title: "Switch" },
+        active: { type: "boolean", title: "Active" },
+        reason: { type: "string", title: "Reason" },
+        coverage: {
+          additionalProperties: {
+            anyOf: [{ type: "integer" }, { type: "number" }],
+          },
+          type: "object",
+          title: "Coverage",
+        },
+        seed_children: { type: "integer", title: "Seed Children", default: 0 },
+        seed_entities: { type: "integer", title: "Seed Entities", default: 0 },
+        candidates: { type: "integer", title: "Candidates", default: 0 },
+        truncated: { type: "boolean", title: "Truncated", default: false },
+      },
+      type: "object",
+      required: ["switch", "active", "reason", "coverage"],
+      title: "RetrievalProbeEntityGraphOut",
+      description: "实体图门禁/邻居观测;neighbor 路命中分=共享实体数。",
+    },
     RetrievalProbeFusedOut: {
       properties: {
         child_id: { type: "string", title: "Child Id" },
@@ -3804,6 +3916,12 @@ const schema31 = {
           items: { $ref: "#/$defs/RetrievalProbeParentOut" },
           type: "array",
           title: "Parents",
+        },
+        entity_graph: {
+          anyOf: [
+            { $ref: "#/$defs/RetrievalProbeEntityGraphOut" },
+            { type: "null" },
+          ],
         },
       },
       type: "object",

@@ -3,8 +3,11 @@
 import io
 
 import docx
+import pytest
+from pypdf import PdfWriter
 
 from kongming.rag.docparse import _normalize_pdf_text, parse_to_text  # pyright: ignore[reportPrivateUsage]
+from kongming.rag.models import UnsupportedFileType
 
 
 def _docx_with_table() -> bytes:
@@ -37,6 +40,15 @@ def test_docx_empty_after_parse_rejected() -> None:
     document.save(buf)
     with pytest.raises(UnsupportedFileType):
         parse_to_text(buf.getvalue(), "空.docx")
+
+
+def test_pdf_without_text_layer_points_to_async_import() -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=100)
+    buf = io.BytesIO()
+    writer.write(buf)
+    with pytest.raises(UnsupportedFileType, match="异步导入"):
+        parse_to_text(buf.getvalue(), "scan.pdf")
 
 
 def test_pdf_text_normalizes_cjk_compatibility_and_spaces() -> None:

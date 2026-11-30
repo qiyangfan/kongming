@@ -120,23 +120,56 @@ DOCS: list[tuple[str, bytes, str, str, str]] = [
 ]
 
 
+async def _import_scan(
+    c: httpx.AsyncClient, headers: dict[str, str], name: str, content: bytes, mime: str
+) -> tuple[str | None, str | None]:
+    """扫描件走异步导入并轮询终态;返回 (document_id, 失败描述)。"""
+    r = await c.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": (name, content, mime)},
+        data={"datasource_key": "default", "parse_profile": "auto"},
+    )
+    print(name, "import", r.status_code, r.text[:200])
+    if r.status_code != 202:
+        return None, f"{name}: 导入 HTTP {r.status_code} {r.text[:200]}"
+    job_id = str(r.json()["job_id"])
+    job: dict[str, object] = {}
+    for _ in range(120):
+        got = await c.get(f"/system/document/imports/{job_id}", headers=headers)
+        job = got.json() if got.status_code == 200 else {}
+        if job.get("status") in ("SUCCEEDED", "FAILED", "CANCELLED"):
+            break
+        await asyncio.sleep(1)
+    if job.get("status") != "SUCCEEDED" or not job.get("document_id"):
+        return None, f"{name}: 导入未成功 {job}"
+    return str(job["document_id"]), None
+
+
 async def run_format_qa(c: httpx.AsyncClient, headers: dict[str, str]) -> list[str]:
     """上传每种格式并核验检索/问答;返回失败描述,空列表即全部通过。"""
     failures: list[str] = []
     ids: list[str] = []
     try:
         for name, content, mime, question, expect in DOCS:
-            r = await c.post(
-                "/system/document/upload",
-                headers=headers,
-                files={"file": (name, content, mime)},
-                data={"datasource_key": "default"},
-            )
-            print(name, "upload", r.status_code, r.text[:200])
-            if r.status_code != 200:
-                failures.append(f"{name}: 上传 HTTP {r.status_code} {r.text[:200]}")
-                continue
-            ids.append(str(r.json()["doc_id"]))
+            if name == "格式-扫描件.pdf":
+                doc_id, err = await _import_scan(c, headers, name, content, mime)
+                if err is not None:
+                    failures.append(err)
+                    continue
+                ids.append(str(doc_id))
+            else:
+                r = await c.post(
+                    "/system/document/upload",
+                    headers=headers,
+                    files={"file": (name, content, mime)},
+                    data={"datasource_key": "default"},
+                )
+                print(name, "upload", r.status_code, r.text[:200])
+                if r.status_code != 200:
+                    failures.append(f"{name}: 上传 HTTP {r.status_code} {r.text[:200]}")
+                    continue
+                ids.append(str(r.json()["doc_id"]))
             probe = await c.get(
                 "/system/document/retrieval-probe",
                 headers=headers,
@@ -186,7 +219,7 @@ async def main() -> None:
     if not token:
         raise SystemExit("缺 KM_EVAL_ACCESS_TOKEN")
     headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient(base_url=api, timeout=180.0) as c:
+    async with httpx.AsyncClient(base_url=api, timeout=180.0, trust_env=False) as c:
         failures = await run_format_qa(c, headers)
     if failures:
         raise SystemExit("\n".join(failures))

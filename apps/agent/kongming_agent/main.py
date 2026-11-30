@@ -44,6 +44,7 @@ from kongming_agent.settings import Settings
 from kongming_agent.streaming import consume_chunk as _consume_chunk
 from kongming_agent.streaming import sse_frame as _sse_frame
 from kongming_agent.task_gen import run_task as run_task_orchestration
+from kongming_agent.vision_page_api import router as vision_page_router
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ app = FastAPI(
     description="Agent 面:零凭证、纯脑力。不直面用户流量。",
 )
 app.include_router(session_summary_router)
+app.include_router(vision_page_router)
 
 
 @app.middleware("http")

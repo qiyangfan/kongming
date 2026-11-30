@@ -24,12 +24,14 @@ from kongming_agent.prompt_fingerprint import (
 
 TOKEN = {"X-Internal-Token": "test-internal-token"}  # 测试令牌,非凭证
 
-# 四份资产文件(指纹覆盖全集,不漏文件)
+# 六份资产文件(指纹覆盖全集,不漏文件)
 _ASSET_MODULE_PATHS = (
     "kongming_agent.graph.prompts",
     "kongming_agent.graph.doc_prompt",
     "kongming_agent.graph.extract_prompt",
     "kongming_agent.graph.react.prompts",
+    "kongming_agent.session_summary",
+    "kongming_agent.vision_page",
 )
 
 

@@ -192,6 +192,13 @@ docparse 的格式边界能力,不是通用 OCR 服务:限 20 页/60s 总预算,
 结构化抽取、异步作业、页/表格来源与质量门槛;Tesseract 在 vision 验收后
 退出主链路,通用图片 OCR 仍走 vision 路。
 
+**2026-11-30 多模态导入更新**:`add-multimodal-document-ingestion` 的 2.x-8.x
+已落地并 lab 验收:异步作业/页级路由/vision 结构化/页块引用/导入 API/管理台;
+扫描件旧上传显式指向新导入,Tesseract 已退出主链路与镜像。change 已归档,
+仅 8.1 `contracts-check` 待提交授权;生产默认关闭,真实租户扫描质量仍待外部
+语料与人工评审。**同期更新**:11-29 登记的 6 个 active 提案均已归档,当前无
+active 提案。
+
 **2026-10-18 追注**:原拟在此登记的 media-generation 与向量规模化(Milvus)
 不适用本表——二者已按 owner 裁决直接立项(见第四梯队 2026-10-18 段),
 「等触发信号」式挂账自即日起废弃。(同日再裁:media-generation 被 owner

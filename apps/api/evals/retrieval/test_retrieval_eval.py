@@ -90,6 +90,10 @@ async def _upload_corpus(
 async def _enrich_corpus(c: httpx.AsyncClient, doc_ids: list[str], headers: dict[str, str]) -> bool:
     """实体形态自发现:服务端启用实体抽取时对语料补抽(覆盖式);
     400 DOC_ENTITY_DISABLED=实体关形态,静默跳过(开关态进输出行)。"""
+    if os.environ.get("KM_EVAL_SKIP_ENRICH") == "1":
+        # 消融组复用同一份已回填索引;仍按实体开启形态报告
+        print("[retrieval] enrich skipped (KM_EVAL_SKIP_ENRICH=1)", flush=True)
+        return True
     entity_mode = False
     for doc_id in doc_ids:
         er = await c.post(f"/system/document/documents/{doc_id}/enrich", headers=headers)
@@ -207,6 +211,14 @@ async def test_retrieval_quality_report() -> None:
         print(
             f"[retrieval] {qid} {cat} recall@{top_k}={rec:.2f} "
             f"full_hop={int(fh)} {mark} paths={routes}"
+        )
+    for category in sorted({r[1] for r in rows}):
+        subset = [r for r in rows if r[1] == category]
+        cat_hop = sum(1 for r in subset if r[3]) / len(subset)
+        print(
+            f"RETRIEVAL_EVAL_CATEGORY {category} "
+            f"macro_recall@{top_k}={macro([r[2] for r in subset]):.3f} "
+            f"full_hop_rate={cat_hop:.3f} n={len(subset)}"
         )
     route_names = sorted({name for r in rows for name in r[6]})
     route_line = " ".join(

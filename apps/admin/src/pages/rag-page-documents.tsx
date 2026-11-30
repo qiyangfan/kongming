@@ -25,6 +25,7 @@ import { EmptyState } from "@kongming/ui/empty-state";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@kongming/ui/tooltip";
 import { api } from "@kongming/api-client/api";
 import type { components } from "@kongming/api-client/api-types.gen";
+import { ImportJobsPanel } from "./rag-page-imports";
 
 // ADR-005:消费生成契约
 type DocItem = components["schemas"]["DocumentItemOut"];
@@ -61,6 +62,12 @@ function DocList({
         <div key={d.id} className="flex items-center gap-2 py-2 text-sm">
           <FileText className="size-4 text-muted-foreground" aria-hidden />
           <span className="flex-1 truncate">{d.doc_name}</span>
+          {d.page_count > 0 && (
+            <span className="text-xs text-muted-foreground">{d.page_count} 页</span>
+          )}
+          {d.parse_profile && (
+            <span className="text-xs text-muted-foreground">{d.parse_profile}</span>
+          )}
           <span className="text-xs text-muted-foreground">{d.block_count} 块</span>
           <Button size="icon" variant="ghost" aria-label="删除文档" onClick={() => onRemove(d)}>
             <TrashIcon className="size-3.5" aria-hidden />
@@ -167,6 +174,7 @@ export function DocumentsSection({ datasource }: { datasource: string }) {
         </p>
       )}
       <DocList docs={docs.data} isLoading={docs.isLoading} onRemove={openRemove} />
+      <ImportJobsPanel datasource={datasource} />
 
       {/* 删除受控确认(与同页表知识同先例);失败对话框内可见 */}
       <AlertDialog

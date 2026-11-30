@@ -336,6 +336,8 @@ class DocumentItemOut(BaseModel):
     id: str
     doc_name: str
     block_count: int
+    page_count: int = 0
+    parse_profile: str | None = None
     updated_at: str
 
 
@@ -381,7 +383,21 @@ class RetrievalProbeParentOut(BaseModel):
     rank: int
 
 
+class RetrievalProbeEntityGraphOut(BaseModel):
+    """实体图门禁/邻居观测;neighbor 路命中分=共享实体数。"""
+
+    switch: bool
+    active: bool
+    reason: str
+    coverage: dict[str, int | float]
+    seed_children: int = 0
+    seed_entities: int = 0
+    candidates: int = 0
+    truncated: bool = False
+
+
 class RetrievalProbeOut(BaseModel):
     paths: dict[str, list[RetrievalProbeHitOut]]
     fused_children: list[RetrievalProbeFusedOut]
     parents: list[RetrievalProbeParentOut]
+    entity_graph: RetrievalProbeEntityGraphOut | None = None

@@ -19,7 +19,7 @@ WORKDIR /app
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-       poppler-utils tesseract-ocr tesseract-ocr-chi-sim \
+       poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \

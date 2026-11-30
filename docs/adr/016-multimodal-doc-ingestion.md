@@ -2,8 +2,8 @@
 
 日期: 2026-11-29
 
-状态: 提议(由 `openspec/changes/add-multimodal-document-ingestion` 实施;
-变更验收通过后转已接受;未实施前不据此改生产行为)
+状态: 已接受(2026-11-30;`add-multimodal-document-ingestion` 2.x-7.x 已实施
+并完成 lab 验收,生产导入端点默认关闭;Tesseract 已退出主链路与镜像)
 
 ## 背景
 

@@ -1,5 +1,6 @@
 """document-rag 仓储:rag.documents / rag.document_chunks SQL。"""
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,8 +14,9 @@ from kongming.rag.chunker import index_text
 
 _INSERT_DOCUMENT = (
     "INSERT INTO rag.documents"
-    " (id, tenant_id, datasource_key, doc_name, content_hash, block_count)"
-    " VALUES (:i, :t, :d, :n, :h, :bc)"
+    " (id, tenant_id, datasource_key, doc_name, content_hash, block_count,"
+    "  page_count, parse_profile, parser_version)"
+    " VALUES (:i, :t, :d, :n, :h, :bc, :pc, :pp, :pv)"
 )
 
 # 兜底轮得分下限:部分命中实测 ≈1e-20,全词命中 ≈0.1,阈值取两者之间数量级
@@ -29,9 +31,11 @@ def _chunk_insert_sql(ts_config: str) -> str:
     return (
         "INSERT INTO rag.document_chunks"  # noqa: S608
         " (id, document_id, tenant_id, datasource_key, chunk_level,"
-        "  parent_id, seq, source_ref, content, tsv, embedding)"
+        "  parent_id, seq, source_ref, content, tsv, embedding,"
+        "  page_start, page_end, block_seq)"
         " VALUES (:i, :doc, :t, :d, :lv, :pid, :seq, :ref, :content,"
-        f"  to_tsvector('{ts_config}', :idx), CAST(:vec AS halfvec))"
+        f"  to_tsvector('{ts_config}', :idx), CAST(:vec AS halfvec),"
+        "  :ps, :pe, :bs)"
     )
 
 
@@ -45,6 +49,10 @@ class _DocWrite:
     content_hash: str
     chunks: list[dict[str, object]]
     vectors: list[list[float] | None]
+    pages: list[dict[str, object]] | None = None
+    parse_profile: str | None = None
+    parser_version: str | None = None
+    page_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +83,9 @@ def _chunk_params(
         "content": content,
         "idx": index_text(str(ctx.doc["n"]), content),
         "vec": vec_literal(vec) if vec else None,
+        "ps": chunk.get("page_start"),
+        "pe": chunk.get("page_end"),
+        "bs": chunk.get("block_seq"),
     }
 
 
@@ -99,7 +110,8 @@ class SqlDocumentRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, content_hash FROM rag.documents"
+                        "SELECT id, content_hash, page_count, parse_profile, parser_version"
+                        " FROM rag.documents"
                         " WHERE tenant_id=:t AND datasource_key=:d AND doc_name=:n"
                     ),
                     {"t": tenant_id, "d": datasource_key, "n": doc_name},
@@ -131,8 +143,16 @@ class SqlDocumentRepo:
         content_hash: str,
         chunks: list[dict[str, object]],
         vectors: list[list[float] | None],
+        pages: list[dict[str, object]] | None = None,
+        parse_profile: str | None = None,
+        parser_version: str | None = None,
+        page_count: int | None = None,
     ) -> str:
-        """同名覆盖式更新(先删后插;FK CASCADE 清旧块);tsv 全行写,向量仅 CHILD。"""
+        """同名覆盖式更新(先删后插;FK CASCADE 清旧块);tsv 全行写,向量仅 CHILD。
+
+        pages 非空时同事务写 document_pages;page_count 缺省取 pages 长度。
+        任何一步失败由调用方 rollback,旧文档/块/页面保持原状。
+        """
         return await self._replace_document(
             _DocWrite(
                 tenant_id=tenant_id,
@@ -141,6 +161,10 @@ class SqlDocumentRepo:
                 content_hash=content_hash,
                 chunks=chunks,
                 vectors=vectors,
+                pages=pages,
+                parse_profile=parse_profile,
+                parser_version=parser_version,
+                page_count=page_count,
             )
         )
 
@@ -151,6 +175,7 @@ class SqlDocumentRepo:
             datasource_key=write.datasource_key,
             doc_name=write.doc_name,
         )
+        pages = write.pages or []
         doc: dict[str, object] = {
             "i": str(uuid7()),
             "t": write.tenant_id,
@@ -158,13 +183,41 @@ class SqlDocumentRepo:
             "n": write.doc_name,
             "h": write.content_hash,
             "bc": len(write.chunks),
+            "pc": write.page_count if write.page_count is not None else len(pages),
+            "pp": write.parse_profile,
+            "pv": write.parser_version,
         }
         await self._s.execute(text(_INSERT_DOCUMENT), doc)
         seq_to_id: dict[int, str] = {}
         for c in write.chunks:
             seq_to_id[int(str(c["seq"]))] = str(uuid7())
         await self._insert_chunks(_ChunkWrite(doc=doc, seq_to_id=seq_to_id), write)
+        await self._insert_pages(str(doc["i"]), pages)
         return str(doc["i"])
+
+    async def _insert_pages(self, document_id: str, pages: list[dict[str, object]]) -> None:
+        """页面行同事务写入(仅在整份文档成功后调用)。"""
+        for page in pages:
+            await self._s.execute(
+                text(
+                    "INSERT INTO rag.document_pages"
+                    " (id, document_id, job_id, page_no, parser, status,"
+                    "  layout_json, confidence, source_sha)"
+                    " VALUES (:i, :doc, :job, :no, :parser, :status,"
+                    "         CAST(:layout AS jsonb), :confidence, :sha)"
+                ),
+                {
+                    "i": str(uuid7()),
+                    "doc": document_id,
+                    "job": page["job_id"],
+                    "no": int(str(page["page_no"])),
+                    "parser": page["parser"],
+                    "status": page.get("status", "SUCCEEDED"),
+                    "layout": json.dumps(page.get("layout_json") or {}, ensure_ascii=False),
+                    "confidence": page.get("confidence"),
+                    "sha": page.get("source_sha"),
+                },
+            )
 
     async def _insert_chunks(self, ctx: _ChunkWrite, write: _DocWrite) -> None:
         """按落库序逐块插入;子块依次取 vectors 中同序的向量。"""
@@ -181,7 +234,8 @@ class SqlDocumentRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, doc_name, block_count, content_hash, updated_at"
+                        "SELECT id, doc_name, block_count, page_count, parse_profile,"
+                        "       content_hash, updated_at"
                         " FROM rag.documents WHERE tenant_id=:t AND datasource_key=:d"
                         " ORDER BY updated_at DESC"
                     ),
@@ -221,7 +275,20 @@ class SqlDocumentRepo:
         return [dict(r) for r in rows]
 
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:
-        """数据源删除级联(documents 级联 chunks 经 FK CASCADE)。"""
+        """数据源删除级联:活动导入收敛取消,文档级联块/页面与实体。
+
+        作业行保留供审计与源文件保留期清理(删行会让源文件失去清理依据)。
+        """
+        await self._s.execute(
+            text(
+                "UPDATE rag.document_import_jobs"
+                " SET status='CANCELLED', error_code='DATASOURCE_DELETED',"
+                "     error_message='数据源已删除', finished_at=now(), updated_at=now()"
+                " WHERE tenant_id=:t AND datasource_key=:d"
+                "   AND status IN ('QUEUED','RUNNING')"
+            ),
+            {"t": tenant_id, "d": datasource_key},
+        )
         await self._s.execute(
             text("DELETE FROM rag.documents WHERE tenant_id=:t AND datasource_key=:d"),
             {"t": tenant_id, "d": datasource_key},
@@ -497,6 +564,173 @@ class SqlDocumentRepo:
             .all()
         )
         return [dict(r) for r in rows]
+
+    async def _fetch_seed_entities(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        chunk_ids: list[str],
+        limit: int,
+    ) -> list[str]:
+        """种子子块的规范化实体名(按种子内出现次数降序,确定性 tiebreak)。
+
+        只读种子块自身的实体,不递归；租户+数据源双过滤与 query 实体路同口径。
+        """
+        if not chunk_ids or limit <= 0:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT name_normalized, count(*) AS seed_hits"
+                        " FROM rag.document_chunk_entities"
+                        " WHERE tenant_id=:t AND datasource_key=:d"
+                        "   AND chunk_id = ANY(:ids)"
+                        " GROUP BY name_normalized"
+                        " ORDER BY seed_hits DESC, name_normalized ASC"
+                        " LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "ids": chunk_ids,
+                        "limit": limit,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [str(r["name_normalized"]) for r in rows]
+
+    async def _recall_neighbor_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        names: list[str],
+        limit: int,
+        min_shared: int = 2,
+    ) -> list[dict[str, Any]]:
+        """实体图一跳邻居:与种子共享 ≥min_shared 个实体、且不在种子集合的子块。
+
+        match_count=共享实体数；排序与查询实体路同款(共享数降序、id 升序)。
+        租户+数据源在实体表与块表两端同时过滤，越界候选不进入候选池。
+        """
+        if not seed_ids or not names or limit <= 0:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT c.id, c.parent_id, c.source_ref, count(*) AS match_count"
+                        " FROM rag.document_chunk_entities e"
+                        " JOIN rag.document_chunks c ON c.id = e.chunk_id"
+                        " WHERE e.tenant_id=:t AND e.datasource_key=:d"
+                        "   AND e.name_normalized = ANY(:names)"
+                        "   AND c.tenant_id=:t AND c.datasource_key=:d"
+                        "   AND c.chunk_level='CHILD'"
+                        "   AND NOT (c.id = ANY(:seed_ids))"
+                        " GROUP BY c.id, c.parent_id, c.source_ref"
+                        " HAVING count(*) >= :min_shared"
+                        " ORDER BY match_count DESC, c.id ASC"
+                        " LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "names": names,
+                        "seed_ids": seed_ids,
+                        "limit": limit,
+                        "min_shared": min_shared,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def neighbor_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        entity_seed_max: int,
+        limit: int,
+        min_shared: int = 2,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """实体图邻居窄端口:种子实体集 + 一跳邻居候选(不递归)。
+
+        返回 (种子实体规范化名, 邻居子块行);共享数不足门槛时邻居为空。
+        租户+数据源双过滤全部在本实现内,调用方不接触 SQL/图库类型。
+        """
+        names = await self._fetch_seed_entities(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            chunk_ids=seed_ids,
+            limit=entity_seed_max,
+        )
+        if len(names) < min_shared:
+            return names, []
+        rows = await self._recall_neighbor_children(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            seed_ids=seed_ids,
+            names=names,
+            limit=limit,
+            min_shared=min_shared,
+        )
+        return names, rows
+
+    async def entity_coverage(self, *, tenant_id: str, datasource_key: str) -> dict[str, int]:
+        """实体索引覆盖计数:文档/父块/子块三层有实体数 + 实体行数。
+
+        覆盖门槛按子块口径判定(最细粒度)；文档与父块计数用于观测归因。
+        租户+数据源双过滤，空库返回 0 而不是 NULL。
+        """
+        row = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT"
+                        " (SELECT count(*) FROM rag.documents d"
+                        "   WHERE d.tenant_id=:t AND d.datasource_key=:d) AS documents_total,"
+                        " (SELECT count(DISTINCT e.document_id)"
+                        "   FROM rag.document_chunk_entities e"
+                        "   WHERE e.tenant_id=:t AND e.datasource_key=:d)"
+                        "   AS documents_with_entities,"
+                        " (SELECT count(*) FROM rag.document_chunks c"
+                        "   WHERE c.tenant_id=:t AND c.datasource_key=:d"
+                        "     AND c.chunk_level='PARENT') AS parents_total,"
+                        " (SELECT count(DISTINCT c.parent_id)"
+                        "   FROM rag.document_chunk_entities e"
+                        "   JOIN rag.document_chunks c ON c.id=e.chunk_id"
+                        "   WHERE e.tenant_id=:t AND e.datasource_key=:d"
+                        "     AND c.chunk_level='CHILD') AS parents_with_entities,"
+                        " (SELECT count(*) FROM rag.document_chunks c"
+                        "   WHERE c.tenant_id=:t AND c.datasource_key=:d"
+                        "     AND c.chunk_level='CHILD') AS children_total,"
+                        " (SELECT count(DISTINCT e.chunk_id)"
+                        "   FROM rag.document_chunk_entities e"
+                        "   WHERE e.tenant_id=:t AND e.datasource_key=:d)"
+                        "   AS children_with_entities,"
+                        " (SELECT count(*) FROM rag.document_chunk_entities e"
+                        "   WHERE e.tenant_id=:t AND e.datasource_key=:d) AS entity_rows,"
+                        " (SELECT count(DISTINCT e.name_normalized)"
+                        "   FROM rag.document_chunk_entities e"
+                        "   WHERE e.tenant_id=:t AND e.datasource_key=:d) AS distinct_names"
+                    ),
+                    {"t": tenant_id, "d": datasource_key},
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return {key: int(value or 0) for key, value in row.items()}
 
     async def count_entities(self, *, document_id: str) -> int:
         """文档实体行数(enrich 响应面)。"""

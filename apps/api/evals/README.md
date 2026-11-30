@@ -117,7 +117,7 @@ podman exec kongming-redis-1 redis-cli --scan --pattern 'km:ragctx:*' | xargs -r
 | `retrieval/retrieval_scale_v1.yaml` | 判别语料(同一生成器 `--variant stripped`:corpus_scale_v1/ 正文剥离店名,店名仅存于文档名;与正版同题 74 道,块索引上下文判别器) |
 | `retrieval/k8s_eval.yaml` | 真实公开文档评测集(K8s 中文 concepts 73 篇/1400 父块,CC BY 4.0,归属与改动见 corpus_k8s/NOTICE.txt;63 题=单跳 18+同文档多跳 20+跨文档 25,2026-11-28 扩 11 跨文档+6 同文档,2026-11-29 再扩 8+8;扩展题人工编写,旧题由模型按原文事实生成,均经程序校验与 AI 复核,未经人工领域评审) |
 | `retrieval/negative_queries.yaml` | 语料外负例 12 条(全文/向量门槛标定用,见 `calibrate_fulltext_gate.py`) |
-| `retrieval/format_qa.py` | 文档格式回归:Markdown 表格/DOCX 表格/PDF 文本层/扫描件 OCR/长文档;真实上传→检索→问答,清理临时文档,测试入口 `retrieval/test_format_qa.py` |
+| `retrieval/format_qa.py` | 文档格式回归:Markdown 表格/DOCX 表格/PDF 文本层/扫描件异步导入/长文档;真实上传→检索→问答,清理临时文档,测试入口 `retrieval/test_format_qa.py` |
 
 用例字段:`id`(tenant 前缀推断租户)/`question`/`gold_sql`/
 `expected_tables`/`category`;可选 `tenant`/`datasource_key`(动态路径)/
@@ -420,32 +420,23 @@ sources)、回答字面片段与引用来源原文评审三看;负例 12 题按�
 文档提示未改,旧 47 题历史结果按 b4e8724e 记录,当前 63 题在 f5d7f009
 复跑;文档层跨指纹数值不用于 SQL 对照。
 
-## 文档格式回归(2026-11-29)
+## 文档格式回归(2026-11-30)
 
 入口:`uv run pytest evals/retrieval -m retrieval`(评估栈已启动;与检索质量
 回归同层执行),或单独运行脚本
 `KM_EVAL_API_BASE=... KM_EVAL_ACCESS_TOKEN=... apps/api/.venv/bin/python
-apps/api/evals/retrieval/format_qa.py`。脚本上传、检索、问答后删除临时文档,
-不并入正式检索基线。覆盖:
+apps/api/evals/retrieval/format_qa.py`。脚本上传/导入、检索、问答后删除临时
+文档,不并入正式检索基线。覆盖:
 
-- 本机五种格式 5/5 上传/检索/问答通过:Markdown 表格(价目表单元格)、
-  DOCX 表格、PDF 文本层、扫描件 OCR、122 父块长文档;DOCX 的
-  `python-docx.paragraphs` 不含表格单元格,2026-11-29 已改为按行
-  拼接 `document.tables`,单测见 `tests/test_docparse.py`。
-- 中文 PDF 文本层:pypdf 直接提取;无文本层/文本层短于
-  `KM_DOC_OCR_MIN_CHARS`(默认 20)的扫描 PDF 走 OCR 回退
-  (`pdftoppm`→`tesseract -l chi_sim+eng`),默认最多 20 页、总预算 60s、
-  200 DPI;工具缺失/超页/超时/空结果显式 400,不静默当空文档。
-- 本机实测:中文文本层 `zh.pdf` 提取到 `CN-PDF-2026`;由该 PDF 渲染的纯图像
-  `scan.pdf` 无文本层,OCR 得到 `设备支持码: CN-PDF-2026 / 押金: 800 元`;
-  文本层提取先做 NFKC 归一(兼容汉字/多空格压缩),避免 `⽀`/`⾦` 一类
-  兼容字符影响召回与引用。回归夹具 `tests/fixtures/scan_ascii.pdf` 走真实
-  pdftoppm+tesseract,工具缺失时测试显式 skip;镜像构建后另做容器内冒烟。
-  OCR 版式/罕见字/扫描件质量仍可能丢字,不能替代文本层;页数上限外的扫描件
-  拒绝上传,需先拆分。
-- 部署:API 镜像已加 `poppler-utils tesseract-ocr tesseract-ocr-chi-sim`;
-  本地可用 `KM_DOC_OCR_*` 调整语言/页数/DPI/总预算/最小文本层长度,关闭回退设
-  `KM_DOC_OCR_ENABLED=false`(扫描件随后按无文本失败)。
+- 本机五种格式 5/5:Markdown 表格、DOCX 表格、PDF 文本层、122 父块长文档
+  走旧同步上传;扫描件走 `POST /system/document/imports` 异步导入。
+- 中文 PDF 文本层:pypdf 直接提取并做 NFKC 归一;无可提取文本层的 PDF
+  经旧上传显式 400,文案指向异步导入,不再走 Tesseract。
+- 扫描件导入:`pdftoppm` 渲染页图 → agent vision 抽取;无文本层扫描件
+  在 `auto` 档只对需要页调用视觉模型;页/块来源可定位。
+- Tesseract 已从 API 镜像与配置删除;镜像只保留 `poppler-utils` 供页图渲染。
+  扫描件页数/字节/日页/并发/保留期由 `KM_DOC_IMPORT_*` 控制,默认导入端点关,
+  旧文本入口行为不变。
 
 ## 基线记录(016 起)
 
@@ -621,3 +612,89 @@ SHA-256 短十六进制前 8 位);历史行未采集记 `—`。两次运行指�
 - 附带发现:两任务尾部各 1 条 `invalid_transition`(FAILED→FAILED)噪音
   事件,定位为编排循环双重收口缺陷(service.finish 缺同态幂等收敛),
   已修复并补回归测试;本行数据采集于修复前。
+
+## 实体图消融基线(2026-11-30,同栈同语料)
+
+> 实体回填:default/default 125 文档、115 篇有实体(10 篇大文档抽取
+> `reason=unavailable` 降级无实体);父块 1,260/1,653、子块
+> 3,331/4,475(74.4%)、实体行 17,189、规范名 5,772。门禁
+> `min_coverage=0.3`,seed=5/seed_entities=20/neighbor_quota=20。B/C 复用
+> 同一份已回填索引,跳过重复 enrich;数字为 macro Recall@5/全跳率。
+
+- A 实体关(本轮复跑,新代码):K8s 63 题 0.807/0.635(跨文档
+  0.640/0.360、同文档 0.842/0.650、单跳 1.000/1.000)、默认 28 题
+  0.964/0.929、规模 74 题 1.000/1.000。旧行 0.810/0.651 保留;复跑与
+  旧行 2 题互换(k8s_m_06 全跳丢失、k8s_mx_02 部分恢复),按本轮同代码
+  口径使用 0.807/0.635。
+- B 实体开、图关(仅查询实体路):K8s 0.762/0.603(跨文档
+  0.640/0.400、同文档 0.800/0.600、单跳 0.889/0.889)、默认
+  0.964/0.929、规模 1.000/1.000。查询实体路单独已使 K8s 单跳/同文档
+  低于 A。
+- C 实体开+邻居路:K8s 0.677/0.492(跨文档 0.560/0.320、同文档
+  0.633/0.350、单跳 0.889/0.889)、默认 0.857/0.786、规模
+  0.993/0.986;邻居路逐路 Recall 0.198/0.000/0.000,并入 RRF 后挤占
+  向量/全文命中。
+- 结论:预登记门槛未过(跨文档未较 B 提升 ≥5pp、无净恢复 ≥3 题,
+  单跳/默认/规模同时回归),不启用;部署默认
+  `KM_DOC_ENTITY_ENABLED=false`、`KM_DOC_ENTITY_GRAPH_ENABLED=false`。
+  延迟 C 58.28/23.16/57.69s vs B 68.38/28.81/71.98s(题集顺序同),
+  未观察到稳定额外开销;噪声而非延迟是回退原因。
+- 覆盖观测随既有 `/system/document/retrieval-probe` 的
+  `entity_graph.coverage` 返回;`neighbor` 路显示共享实体数,配额截断
+  由 `entity_graph.truncated` 标注,不新增独立公开端点。
+
+## 多模态页级导入 lab 验收(2026-11-30)
+
+> 语料见 `retrieval/corpus_multimodal/NOTICE.md`:含数字文本、公开 K8s 文档渲染
+> 数字/扫描页、扫描表格与扫描文字。扫描夹具为本仓测试样本;全部仅 AI 复核,
+> 未经人工领域评审,不宣称生产 OCR 能力。
+
+- auto 数字:`.txt` 1 页走 text,零视觉调用;2 块,`source_ref=§p1 b1`。
+- auto 扫描文字:`scan_text.pdf` 1 页走 vision;vision 用量 1,018/108 tokens、
+  2.9s;来源命中 1/1,入库 2 块。
+- auto 扫描表格:`scan_table.pdf` 1 页走 vision;2,298/120 tokens、2.7s;
+  表格行列 `名称/数量、苹果/3、香蕉/5` 6 个单元格全部保留,入库 4 块,
+  表格独立父块 `§p1 b2`。
+- visual 数字页:`k8s_page.pdf` 强制 vision;2,298/621 tokens、9.2s;9 块,
+  页/块引用正确。
+- 成本:qwen3.8-flash 输入 0.8/输出 2.7 元/百万 token(华北2);单页
+  0.0011–0.0035 CNY,3 页均值约 0.0023 CNY;价格表已补
+  `evals/model_prices.json`。
+- 数字零回归:导入评测文档清理后 default 回到 125 文档;K8s 63 题
+  0.807/0.635、默认 28 题 0.964/0.929 与实体图 A 基线一致;既有
+  103/103 来源命中基线与负例 12/12 保留,未改写数字题面。
+- 失败关闭:未配 VISION 503、LLM 不可用 502、非法 JSON/页号不符/空页/
+  表格畸形 422;超页/超字节/伪造数据源/跨租户/无权限均拒绝。
+- 页预算/部署:`KM_DOC_IMPORT_MAX_PAGES`、`MAX_BYTES`、`CONCURRENCY`、
+  `RETENTION_SEC`;导入端点默认关,管理台显示作业进度/错误/取消/重试,
+  旧上传保留兼容。
+
+## 多模态文档支持矩阵与 D9 预登记(lab 已验收，生产默认关)
+
+> 状态:2.x-8.x 实现与 lab 验收完成,change 已归档;8.1 `contracts-check`
+> 待提交授权。适用 `qwen3.8-flash` VISION 路由(`qwen3.8-max` 需套餐,不用),
+> 导入端点默认关,旧上传兼容。vision prompt 纳入 fingerprint `13997606`
+> (SQL 基线未重跑,跨指纹不可比)。质量证据见上节;支持边界仍按本段,
+> 不把 lab 结果冒充生产通用 OCR。实施记录见
+> `openspec/changes/archive/2026-11-30-add-multimodal-document-ingestion`,
+> 节点数值在真实语料基线后锁定。
+
+支持矩阵(v1):
+
+- Markdown/TXT/DOCX 文本:支持,走现有文本解析,零视觉调用。
+- 数字 PDF 简单文本:支持,走现有文本层,零视觉调用。
+- 扫描/混合 PDF(机器印刷、可读):支持,`auto` 对无文本页走 vision。
+- 数字 PDF 表格/多栏:有条件支持,需显式 `visual` 整份走 vision。
+- 手写/低清/印章遮挡:不作质量承诺,失败或人工重扫。
+- 跨页表格/图表数值:不支持,留后续变更。
+
+D9 预登记门槛:
+
+- 数字文档 103 个题面来源命中不回归(维持 103/103 或既有基线)。
+- 支持矩阵内扫描语料来源命中 ≥90%(建议值,基线与 AI 复核后锁定;
+  未经人工领域评审)。
+- 表格样例单元格准确率 ≥90%(建议值,基线与 AI 复核后锁定;未经人工
+  领域评审)。
+- 不支持/低质量输入必须显式失败,不得以空文本或编造表格入库。
+- 页均成本、作业 p95 延迟、失败率须在预算内;未锁定前不设默认启用,
+  不达标先缩矩阵,不以降质换成功。

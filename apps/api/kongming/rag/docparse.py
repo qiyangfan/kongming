@@ -4,14 +4,8 @@
 import io
 import logging
 import re
-import shutil
-import subprocess
-import tempfile
-import time
 import unicodedata
-from pathlib import Path
 
-from kongming.config import Settings, get_settings
 from kongming.rag.models import UnsupportedFileType
 
 log = logging.getLogger(__name__)
@@ -62,27 +56,9 @@ def _parse_pdf(content: bytes) -> str:
         log.info("PDF 解析失败: %s", e)
         raise UnsupportedFileType(f"PDF 解析失败:{e.__class__.__name__}") from e
     text = _normalize_pdf_text("\n".join(pages))
-    settings = get_settings()
-    if text.strip() and len(text.strip()) >= settings.doc_ocr_min_chars:
-        return text
-    if not settings.doc_ocr_enabled:
-        return text
-    log.info("PDF 无可用文本层,尝试 OCR:pages=%s", len(pages))
-    return _ocr_pdf(content, page_count=len(pages), settings=settings)
-
-
-def _page_sort_key(path: Path) -> int:
-    """按 pdftoppm 输出的页码数字排序,避免 page-10 排在 page-2 前。"""
-    match = re.search(r"page-(\d+)\.png$", path.name)
-    return int(match.group(1)) if match else 0
-
-
-def _remaining(deadline: float) -> float:
-    """返回 OCR 总预算剩余秒数;耗尽时按超时失败。"""
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise UnsupportedFileType("扫描件 OCR 超时")
-    return left
+    if not text.strip():
+        raise UnsupportedFileType("PDF 无可提取文本层,请使用异步导入(扫描件)")
+    return text
 
 
 def _normalize_pdf_text(text: str) -> str:
@@ -92,96 +68,6 @@ def _normalize_pdf_text(text: str) -> str:
     normalized = re.sub(r"[ \t]{2,}", " ", normalized)
     normalized = re.sub(r"\n{3,}", "\n\n", normalized)
     return normalized.strip()
-
-
-def _render_pdf_images(
-    pdf_path: Path,
-    prefix: Path,
-    *,
-    page_count: int,
-    dpi: int,
-    deadline: float,
-    pdftoppm: str,
-) -> list[Path]:
-    """渲染扫描页为 PNG;输出文件按页码数值排序后返回。"""
-    subprocess.run(  # noqa: S603  # 参数为固定 list,无 shell
-        [
-            pdftoppm,
-            "-png",
-            "-r",
-            str(dpi),
-            "-f",
-            "1",
-            "-l",
-            str(page_count),
-            str(pdf_path),
-            str(prefix),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=_remaining(deadline),
-    )
-    return sorted(Path(pdf_path.parent).glob("page-*.png"), key=_page_sort_key)
-
-
-def _ocr_images(images: list[Path], *, tesseract: str, langs: str, deadline: float) -> str:
-    """逐页 tesseract OCR;返回按页顺序拼接文本。"""
-    chunks: list[str] = []
-    for image in images:
-        proc = subprocess.run(  # noqa: S603  # 参数为固定 list,无 shell
-            [tesseract, str(image), "stdout", "-l", langs],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=_remaining(deadline),
-        )
-        if proc.stdout.strip():
-            chunks.append(proc.stdout.strip())
-    return "\n".join(chunks)
-
-
-def _ocr_pdf(content: bytes, *, page_count: int, settings: Settings) -> str:
-    """PDF 无文本层时逐页渲染+OCR;工具缺失/超页/超时/空结果显式失败。"""
-    if page_count > settings.doc_ocr_max_pages:
-        raise UnsupportedFileType(
-            f"扫描件页数 {page_count} 超过 OCR 上限 {settings.doc_ocr_max_pages}"
-        )
-    pdftoppm = shutil.which("pdftoppm")
-    tesseract = shutil.which("tesseract")
-    if pdftoppm is None or tesseract is None:
-        missing = "pdftoppm" if pdftoppm is None else "tesseract"
-        raise UnsupportedFileType(f"扫描件 OCR 缺少 {missing}(请安装 poppler/tesseract)")
-    deadline = time.monotonic() + settings.doc_ocr_timeout_sec
-    langs = settings.doc_ocr_langs
-    dpi = settings.doc_ocr_dpi
-    try:
-        with tempfile.TemporaryDirectory(prefix="km-ocr-") as tmp:
-            pdf_path = Path(tmp) / "input.pdf"
-            pdf_path.write_bytes(content)
-            prefix = Path(tmp) / "page"
-            images = _render_pdf_images(
-                pdf_path,
-                prefix,
-                page_count=page_count,
-                dpi=dpi,
-                deadline=deadline,
-                pdftoppm=pdftoppm,
-            )
-            if not images:
-                raise UnsupportedFileType("扫描件 OCR 未生成页面图像")  # noqa: TRY301
-            text = _normalize_pdf_text(
-                _ocr_images(images, tesseract=tesseract, langs=langs, deadline=deadline)
-            )
-            if not text.strip():
-                raise UnsupportedFileType("扫描件 OCR 未识别出文本")  # noqa: TRY301
-            return text
-    except UnsupportedFileType:
-        raise
-    except subprocess.TimeoutExpired as e:
-        raise UnsupportedFileType("扫描件 OCR 超时") from e
-    except (subprocess.CalledProcessError, OSError) as e:
-        log.info("扫描件 OCR 失败: %s", e)
-        raise UnsupportedFileType(f"扫描件 OCR 失败:{e.__class__.__name__}") from e
 
 
 def _parse_docx(content: bytes) -> str:

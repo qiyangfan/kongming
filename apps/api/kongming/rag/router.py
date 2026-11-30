@@ -24,6 +24,9 @@ from kongming.rag.agent_callback import get_agent_rag_client
 from kongming.rag.chunker import EmptyDocument as DocEmpty
 from kongming.rag.chunker import TooManyChunks
 from kongming.rag.dependencies import get_rag_admin_service_dep, get_rag_service_dep
+from kongming.rag.doc_scope import assert_doc_datasource as _assert_doc_datasource
+from kongming.rag.doc_scope import doc_tenant as _doc_tenant
+from kongming.rag.doc_scope import entity_graph_limits as _entity_graph_limits
 from kongming.rag.docparse import parse_to_text, supported_extension
 from kongming.rag.models import (
     DatasourceInvalid,
@@ -573,6 +576,7 @@ async def _doc_hints(session: AsyncSession, req: RetrieveIn) -> list[dict[str, s
 
         tid2 = await _tenant_id_by_key(session, req.tenant_key)
         if tid2:
+            settings = get_settings()
             doc_hints = await retrieve_docs(
                 build_document_repo(session),
                 get_agent_rag_client(get_redis()),
@@ -582,7 +586,8 @@ async def _doc_hints(session: AsyncSession, req: RetrieveIn) -> list[dict[str, s
                 # 未配置时为 None(无精排),精排失败在内部降级
                 reranker=build_doc_reranker(),
                 entity_extractor=build_doc_entity_extractor(),
-                entity_quota=get_settings().doc_entity_query_max,
+                entity_quota=settings.doc_entity_query_max,
+                entity_graph=_entity_graph_limits(settings),
             )
     except Exception:
         log.warning("文档检索组装失败(降级空)", exc_info=True)
@@ -728,40 +733,6 @@ def _doc_name_sensitive(name: str) -> bool:
     return False
 
 
-async def _doc_tenant(
-    session: AsyncSession, svc: RagService, user_id: str, tenant_key: str | None
-) -> str:
-    """统一 403 映射(document 各端点共用)。"""
-    try:
-        resolved = await svc.resolve_tenant(user_id, tenant_key)
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
-
-
-async def _assert_doc_datasource(
-    session: AsyncSession, *, tenant_id: str, datasource_key: str
-) -> None:
-    """数据源存在+启用+归属校验(伪造同形 400;spec「伪造 datasource_key
-    同形拒绝」);default 恒可用。"""
-    if datasource_key == "default":
-        return
-    row = (
-        (
-            await session.execute(
-                text(
-                    "SELECT status, tenant_id FROM public.sys_datasource WHERE datasource_key = :k"
-                ),
-                {"k": datasource_key},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if row is None or row["status"] != "ACTIVE" or str(row["tenant_id"]) != tenant_id:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
-
-
 @doc_router.get("/documents", response_model=list[DocumentItemOut])
 async def list_documents(
     user: CurrentUser,
@@ -783,25 +754,34 @@ async def list_documents(
             id=str(r["id"]),
             doc_name=str(r["doc_name"]),
             block_count=int(r["block_count"]),
+            page_count=int(r["page_count"] or 0),
+            parse_profile=r.get("parse_profile"),
             updated_at=str(r["updated_at"]),
         )
         for r in rows
     ]
 
 
-async def _read_doc_upload(file: UploadFile) -> tuple[str, bytes]:
-    """校验文件名(非空/长度/敏感信息)并读取正文;返回 (文档名, 内容)。"""
+async def _read_doc_upload(file: UploadFile, *, max_bytes: int | None = None) -> tuple[str, bytes]:
+    """校验文件名(非空/长度/敏感信息)并读取正文;返回 (文档名, 内容)。
+
+    max_bytes 显式传入时覆盖旧上传分档上限(异步导入独立字节预算)。
+    """
     settings = get_settings()
     ext = supported_extension(file.filename or "")
     if ext is None:
         raise HTTPException(status_code=400, detail="不支持的文件类型(md/txt/pdf/docx)") from None
-    max_bytes = (
-        settings.rag_binary_upload_max_bytes
-        if ext in (".pdf", ".docx")
-        else settings.rag_text_upload_max_bytes
+    limit = (
+        max_bytes
+        if max_bytes is not None
+        else (
+            settings.rag_binary_upload_max_bytes
+            if ext in (".pdf", ".docx")
+            else settings.rag_text_upload_max_bytes
+        )
     )
-    content = await file.read(max_bytes + 1)
-    if len(content) > max_bytes:
+    content = await file.read(limit + 1)
+    if len(content) > limit:
         raise HTTPException(status_code=400, detail="文件超大小上限") from None
     doc_name = file.filename or "unnamed"
     if len(doc_name) > 150:
@@ -857,6 +837,8 @@ async def upload_doc(
     doc_name, content = await _read_doc_upload(file)
     try:
         text_content = await asyncio.to_thread(parse_to_text, content, file.filename or "")
+    except UnsupportedFileType as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="文档解析失败") from None
     doc_id, blocks, skipped = await _ingest_doc_upload(
@@ -952,6 +934,7 @@ async def retrieval_probe(
         parent_top_k=parent_top_k,
         entity_extractor=build_doc_entity_extractor(),
         entity_quota=settings.doc_entity_query_max,
+        entity_graph=_entity_graph_limits(settings),
     )
     return RetrievalProbeOut(**out)
 

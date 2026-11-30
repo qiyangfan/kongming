@@ -9,8 +9,8 @@ import logging
 import re
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, cast
 
 from sqlalchemy.exc import IntegrityError
 
@@ -22,7 +22,7 @@ from kongming.rag.entity_extract import (
     normalize_entity_name,
 )
 from kongming.rag.models import rrf_fuse_ids
-from kongming.rag.ports import EmbeddingPort
+from kongming.rag.ports import EmbeddingPort, EntityGraphPort
 from kongming.rag.rerank import RerankError, RerankPort, record_rerank_usage
 
 log = logging.getLogger(__name__)
@@ -42,11 +42,159 @@ class RecallLimits:
     entity_quota: int = 8
 
 
+@dataclass(frozen=True)
+class EntityGraphLimits:
+    """实体图邻居路的部署级上限(开关外的数值部分)。"""
+
+    seed_limit: int = 5
+    entity_seed_max: int = 20
+    neighbor_quota: int = 20
+    min_coverage: float = 0.3
+
+
+@dataclass(frozen=True)
+class EntityGraphState:
+    """单次检索的实体图门禁/观测状态(试跑与覆盖端点共用)。"""
+
+    switch: bool
+    active: bool
+    reason: str
+    coverage: dict[str, int | float]
+    seed_children: int = 0
+    seed_entities: int = 0
+    candidates: int = 0
+    truncated: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        """响应模型形态(键集固定,计数与比率并列)。"""
+        return {
+            "switch": self.switch,
+            "active": self.active,
+            "reason": self.reason,
+            "coverage": dict(self.coverage),
+            "seed_children": self.seed_children,
+            "seed_entities": self.seed_entities,
+            "candidates": self.candidates,
+            "truncated": self.truncated,
+        }
+
+
+@dataclass(frozen=True)
+class RecallPaths:
+    """一次召回的逐路命中与实体图状态(结构化返回,避免长解包)。"""
+
+    vector_hits: list[dict[str, Any]]
+    fulltext_hits: list[dict[str, Any]]
+    entity_hits: list[dict[str, Any]]
+    neighbor_hits: list[dict[str, Any]]
+    graph_state: EntityGraphState | None
+
+
 _DEFAULT_LIMITS = RecallLimits()
 _EMBED_BATCH = 64  # agent /internal/embedding 单批上限(超限 422 静默死)
 _ENTITY_LEXICAL_LIMIT = 20  # 词法兜底实体名上限(防高频词刷爆 join 键集)
 _ENTITY_NAME_MAX = 200  # 伴表 name/name_normalized 列宽;超限名跳过防整批落库失败
 _ENTITY_MIN_SHARED = 2  # 入池门槛:仅共享 ≥2 个查询实体的子块并入(单一实体共现非桥接)
+
+
+def _coverage_with_ratios(counts: Mapping[str, int]) -> dict[str, int | float]:
+    """覆盖计数附加三层比率(子块口径是门禁口径;分母 0 记 0.0)。"""
+    out: dict[str, int | float] = dict(counts)
+    for layer in ("documents", "parents", "children"):
+        total = int(counts.get(f"{layer}_total", 0))
+        covered = int(counts.get(f"{layer}_with_entities", 0))
+        out[f"{layer}_coverage"] = (covered / total) if total else 0.0
+    return out
+
+
+def build_entity_graph_state(
+    *,
+    switch: bool,
+    extractor_present: bool,
+    coverage: Mapping[str, int],
+    min_coverage: float,
+) -> EntityGraphState:
+    """实体图门禁判定:开关/抽取器/索引非空/子块覆盖四关。
+
+    关闭、抽取未启用、索引为空、覆盖低于门槛时邻居路不生效并给出原因;
+    原因进入试跑与覆盖观测,避免把空索引包装成已启用能力。
+    """
+    merged = _coverage_with_ratios(coverage)
+    if not switch:
+        reason = "graph_disabled"
+    elif not extractor_present:
+        reason = "entity_disabled"
+    elif int(coverage.get("entity_rows", 0)) == 0:
+        reason = "empty_index"
+    elif float(merged.get("children_coverage", 0.0)) < min_coverage:
+        reason = "coverage_low"
+    else:
+        reason = "ok"
+    return EntityGraphState(
+        switch=switch,
+        active=reason == "ok",
+        reason=reason,
+        coverage=merged,
+    )
+
+
+def _unique_child_ids(*groups: list[dict[str, Any]]) -> list[str]:
+    """多路命中按首现去重为子块 id 序(种子选择只读首轮向量/全文命中)。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for group in groups:
+        for hit in group:
+            cid = str(hit["id"])
+            if cid not in seen:
+                seen.add(cid)
+                out.append(cid)
+    return out
+
+
+async def _graph_neighbor_hits(
+    repo: EntityGraphPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    seed_ids: list[str],
+    coverage: Mapping[str, int],
+    limits: EntityGraphLimits,
+) -> tuple[list[dict[str, Any]], EntityGraphState]:
+    """种子实体→一跳邻居子块;覆盖/索引/异常任一不满足时降级空路。
+
+    只取种子块自身实体(不递归);邻居要求共享 ≥_ENTITY_MIN_SHARED 个实体
+    且排除种子块自身;配额按部署上限截断并记录是否发生截断。
+    """
+    state = build_entity_graph_state(
+        switch=True,
+        extractor_present=True,
+        coverage=coverage,
+        min_coverage=limits.min_coverage,
+    )
+    if not state.active or not seed_ids:
+        return [], state
+    try:
+        names, rows = await repo.neighbor_children(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            seed_ids=seed_ids,
+            entity_seed_max=limits.entity_seed_max,
+            limit=limits.neighbor_quota + 1,
+            min_shared=_ENTITY_MIN_SHARED,
+        )
+        state = replace(state, seed_children=len(seed_ids), seed_entities=len(names))
+        if len(names) < _ENTITY_MIN_SHARED:
+            return [], state
+        truncated = len(rows) > limits.neighbor_quota
+        state = replace(
+            state,
+            candidates=len(rows),
+            truncated=truncated,
+        )
+        return rows[: limits.neighbor_quota], state
+    except Exception:
+        log.warning("实体图邻居查询失败(降级空路)", exc_info=True)
+        return [], replace(state, active=False, reason="error")
 
 
 class DocumentConflict(Exception):
@@ -393,6 +541,43 @@ async def _entity_child_hits(
         return []
 
 
+async def _recall_entity_graph(
+    repo: SqlDocumentRepo,
+    vector_hits: list[dict[str, Any]],
+    fulltext_hits: list[dict[str, Any]],
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    entity_extractor: EntityExtractorPort | None,
+    limits: EntityGraphLimits | None,
+) -> tuple[list[dict[str, Any]], EntityGraphState | None]:
+    """实体图邻居路:门禁→种子→一跳;关闭/未注入返回 (空, None/原因)。"""
+    if limits is None:
+        return [], None
+    if entity_extractor is None:
+        state = build_entity_graph_state(
+            switch=True,
+            extractor_present=False,
+            coverage={},
+            min_coverage=limits.min_coverage,
+        )
+        return [], state
+    try:
+        coverage = await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
+    except Exception:
+        log.warning("实体覆盖查询失败(降级空邻居路)", exc_info=True)
+        return [], EntityGraphState(switch=True, active=False, reason="error", coverage={})
+    seed_ids = _unique_child_ids(vector_hits, fulltext_hits)[: limits.seed_limit]
+    return await _graph_neighbor_hits(
+        repo,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        seed_ids=seed_ids,
+        coverage=coverage,
+        limits=limits,
+    )
+
+
 async def _recall_paths(
     repo: SqlDocumentRepo,
     embedder: EmbeddingPort,
@@ -403,8 +588,13 @@ async def _recall_paths(
     child_top_k: int,
     entity_extractor: EntityExtractorPort | None,
     entity_quota: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """两路召回(向量失败降级)+可选实体扩展路;返回 (向量路, 全文路, 实体路) 命中。"""
+    entity_graph: EntityGraphLimits | None = None,
+) -> RecallPaths:
+    """两路召回+可选查询实体路+可选实体图邻居路。
+
+    向量失败降级纯全文;查询实体/邻居路异常均降级空路,不阻断既有两路。
+    实体图关闭或未注入时邻居路为空、状态为 None,融合结果与变更前一致。
+    """
     vector_hits: list[dict[str, Any]] = []
     try:
         vector = (await embedder.embed([question]))[0]
@@ -432,7 +622,16 @@ async def _recall_paths(
             question=question,
             quota=entity_quota,
         )
-    return vector_hits, fulltext_hits, entity_hits
+    graph_paths = await _recall_entity_graph(
+        repo,
+        vector_hits,
+        fulltext_hits,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        entity_extractor=entity_extractor,
+        limits=entity_graph,
+    )
+    return RecallPaths(vector_hits, fulltext_hits, entity_hits, *graph_paths)
 
 
 async def _recall_stage(
@@ -445,14 +644,15 @@ async def _recall_stage(
     reranker: RerankPort | None = None,
     limits: RecallLimits = _DEFAULT_LIMITS,
     entity_extractor: EntityExtractorPort | None = None,
+    entity_graph: EntityGraphLimits | None = None,
 ) -> dict[str, Any]:
-    """共享召回段:两路召回(+可选实体扩展路)→RRF 融合→(可选精排)父块序。
+    """共享召回段:两路召回(+可选实体扩展/邻居路)→RRF 融合→(可选精排)父块序。
 
     主检索(retrieve_docs)与试跑(probe_docs)同源:同配置同输入时父块序
     一致。两路命中行携带原生分(score:向量路=余弦距离、全文路=ts_rank,
-    量纲互异,仅试跑逐路展示消费,主检索不读)。实体扩展路未注入时第三路
-    为空列表,RRF 融合结果与未引入该机制一致(逐字零回归)。"""
-    vector_hits, fulltext_hits, entity_hits = await _recall_paths(
+    量纲互异,仅试跑逐路展示消费,主检索不读)。实体扩展/邻居路未注入时
+    对应列表为空,RRF 融合结果与未引入该机制一致(逐字零回归)。"""
+    paths = await _recall_paths(
         repo,
         embedder,
         tenant_id=tenant_id,
@@ -461,18 +661,26 @@ async def _recall_stage(
         child_top_k=limits.child_top_k,
         entity_extractor=entity_extractor,
         entity_quota=limits.entity_quota,
+        entity_graph=entity_graph,
     )
     fused = rrf_fuse_ids(
         [
-            [str(h["id"]) for h in vector_hits],
-            [str(h["id"]) for h in fulltext_hits],
-            [str(h["id"]) for h in entity_hits],
+            [str(h["id"]) for h in paths.vector_hits],
+            [str(h["id"]) for h in paths.fulltext_hits],
+            [str(h["id"]) for h in paths.entity_hits],
+            [str(h["id"]) for h in paths.neighbor_hits],
         ],
         top=reranker.pool_topk if reranker is not None else limits.parent_top_k * 2,
     )
     # 子块 id → parent_id(保序)
     id_to_parent = {
-        str(h["id"]): str(h["parent_id"]) for h in [*vector_hits, *fulltext_hits, *entity_hits]
+        str(h["id"]): str(h["parent_id"])
+        for h in [
+            *paths.vector_hits,
+            *paths.fulltext_hits,
+            *paths.entity_hits,
+            *paths.neighbor_hits,
+        ]
     }
     if reranker is not None and fused:
         parent_ids = await _rerank_parent_ids(
@@ -489,9 +697,11 @@ async def _recall_stage(
     else:
         parent_ids = _rrf_parent_ids(fused, id_to_parent, top_k=limits.parent_top_k)
     return {
-        "vector_hits": vector_hits,
-        "fulltext_hits": fulltext_hits,
-        "entity_hits": entity_hits,
+        "vector_hits": paths.vector_hits,
+        "fulltext_hits": paths.fulltext_hits,
+        "entity_hits": paths.entity_hits,
+        "neighbor_hits": paths.neighbor_hits,
+        "entity_graph": (paths.graph_state.as_dict() if paths.graph_state is not None else None),
         "fused": fused,
         "id_to_parent": id_to_parent,
         "parent_ids": parent_ids,
@@ -508,6 +718,7 @@ async def _stage_with_parents(
     reranker: RerankPort | None,
     entity_extractor: EntityExtractorPort | None,
     entity_quota: int,
+    entity_graph: EntityGraphLimits | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """执行共享召回段并按父块序取回父块行;返回 (召回段结果, 父块行)。"""
     stage = await _recall_stage(
@@ -519,6 +730,7 @@ async def _stage_with_parents(
         reranker=reranker,
         limits=RecallLimits(entity_quota=entity_quota),
         entity_extractor=entity_extractor,
+        entity_graph=entity_graph,
     )
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=stage["parent_ids"])
     return stage, parents
@@ -555,6 +767,7 @@ async def retrieve_docs(
     reranker: RerankPort | None = None,
     entity_extractor: EntityExtractorPort | None = None,
     entity_quota: int = 8,
+    entity_graph: EntityGraphLimits | None = None,
 ) -> list[dict[str, str]]:
     """检索子块并合并向量与全文结果，可选执行精排后回填父块；失败返回空列表。"""
     try:
@@ -567,6 +780,7 @@ async def retrieve_docs(
             reranker=reranker,
             entity_extractor=entity_extractor,
             entity_quota=entity_quota,
+            entity_graph=entity_graph,
         )
         return _retrieved_docs(stage["parent_ids"], parents)
     except Exception:
@@ -629,7 +843,43 @@ def _probe_paths(
             }
             for h in stage["entity_hits"]
         ]
+    graph = stage.get("entity_graph")
+    if isinstance(graph, dict) and cast("dict[str, Any]", graph).get("active"):
+        # 邻居路原生分=共享实体数;开关/覆盖不满足时该路不出现
+        paths["neighbor"] = [
+            {
+                "child_id": str(h["id"]),
+                "parent_id": str(h["parent_id"]),
+                "score": float(h["match_count"]),
+            }
+            for h in stage["neighbor_hits"]
+        ]
     return paths
+
+
+async def _probe_entity_graph(
+    repo: SqlDocumentRepo,
+    stage: dict[str, Any],
+    entity_extractor: EntityExtractorPort | None,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+) -> dict[str, Any]:
+    """试跑实体图状态:门禁跑过直接复用;图关时补查覆盖计数供观测。"""
+    graph_state = stage["entity_graph"]
+    if isinstance(graph_state, dict):
+        return cast("dict[str, Any]", graph_state)
+    try:
+        coverage = await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
+    except Exception:
+        log.warning("实体覆盖查询失败(试跑标记 error)", exc_info=True)
+        return EntityGraphState(switch=False, active=False, reason="error", coverage={}).as_dict()
+    return build_entity_graph_state(
+        switch=False,
+        extractor_present=entity_extractor is not None,
+        coverage=coverage,
+        min_coverage=0.0,
+    ).as_dict()
 
 
 async def probe_docs(
@@ -643,13 +893,15 @@ async def probe_docs(
     parent_top_k: int = _PARENT_TOP_K,
     entity_extractor: EntityExtractorPort | None = None,
     entity_quota: int = 8,
+    entity_graph: EntityGraphLimits | None = None,
 ) -> dict[str, Any]:
     """检索试跑(只读零副作用):逐路命中+融合名次+父块回填,与主检索同源。
 
     与 retrieve_docs 共享 _recall_stage(同配置同输入父块序一致);异常不吞
     (区别于主检索的降级空收口,试跑失败应显式暴露);不落业务数据不失效
     缓存(出站级用量留痕 sys_llm_usage 与主检索同口径)。实体路仅在注入
-    抽取器时出现在逐路面(未启用=无该路痕迹)。"""
+    抽取器时出现在逐路面;邻居路仅在实体图门禁通过时出现,门禁原因与
+    覆盖计数随 entity_graph 一并返回。"""
     stage = await _recall_stage(
         repo,
         embedder,
@@ -659,16 +911,27 @@ async def probe_docs(
         reranker=reranker,
         limits=RecallLimits(parent_top_k=parent_top_k, entity_quota=entity_quota),
         entity_extractor=entity_extractor,
+        entity_graph=entity_graph,
     )
     parent_ids = stage["parent_ids"][:parent_top_k]
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=parent_ids)
-    fused = stage["fused"]
-    id_to_parent = stage["id_to_parent"]
     return {
         "paths": _probe_paths(stage, entity_extractor),
         "fused_children": [
-            {"child_id": str(cid), "parent_id": id_to_parent.get(str(cid)), "rank": rank}
-            for rank, cid in enumerate(fused, start=1)
+            {
+                "child_id": str(cid),
+                "parent_id": stage["id_to_parent"].get(str(cid)),
+                "rank": rank,
+            }
+            for rank, cid in enumerate(stage["fused"], start=1)
         ],
         "parents": _probe_parent_rows(parent_ids, parents),
+        # 图关时仍返回覆盖计数:观测随既有试跑端点,不新增公开端点
+        "entity_graph": await _probe_entity_graph(
+            repo,
+            stage,
+            entity_extractor,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+        ),
     }

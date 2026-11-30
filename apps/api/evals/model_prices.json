@@ -1,4 +1,12 @@
 {
+  "qwen3.8-flash": {
+    "input_per_1m": 0.8,
+    "output_per_1m": 2.7,
+    "currency": "CNY",
+    "source": "https://help.aliyun.com/zh/model-studio/model-pricing 华北2(北京) qwen3.8-flash 0<Token≤1M",
+    "effective_date": "2026-11-30",
+    "note": "非思考/思考模式同价;缓存与 Batch 折扣未建模"
+  },
   "qwen-plus": {
     "input_per_1m": 0.8,
     "output_per_1m": 2.0,

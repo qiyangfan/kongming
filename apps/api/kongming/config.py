@@ -178,15 +178,15 @@ class Settings(BaseSettings):
     # rag 上传上限:文本类/PDF·Word 分档字节上限
     rag_text_upload_max_bytes: int = Field(default=1024 * 1024, ge=1024)
     rag_binary_upload_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
-    # 扫描件 PDF 的 OCR 回退(无文本层或文本层过短时才触发):依赖系统
-    # pdftoppm+tesseract。页数超限/总预算超时/工具缺失/空结果均显式失败,
-    # 不把空文本或不可用文本当成功上传。
-    doc_ocr_enabled: bool = True
-    doc_ocr_langs: str = "chi_sim+eng"
-    doc_ocr_max_pages: int = Field(default=20, ge=1, le=100)
-    doc_ocr_dpi: int = Field(default=200, ge=100, le=400)
-    doc_ocr_timeout_sec: float = Field(default=60.0, ge=5.0, le=300.0)
-    doc_ocr_min_chars: int = Field(default=20, ge=0)
+    # 文档异步导入(缺省关;开启后 5.x 端点/worker 才生效)
+    doc_import_enabled: bool = False
+    doc_import_min_chars: int = Field(default=20, ge=0)
+    doc_import_storage_dir: str = "var/document-imports"
+    doc_import_retention_sec: int = Field(default=86400, ge=0)
+    doc_import_max_pages: int = Field(default=200, ge=1, le=5000)
+    doc_import_daily_pages: int = Field(default=5000, ge=1)
+    doc_import_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    doc_import_concurrency: int = Field(default=2, ge=1, le=8)
     # embedding 维度:缓存/回调向量的程序防线——换模型未 bump 缓存版本时,
     # 旧维度向量命中会被拦为 EmbeddingError(降级),不再 500
     rag_embedding_dim: int = Field(default=2560, ge=1)
@@ -306,6 +306,13 @@ class Settings(BaseSettings):
     doc_entity_timeout_ms: int = Field(default=8000, ge=500, le=60000)
     doc_entity_query_max: int = Field(default=8, ge=1, le=50)  # 实体路并入候选池配额
     doc_entity_allow_private_llm: bool = False  # 私网/本机 LLM 端点显式豁免(本地 dev)
+
+    # 实体图邻居路(部署级,缺省关;仅实体抽取开启且覆盖达标时生效)
+    doc_entity_graph_enabled: bool = False
+    doc_entity_graph_seed_limit: int = Field(default=5, ge=1, le=50)
+    doc_entity_graph_entity_seed_max: int = Field(default=20, ge=1, le=200)
+    doc_entity_graph_neighbor_quota: int = Field(default=20, ge=1, le=200)
+    doc_entity_graph_min_coverage: float = Field(default=0.3, ge=0.0, le=1.0)
 
     # 子块句界校准(独立部署开关,缺省关=切分与既有实现逐字一致)
     doc_chunk_sentence_boundary: bool = False

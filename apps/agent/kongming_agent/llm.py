@@ -204,6 +204,11 @@ class LlmClient:
                 return name
         return self._model
 
+    def has_route(self, task: str) -> bool:
+        """该 task 是否命中注册表条目(未配置时调用方应显式失败,不回退)。"""
+        name = self._routes.get(task)
+        return bool(name and name in self._pool)
+
     def context_window(self, task: str | None = None) -> int:
         """该 task 生效模型的上下文窗口——路由命中条目声明值优先,
         未声明回退全局缺省(窗口只用于装配预算,不出现在任何响应中)。"""

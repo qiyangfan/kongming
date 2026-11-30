@@ -29,6 +29,25 @@ class EmbeddingPort(Protocol):
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class EntityGraphPort(Protocol):
+    """实体图邻居只读窄端口(种子实体→一跳邻居候选;不暴露 SQL/图库类型)。
+
+    实现=SqlDocumentRepo(复用伴表与索引);未来换图库只替换 adapter,
+    RRF/父块回填/稳定引用键语义不变。
+    """
+
+    async def neighbor_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        entity_seed_max: int,
+        limit: int,
+        min_shared: int = 2,
+    ) -> tuple[list[str], list[dict[str, Any]]]: ...
+
+
 class QueryHistoryWriter(Protocol):
     """成功 SQL 回写窄端口(chat 域消费;实现=RagService.writeback)。
 

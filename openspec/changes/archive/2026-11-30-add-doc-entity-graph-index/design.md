@@ -176,6 +176,46 @@ Recall@5、全跳率、逐路 Recall;文档问答看来源命中与引用。预�
 把主数据锁进图库,而不是换一个实现。若未来翻转,需按 ADR 记录端口迁移、
 双写/批同步、备份与回滚。
 
+### D7.1 导出形态(未来图库重建边界)
+
+`apps/api/scripts/export_entity_edges.py` 固化实体/共现边的导出形态:每行
+JSONL 携带 `tenant_id`、`datasource_key`、`document_id`、`document_name`、
+`parent_id`、`parent_seq`、`parent_source_ref`、`child_id`、`child_seq`、
+`child_source_ref`、`entity_name`、`entity_name_normalized`。主键一律 UUID
+文本,按文档/父块序号/子块序号/规范化实体名稳定排序,支持 limit/offset
+增量导出。图库只能消费该派生流重建读模型,Postgres 伴表仍是唯一事实源;
+不回写、不双主。
+
+### D8 实施结论(2026-11-30,同栈同语料)
+
+实体抽取回填:default/default 125 文档中 115 篇有实体(10 篇大文档
+`reason=unavailable` 降级无实体);父块 1,260/1,653、子块 3,331/4,475
+(74.4%)、实体行 17,189、规范名 5,772。门禁默认 `min_coverage=0.3`、
+seed=5、seed_entities=20、neighbor_quota=20。覆盖率观测随既有
+`/system/document/retrieval-probe` 的 `entity_graph.coverage` 返回,不新增
+独立公开端点(遵守提案非目标)。
+
+同一评估栈、同一语料、top-5 的 A/B/C(macro Recall@5/全跳率):
+
+- A 实体关:K8s 63 题 0.807/0.635(跨文档 0.640/0.360)、默认 28 题
+  0.964/0.929、规模 74 题 1.000/1.000。
+- B 实体开(仅查询实体路):K8s 0.762/0.603(跨文档 0.640/0.400)、默认
+  0.964/0.929、规模 1.000/1.000。查询实体路单独已使 K8s 同文档
+  0.800/0.600、单跳 0.889/0.889,低于 A。
+- C 实体开+邻居路:K8s 0.677/0.492(跨文档 0.560/0.320)、默认
+  0.857/0.786、规模 0.993/0.986;邻居路逐路 Recall 0.198/0.000/0.000。
+  邻居候选并入 RRF 后挤占向量/全文命中,质量低于 B。
+
+结论:预登记门槛未过(跨文档未较 B 提升 ≥5pp,也无净恢复 ≥3 题;
+单跳/默认/规模同时回归),**不启用**。代码与开关保留但默认关
+(`KM_DOC_ENTITY_ENABLED=false`、`KM_DOC_ENTITY_GRAPH_ENABLED=false`),
+评估/目标环境可显式开启;后续需先修复查询实体路的单跳回归,再重评
+邻居候选的融合策略。延迟未见稳定额外开销(C 58.28/23.16/57.69s vs
+B 68.38/28.81/71.98s,题集顺序同)。
+
+Neo4j 取舍复核:本轮证据仍是 1 跳共现与 10^4 实体行,没有深链/图算法/
+规模翻转;不另立 ADR、不引入图库。实体/边导出形态见 D7.1。
+
 ## Alternatives Considered
 
 ### A. 只扩 `parent_top_k` / 候选池

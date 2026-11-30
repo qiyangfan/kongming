@@ -229,22 +229,26 @@ _EXPECTED_RECALL_FULLTEXT_OR_SQL = (
 )
 
 _EXPECTED_DOC_FIND_SQL = (
-    "SELECT id, content_hash FROM rag.documents"
+    "SELECT id, content_hash, page_count, parse_profile, parser_version"
+    " FROM rag.documents"
     " WHERE tenant_id=:t AND datasource_key=:d AND doc_name=:n"
 )
 
 _EXPECTED_DOC_INSERT_SQL = (
     "INSERT INTO rag.documents"
-    " (id, tenant_id, datasource_key, doc_name, content_hash, block_count)"
-    " VALUES (:i, :t, :d, :n, :h, :bc)"
+    " (id, tenant_id, datasource_key, doc_name, content_hash, block_count,"
+    "  page_count, parse_profile, parser_version)"
+    " VALUES (:i, :t, :d, :n, :h, :bc, :pc, :pp, :pv)"
 )
 
 _EXPECTED_CHUNK_INSERT_SQL = (
     "INSERT INTO rag.document_chunks"
     " (id, document_id, tenant_id, datasource_key, chunk_level,"
-    "  parent_id, seq, source_ref, content, tsv, embedding)"
+    "  parent_id, seq, source_ref, content, tsv, embedding,"
+    "  page_start, page_end, block_seq)"
     " VALUES (:i, :doc, :t, :d, :lv, :pid, :seq, :ref, :content,"
-    "  to_tsvector('simple', :idx), CAST(:vec AS halfvec))"
+    "  to_tsvector('simple', :idx), CAST(:vec AS halfvec),"
+    "  :ps, :pe, :bs)"
 )
 
 _EXPECTED_DOC_RECALL_SQL = (

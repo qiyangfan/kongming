@@ -12,7 +12,7 @@ import hashlib
 from types import ModuleType
 from typing import Final
 
-from kongming_agent import session_summary
+from kongming_agent import session_summary, vision_page
 from kongming_agent.graph import doc_prompt, extract_prompt, prompts
 from kongming_agent.graph.react import prompts as react_prompts
 
@@ -23,6 +23,7 @@ _ASSET_MODULES: Final[tuple[ModuleType, ...]] = (
     extract_prompt,
     react_prompts,
     session_summary,
+    vision_page,
 )
 
 # 短指纹长度(prompt_version VARCHAR(8) 同宽)
