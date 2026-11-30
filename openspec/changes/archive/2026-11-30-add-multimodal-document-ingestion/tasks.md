@@ -93,7 +93,7 @@
 
 ## 8. 收口
 
-- [ ] 8.1 相关 `make api-check`、`make agent-check`、`make admin-check`、
+- [x] 8.1 相关 `make api-check`、`make agent-check`、`make admin-check`、
   `make contracts-check`、`make spec-check` 全绿
 - [x] 8.2 回滚演练:开关关闭→旧上传/旧检索逐字一致;作业/页表可保留;
   失败作业不阻塞后续导入
@@ -113,8 +113,8 @@
   一致;扫描文字来源 1/1、表格单元格 6/6;5 格式回归 5/5。
 - 8.2/8.3 完成:导入关闭回滚路径由测试覆盖;Tesseract 已从主链路/配置/
   镜像/测试删除,旧扫描入口显式 400 指向异步导入;poppler 保留页图渲染。
-- 8.1 未完全绿:`make api-check`(2010 passed/10 skipped)、
-  `make agent-check`(767 passed)、`make admin-check`(4 e2e)、
-  `make spec-check`(64/64)均通过;`contracts-check` 的 `git diff` 门禁
-  需提交授权,当前未提交故未跑绿,生成物已做二次生成一致性校验。
-- 8.4 strict 通过后归档;唯一外部阻塞为 git 提交授权,不是实现缺口。
+- 8.1 全绿:`make api-check`(2019 passed/10 skipped)、
+  `make agent-check`(768 passed)、`make admin-check`(9 单测 + 4 e2e)、
+  `make spec-check`(63/63)、`make contracts-check`(OpenAPI/前端类型/SSE
+  校验模块零漂移)均通过。
+- 8.4 strict 通过后归档;无外部阻塞。

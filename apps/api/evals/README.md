@@ -671,8 +671,8 @@ SHA-256 短十六进制前 8 位);历史行未采集记 `—`。两次运行指�
 
 ## 多模态文档支持矩阵与 D9 预登记(lab 已验收，生产默认关)
 
-> 状态:2.x-8.x 实现与 lab 验收完成,change 已归档;8.1 `contracts-check`
-> 待提交授权。适用 `qwen3.8-flash` VISION 路由(`qwen3.8-max` 需套餐,不用),
+> 状态:2.x-8.x 实现与 lab 验收完成,change 已归档、8.1 门禁全绿。适用
+> `qwen3.8-flash` VISION 路由(`qwen3.8-max` 需套餐,不用),
 > 导入端点默认关,旧上传兼容。vision prompt 纳入 fingerprint `13997606`
 > (SQL 基线未重跑,跨指纹不可比)。质量证据见上节;支持边界仍按本段,
 > 不把 lab 结果冒充生产通用 OCR。实施记录见
