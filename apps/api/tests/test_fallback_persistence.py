@@ -1,7 +1,7 @@
 # pyright: reportPrivateUsage=false
 """兜底轮持久化与呈现全栈测试(spec「兜底轮持久化与呈现」):
 CHITCHAT/CLARIFY 诊断标记落库、CHECK 约束拒写、防循环判据读取、
-诊断字段不进用户响应。"""
+响应携带分类而历史回显不携带。"""
 
 import pytest
 from httpx import AsyncClient
@@ -147,9 +147,9 @@ class TestTurnPersistence:
         assert status == "NO_DATA"
         assert fb == "CHITCHAT"
         assert summary is not None and "你好" in summary and "未找到" not in summary
-        # 诊断字段不进用户响应与 result_json
+        # 历史回显(result_json)不携带分类;问答响应带 fallback_type 供调用方区分兜底轮
         assert "fallback_type" not in str(result_json)
-        assert "fallback_type" not in resp.text
+        assert resp.json()["fallback_type"] == "CHITCHAT"
 
     async def test_clarify_turn_persists_marker(
         self,
@@ -184,6 +184,7 @@ class TestTurnPersistence:
             )
         ).scalar()
         assert fb == "CLARIFY"
+        assert resp.json()["fallback_type"] == "CLARIFY"
 
     async def test_last_fallback_sent_to_agent_when_session_exists(
         self,

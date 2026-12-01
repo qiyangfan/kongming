@@ -1,7 +1,7 @@
 """文档多查询分解:retrieve 并行补检合并、失败降级与提示注入上限。
 
 覆盖 nl2sql-agent 规格「文档多查询分解召回」:原问优先、按引用键去重、
-合并上限 8、无子查询单次调用与既有 doc_hints 逐项一致。
+合并上限 12、无子查询单次调用与既有 doc_hints 逐项一致。
 """
 
 # pyright: reportPrivateUsage=false
@@ -74,7 +74,7 @@ async def test_retrieve_without_subqueries_single_call_verbatim(
 async def test_retrieve_merges_subqueries_original_first_deduped_and_capped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """原问命中在前,子查询按序补检;引用键去重,总量上限 8。"""
+    """原问命中在前,子查询按序补检;引用键去重,总量上限 12。"""
     api = FakeApi(
         {
             QUESTION: RagContext(schema_hint="tenant.x", doc_hints=[_doc(k) for k in "ABCDE"]),
@@ -85,7 +85,7 @@ async def test_retrieve_merges_subqueries_original_first_deduped_and_capped(
     _install(monkeypatch, api)
     out = await nodes.retrieve(_state(doc_subqueries=["退货条件", "退款流程"]))
     keys = [h["citation_key"] for h in cast("list[dict[str, str]]", out["doc_hints"])]
-    assert keys == ["A", "B", "C", "D", "E", "F", "G", "H"]
+    assert keys == ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
     assert [c["question"] for c in api.calls] == [QUESTION, "退货条件", "退款流程"]
     # 子查询自含,不继承多轮历史
     assert api.calls[0]["history"] == []
@@ -126,11 +126,11 @@ async def test_retrieve_none_or_empty_subquery_results_keep_original(
     assert out["doc_hints"] == original
 
 
-def test_doc_and_fused_prompts_inject_up_to_eight_hints() -> None:
-    """合并后最多注入 8 个父块(单查询仍受召回 5 条约束)。"""
-    hints = [_doc(str(i)) for i in range(8)]
+def test_doc_and_fused_prompts_inject_up_to_twelve_hints() -> None:
+    """合并后最多注入 12 个父块(与召回缺省同源)。"""
+    hints = [_doc(str(i)) for i in range(12)]
     _, user = nodes._doc_prompt(_state(), hints)
-    for i in range(8):
+    for i in range(12):
         assert f"内容-{i}" in user
     parts = _fused_doc_parts(hints)
-    assert len(parts) == 8
+    assert len(parts) == 12

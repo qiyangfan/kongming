@@ -11,6 +11,7 @@ from kongming.config import DEFAULT_FULLTEXT_TS_CONFIG, validated_fulltext_ts_co
 from kongming.db import uuid7
 from kongming.rag.catalog import vec_literal
 from kongming.rag.chunker import index_text
+from kongming.rag.doc_links import extract_document_links
 
 _INSERT_DOCUMENT = (
     "INSERT INTO rag.documents"
@@ -89,7 +90,7 @@ def _chunk_params(
     }
 
 
-class SqlDocumentRepo:
+class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/读/检索仓储单源
     def __init__(self, s: AsyncSession, ts_config: str = DEFAULT_FULLTEXT_TS_CONFIG) -> None:
         self._s = s
         # 全文分词配置:白名单校验 fail-fast,组合根注入部署值(缺省 simple)。
@@ -193,7 +194,115 @@ class SqlDocumentRepo:
             seq_to_id[int(str(c["seq"]))] = str(uuid7())
         await self._insert_chunks(_ChunkWrite(doc=doc, seq_to_id=seq_to_id), write)
         await self._insert_pages(str(doc["i"]), pages)
+        await self._insert_links(str(doc["i"]), write, seq_to_id)
         return str(doc["i"])
+
+    async def _insert_links(
+        self, document_id: str, write: _DocWrite, seq_to_id: dict[int, str]
+    ) -> None:
+        """父块正文链接 → document_links(源文档/父块;目标按 key 查询期解析)。"""
+        parents: list[tuple[str, str]] = []
+        for chunk in write.chunks:
+            if chunk["level"] == "PARENT":
+                parent_id = seq_to_id.get(int(str(chunk["seq"])))
+                if parent_id is not None:
+                    parents.append((parent_id, str(chunk["content"])))
+        await self._insert_link_rows(
+            tenant_id=write.tenant_id,
+            datasource_key=write.datasource_key,
+            document_id=document_id,
+            parents=parents,
+        )
+
+    async def _insert_link_rows(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        document_id: str,
+        parents: list[tuple[str, str]],
+    ) -> None:
+        """(父块 id, 正文) → 链接行;同父块同 key 幂等。"""
+        rows: list[dict[str, object]] = [
+            {
+                "i": str(uuid7()),
+                "t": tenant_id,
+                "d": datasource_key,
+                "src": document_id,
+                "parent": parent_id,
+                "title": link["target_title"],
+                "url": link["target_url"],
+                "key": link["target_key"],
+            }
+            for parent_id, content in parents
+            for link in extract_document_links(content)
+        ]
+        if not rows:
+            return
+        await self._s.execute(
+            text(
+                "INSERT INTO rag.document_links"
+                " (id, tenant_id, datasource_key, source_document_id,"
+                "  source_parent_id, target_title, target_url, target_key)"
+                " VALUES (:i, :t, :d, :src, :parent, :title, :url, :key)"
+            ),
+            rows,
+        )
+
+    async def rebuild_links_for_document(
+        self, *, tenant_id: str, datasource_key: str, document_id: str
+    ) -> int:
+        """存量文档链接重建(覆盖该文档源链接;返回参与重建的父块数)。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id, content FROM rag.document_chunks"
+                        " WHERE document_id=:d AND tenant_id=:t AND chunk_level='PARENT'"
+                    ),
+                    {"d": document_id, "t": tenant_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        await self._s.execute(
+            text("DELETE FROM rag.document_links WHERE source_document_id=:d AND tenant_id=:t"),
+            {"d": document_id, "t": tenant_id},
+        )
+        parents = [(str(r["id"]), str(r["content"])) for r in rows]
+        await self._insert_link_rows(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            document_id=document_id,
+            parents=parents,
+        )
+        return len(parents)
+
+    async def links_for_documents(
+        self, *, tenant_id: str, datasource_key: str, document_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """源文档的链接行(查询期按 target_key 解析目标文档)。"""
+        if not document_ids:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT source_document_id, source_parent_id,"
+                        "       target_title, target_url, target_key"
+                        " FROM rag.document_links"
+                        " WHERE tenant_id=:t AND datasource_key=:d"
+                        "   AND source_document_id = ANY(:ids)"
+                        " ORDER BY source_parent_id, target_key"
+                    ),
+                    {"t": tenant_id, "d": datasource_key, "ids": document_ids},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
 
     async def _insert_pages(self, document_id: str, pages: list[dict[str, object]]) -> None:
         """页面行同事务写入(仅在整份文档成功后调用)。"""
@@ -402,10 +511,60 @@ class SqlDocumentRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, seq, source_ref, content FROM rag.document_chunks"
+                        "SELECT id, document_id, seq, source_ref, content"
+                        " FROM rag.document_chunks"
                         " WHERE id = ANY(:ids) AND tenant_id=:t AND chunk_level='PARENT'"
                     ),
                     {"ids": parent_ids, "t": tenant_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def recall_parents_vector_in_documents(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        document_ids: list[str],
+        vector: list[float],
+        per_doc: int = 1,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """在指定文档内按子块向量取父块邻域(每文档 per_doc 个)。
+
+        仅用于已命中文档的父块扩展;文档集合由调用方从命中父块派生,
+        不接受用户文档名/表名,租户与数据源双过滤仍在 SQL 内。
+        """
+        if not document_ids or per_doc <= 0 or limit <= 0:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT parent_id, document_id, distance FROM ("
+                        " SELECT c.parent_id, c.document_id,"
+                        "  c.embedding <=> CAST(:vec AS halfvec) AS distance,"
+                        "  row_number() OVER (PARTITION BY c.document_id"
+                        "    ORDER BY c.embedding <=> CAST(:vec AS halfvec)) AS rn"
+                        " FROM rag.document_chunks c"
+                        " WHERE c.tenant_id=:t AND c.datasource_key=:d"
+                        "   AND c.chunk_level='CHILD'"
+                        "   AND c.document_id = ANY(:docs)"
+                        "   AND c.embedding IS NOT NULL"
+                        ") ranked WHERE rn <= :per_doc"
+                        " ORDER BY distance ASC, parent_id ASC LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "docs": document_ids,
+                        "vec": vec_literal(vector),
+                        "per_doc": per_doc,
+                        "limit": limit,
+                    },
                 )
             )
             .mappings()

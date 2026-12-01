@@ -911,7 +911,7 @@ async def retrieval_probe(
     session: Annotated[AsyncSession, Depends(get_session)],
     question: Annotated[str, Query(min_length=1, max_length=2000)],
     datasource_key: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")] = "default",
-    parent_top_k: Annotated[int, Query(ge=1, le=20)] = 5,
+    parent_top_k: Annotated[int, Query(ge=1, le=20)] = 12,  # 与召回缺省同源
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> RetrievalProbeOut:
     """文档检索试跑(只读零副作用):逐路命中/融合名次/父块回填,与主检索同源。"""

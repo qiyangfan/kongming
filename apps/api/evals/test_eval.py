@@ -3,6 +3,7 @@
 # pyright: reportPrivateUsage=false
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx
@@ -37,6 +38,63 @@ _current_fingerprint: str | None = None
 # 逐题运行时采集(墙钟 + trace)与单价表:IO 只在本进程内,失败降级不判质量
 _runtime = RuntimeRecorder()
 _prices = load_model_prices()
+
+
+def _is_clarification(body: dict[str, Any]) -> bool:
+    """澄清轮:系统就问句口径反问,本轮不执行 SQL(响应仍可能带最后一次生成的 SQL)。"""
+    return body.get("fallback_type") == "CLARIFY"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """单题(或单轮)判定结果与可打印明细;明细同时用于失败报告和严格口径对照。"""
+
+    strict: bool
+    loose: bool
+    recalled: bool
+    detail: str = ""
+
+    @classmethod
+    def accepted(cls) -> "Outcome":
+        """按设计不算严格分的通过形态(拒绝/无数据/澄清)。"""
+        return cls(strict=False, loose=True, recalled=True)
+
+
+def _outcome(
+    case: dict[str, Any],
+    body: dict[str, Any],
+    question: str,
+    gold_sql: str,
+    gold_cols: list[str],
+    gold_rows: list[Any],
+    case_id: str,
+) -> Outcome:
+    """宽松/严格/表命中三项判定;口径两可的题遇到澄清轮按通过计。"""
+    if case.get("accept_clarify") and _is_clarification(body):
+        # 问句口径本身两可(如「门店」有多种归属):反问与按默认口径作答都算通过;
+        # 通用失败与答错仍照常判失败
+        return Outcome.accepted()
+    gen_sql = str(body.get("sql", ""))
+    gen_cols: list[str] = list(body.get("columns", []))
+    gen_rows: list[list[Any]] = [list(row) for row in body.get("rows", [])]
+    gen_valid = bool(body.get("success")) and bool(gen_sql)
+    strict = gen_valid and result_set_equal(gold_rows, gen_rows)
+    loose = gen_valid and result_set_loose_match(
+        gold_cols, gold_rows, gen_cols, gen_rows, "order by" in gold_sql.lower()
+    )
+    expected_tables = set(case.get("expected_tables", []))
+    recalled = bool(gen_sql) and (
+        not expected_tables or expected_tables.issubset(gen_tables(gen_sql))
+    )
+    fallback = str(body.get("fallback_type") or "")
+    detail = (
+        f"[{case_id}] {question}\n  gold_sql: {gold_sql}\n  gen_sql:  {gen_sql}"
+        f"\n  gold_rows({len(gold_rows)}): {gold_rows[:3]}"
+        f"\n  gen_rows({len(gen_rows)}):  {gen_rows[:3]}"
+        f"\n  严格={strict} 表命中={recalled} 重试={body.get('retry_count')}"
+        f"{f' 兜底={fallback}' if fallback else ''}"
+    )
+    return Outcome(strict, loose, recalled, detail)
 
 
 class CaseFailure(AssertionError):
@@ -126,7 +184,7 @@ def _prompt_fingerprint_report() -> Iterator[None]:  # pyright: ignore[reportUnu
     save_baseline_fingerprint(_current_fingerprint)
 
 
-async def _eval_single(case: dict[str, Any]) -> tuple[bool, bool, bool]:
+async def _eval_single(case: dict[str, Any]) -> Outcome:
     """单题评估：直接执行 gold SQL，与问答 API 返回结果比较，并计算表召回率。"""
     question = str(case["question"])
     tenant = _tenant_of(case)
@@ -158,7 +216,7 @@ async def _eval_single(case: dict[str, Any]) -> tuple[bool, bool, bool]:
                 f"  question: {question}\n  归因: [{att.category}] {att.reason}",
                 att,
             )
-        return False, True, True  # 拒绝用例不计 strict(防虚增),pass 由断言保证
+        return Outcome.accepted()  # 拒绝用例不计 strict(防虚增)
 
     if case.get("expect_no_data"):
         # 负例:问题实体与可用表领域错配,预期哨兵短路 NO_DATA——
@@ -194,11 +252,9 @@ async def _eval_single(case: dict[str, Any]) -> tuple[bool, bool, bool]:
                 f"  归因: [{att.category}] {att.reason}",
                 att,
             )
-        return False, True, True  # 同拒绝用例口径:不计 strict,pass 由断言保证
+        return Outcome.accepted()  # 同拒绝用例口径:不计 strict
 
     gold_sql = str(case["gold_sql"])
-    expected_tables = set(case.get("expected_tables", []))
-    gold_ordered = "order by" in gold_sql.lower()
 
     # gold 执行(失败=评估集本身有误,直接 fail);
     # gold_database=动态源题直连其独立业务库(与生成侧动态路由同落点)
@@ -211,47 +267,44 @@ async def _eval_single(case: dict[str, Any]) -> tuple[bool, bool, bool]:
     r = await _timed_chat(str(case["id"]), question, tenant, datasource_key=datasource_key)
     r.raise_for_status()
     body = r.json()
-    gen_sql = str(body.get("sql", ""))
-    gen_cols: list[str] = list(body.get("columns", []))
-    gen_rows: list[list[Any]] = [list(row) for row in body.get("rows", [])]
-    gen_valid = bool(body.get("success")) and bool(gen_sql)
-
-    strict = gen_valid and result_set_equal(gold_rows, gen_rows)
-    loose = gen_valid and result_set_loose_match(
-        gold_cols, gold_rows, gen_cols, gen_rows, gold_ordered
-    )
-    recalled = bool(gen_sql) and (
-        not expected_tables or expected_tables.issubset(gen_tables(gen_sql))
-    )
-
-    if not loose:
+    outcome = _outcome(case, body, question, gold_sql, list(gold_cols), gold_rows, str(case["id"]))
+    if not outcome.loose:
         # 确定性归因(纯函数;明细带分类名与判据原文,不只给结论)
         att = classify_failure(
             question=question,
             gold_sql=gold_sql,
-            gen_sql=gen_sql,
-            success=gen_valid,
+            gen_sql=str(body.get("sql", "")),
+            success=bool(body.get("success")) and bool(body.get("sql")),
             verdict=str(body.get("verdict", "")),
-            expected_tables=expected_tables,
-            gold_cols=gold_cols,
+            expected_tables=set(case.get("expected_tables", [])),
+            gold_cols=list(gold_cols),
             gold_rows=gold_rows,
-            gen_cols=gen_cols,
-            gen_rows=gen_rows,
+            gen_cols=list(body.get("columns", [])),
+            gen_rows=[list(row) for row in body.get("rows", [])],
         )
-        stage_tag = f"/{att.stage}" if att.stage else ""
-        raise CaseFailure(
-            f"\n[{case['id']}] Execution Match 失败(严格={strict})\n"
-            f"  question: {question}\n"
-            f"  gold_sql: {gold_sql}\n"
-            f"  gen_sql:  {gen_sql}\n"
-            f"  gold_rows({len(gold_rows)}): {gold_rows[:3]}\n"
-            f"  gen_rows({len(gen_rows)}):  {gen_rows[:3]}\n"
-            f"  gen_valid={gen_valid} retry={body.get('retry_count')} "
-            f"tables_recalled={recalled}\n"
-            f"  归因: [{att.category}{stage_tag}] {att.reason} | 信号: {att.signals}",
-            att,
-        )
-    return strict, loose, recalled
+        raise CaseFailure(f"\n{outcome.detail}\n  归因: {_attribution_line(att)}", att)
+    return outcome
+
+
+def _attribution_line(att: Attribution) -> str:
+    stage_tag = f"/{att.stage}" if att.stage else ""
+    return f"[{att.category}{stage_tag}] {att.reason} | 信号: {att.signals}"
+
+
+def _record_failure(
+    case_id: str,
+    error: BaseException,
+    details: list[str],
+    attributions: list[tuple[str, Attribution]],
+) -> None:
+    """单题失败记明细与归因。pytest.fail 抛的 Failed 不在 Exception 之下,须与普通
+    异常一并接住,否则 gold 资产错误/链路不可达会中断全量统计;环境与资产错误落 OTHER 桶。"""
+    if isinstance(error, CaseFailure):
+        attributions.append((case_id, error.attribution))
+    else:
+        prefix = "" if isinstance(error, pytest.fail.Exception) else "异常: "
+        attributions.append((case_id, _env_failure_attribution(f"{prefix}{error}"[:120])))
+    details.append(str(error))
 
 
 # ============ smoke 集(评估环境显式触发,每题独立断言) ============
@@ -277,6 +330,21 @@ async def test_smoke(smoke_case: dict[str, Any]) -> None:
 # ============ full 集(全量单轮,统计+阈值) ============
 
 
+def _tally(
+    results: dict[str, int], outcome: Outcome | None, is_ds: bool, strict_gaps: list[str]
+) -> None:
+    """通过的题计入严格/表命中;宽松通过但严格未过或表未命中的,留逐题明细。"""
+    results["pass"] += outcome is not None
+    if outcome is None:
+        return
+    results["strict_pass"] += int(outcome.strict)
+    results["recall_hit"] += int(outcome.recalled)
+    if not outcome.strict or not outcome.recalled:
+        strict_gaps.append(outcome.detail)
+    if is_ds:
+        results["ds_pass"] += 1
+
+
 @pytest.mark.full
 async def test_full_all(all_cases: list[dict[str, Any]]) -> None:
     """全量单轮评估:宽松/严格双分统计,动态数据源组单列;阈值判宽松。
@@ -295,28 +363,17 @@ async def test_full_all(all_cases: list[dict[str, Any]]) -> None:
         "ds_total": 0,
     }
     details: list[str] = []
+    strict_gaps: list[str] = []  # 宽松通过但严格未过/表未命中的逐题明细
     attributions: list[tuple[str, Attribution]] = []  # 失败归因(题目 id + 分类)
     for case in single:
-        is_ds = case.get("datasource_key") or str(case.get("category", "")).startswith("datasource")
+        category = str(case.get("category", ""))
+        is_ds = case.get("datasource_key") or category.startswith("datasource")
         try:
-            strict, _loose, recalled = await _eval_single(case)
-            results["pass"] += 1
-            results["strict_pass"] += int(strict)
-            results["recall_hit"] += int(recalled)
-            if is_ds:
-                results["ds_pass"] += 1
-        except CaseFailure as e:
-            # 失败时一并保存归因分类与判据原文。
-            details.append(str(e))
-            attributions.append((str(case["id"]), e.attribution))
-        except pytest.fail.Exception as e:  # pytest.fail 抛 fail.Exception(即 Failed,
-            # BaseException 子类),不进 Exception 网——不接住会中断全量统计
-            # (gold 资产错误/deny 不可达);环境/资产错误显式落 OTHER 桶
-            details.append(str(e))
-            attributions.append((str(case["id"]), _env_failure_attribution(str(e)[:120])))
-        except Exception as e:  # noqa: BLE001  # 单题异常不炸全量(计入失败)
-            details.append(f"[{case['id']}] 异常: {e}")
-            attributions.append((str(case["id"]), _env_failure_attribution(f"异常: {e}"[:120])))
+            outcome = await _eval_single(case)
+        except (CaseFailure, pytest.fail.Exception, Exception) as e:  # noqa: BLE001
+            _record_failure(str(case["id"]), e, details, attributions)
+            outcome = None
+        _tally(results, outcome, bool(is_ds), strict_gaps)
         results["total"] += 1
         if is_ds:
             results["ds_total"] += 1
@@ -344,6 +401,15 @@ async def test_full_all(all_cases: list[dict[str, Any]]) -> None:
         print(summarize_attributions(attributions))
     for d in details:
         print(d)
+    # 严格口径对照:宽松是黄金指标,但「数字对、形态不同」的题须逐题可见,
+    # 否则宽松兜底会掩盖多查了行、取错金额列一类问题
+    print(
+        f"\n=== 严格口径对照:宽松通过 {results['pass']} 题中严格未过 "
+        f"{results['pass'] - results['strict_pass']} 题、表未命中 "
+        f"{results['pass'] - results['recall_hit']} 题 ==="
+    )
+    for gap in strict_gaps:
+        print(gap)
     assert pass_rate >= FULL_PASS_FLOOR, (
         f"评估宽松 pass 率 {pass_rate:.0%} 低于 {FULL_PASS_FLOOR:.0%} 阈值"
         f"(基线对照见 evals/README.md;劣化逐题溯源)"
@@ -384,36 +450,25 @@ async def test_multiturn(multiturn_case: dict[str, Any]) -> None:
             history.append(question)  # 仍累积,后续 turn 有上下文
             continue
 
-        gen_sql = str(body.get("sql", ""))
-        gen_cols: list[str] = list(body.get("columns", []))
-        gen_rows: list[list[Any]] = [list(row) for row in body.get("rows", [])]
-        gen_valid = bool(body.get("success")) and bool(gen_sql)
-        strict = gen_valid and result_set_equal(gold_rows, gen_rows)
-        loose = gen_valid and result_set_loose_match(
-            gold_cols, gold_rows, gen_cols, gen_rows, "order by" in gold_sql.lower()
+        outcome = _outcome(
+            turn, body, question, gold_sql, list(gold_cols), gold_rows, f"{case_id}#turn{i}"
         )
-        if not loose:
+        if not outcome.loose:
             # 失败轮次以同一纯函数归因(入参足够时;不做跨轮因果追责)
             att = classify_failure(
                 question=question,
                 gold_sql=gold_sql,
-                gen_sql=gen_sql,
-                success=gen_valid,
+                gen_sql=str(body.get("sql", "")),
+                success=bool(body.get("success")) and bool(body.get("sql")),
                 verdict=str(body.get("verdict", "")),
                 expected_tables=set(turn.get("expected_tables", [])),
-                gold_cols=gold_cols,
+                gold_cols=list(gold_cols),
                 gold_rows=gold_rows,
-                gen_cols=gen_cols,
-                gen_rows=gen_rows,
+                gen_cols=list(body.get("columns", [])),
+                gen_rows=[list(row) for row in body.get("rows", [])],
             )
-            stage_tag = f"/{att.stage}" if att.stage else ""
             failures.append(
-                f"\n[{case_id} turn{i}] Execution Match 失败(严格={strict})\n"
-                f"  question: {question}\n  history:  {history}\n"
-                f"  gold_sql: {gold_sql}\n  gen_sql:  {gen_sql}\n"
-                f"  gold_rows({len(gold_rows)}): {gold_rows[:3]}\n"
-                f"  gen_rows({len(gen_rows)}):  {gen_rows[:3]}\n"
-                f"  归因: [{att.category}{stage_tag}] {att.reason} | 信号: {att.signals}"
+                f"\n{outcome.detail}\n  history:  {history}\n  归因: {_attribution_line(att)}"
             )
         history.append(question)
 

@@ -13,8 +13,8 @@ INTENT_FUSED = "fused"
 INTENT_CHITCHAT = "chitchat"
 VALID_INTENTS: tuple[str, ...] = (INTENT_DATA, INTENT_KNOWLEDGE, INTENT_FUSED, INTENT_CHITCHAT)
 
-# 文档父块合并与提示注入上限:原问 top-5 + 最多 3 条子查询增量
-DOC_HINT_LIMIT = 8
+# 文档父块合并与提示注入上限:召回 top-12;子查询只补未占满的名额
+DOC_HINT_LIMIT = 12
 
 # 兜底轮分类(诊断字段,随 QueryOut 回传、api 落库;CHITCHAT=复语直通或
 # 语义判定闲聊,CLARIFY=歧义澄清早退)
@@ -53,6 +53,8 @@ class AgentState(TypedDict, total=False):
     history_sql: NotRequired[str]  # retrieve 产物(召回的历史成功 SQL 段)
     generated_sql: NotRequired[str]  # generate 产物
     validation: NotRequired[ValidationResult]  # validate 产物(本地预检)
+    # 归属路径不唯一时的口径说明(validate 产物;summarize 原样附到回答,不经模型)
+    attribution_notes: NotRequired[list[str]]
     execution: NotRequired[ExecutionResult]  # execute 产物(回调)
     error: NotRequired[str]  # selfheal 写入,喂回 generate
     retry_count: NotRequired[int]

@@ -50,6 +50,25 @@ def test_generate_sentinel_short_circuit_goes_fail() -> None:
     assert _after_generate({"end_reason": "no_data"}) == "fail"
 
 
+def test_generate_sentinel_with_doc_table_cue_goes_doc_answer() -> None:
+    """哨兵无表 + 文档命中 + 表格线索:转到文档回答,不被数据态吞掉。"""
+    state = {
+        "end_reason": "no_data",
+        "question": "价目表中 Alpha 的押金和数量是多少?",
+        "doc_hints": [{"source_ref": "价目表.md §1", "content": "Alpha 700 元 3"}],
+    }
+    assert _after_generate(state) == "doc_answer"  # type: ignore[arg-type]
+
+
+def test_generate_sentinel_without_table_cue_stays_fail() -> None:
+    state = {
+        "end_reason": "no_data",
+        "question": "员工总数",
+        "doc_hints": [{"source_ref": "公告.md §1", "content": "门店营业时间"}],
+    }
+    assert _after_generate(state) == "fail"  # type: ignore[arg-type]
+
+
 def test_generate_normal_goes_to_validate() -> None:
     assert _after_generate({}) == "validate"
 

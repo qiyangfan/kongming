@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from kongming.rag.models import (
+    RECALL_TOP_K,
     FailureSignal,
     HistoryOverview,
     HistorySample,
@@ -17,6 +18,7 @@ from kongming.rag.models import (
     RecallHit,
     TableBlock,
 )
+from kongming.rag.schema_graph import SchemaGraph
 
 
 class EmbeddingError(Exception):
@@ -80,6 +82,14 @@ class SuggestionCacheEvictor(Protocol):
     """知识条目变化时清除相关建议缓存；删除操作与知识写事务一并提交。"""
 
     def delete_by_datasource(self, datasource_key: str) -> Coroutine[Any, Any, None]: ...
+
+
+class SchemaGraphReader(Protocol):
+    """召回前读取结构图的端口(缓存命中不连库);采集失败由实现方收口为 None。"""
+
+    async def load(
+        self, *, tenant_id: str, tenant_key: str, datasource_key: str
+    ) -> SchemaGraph | None: ...
 
 
 class RelationExpansionPort(Protocol):
@@ -190,6 +200,7 @@ class RagRecallRepo(Protocol):
         datasource_key: str,
         vector: list[float],
         visible_team_ids: Sequence[str] = (),  # 可见集合过滤
+        limit: int = RECALL_TOP_K,  # 多取名额:调用方剔除索引残留后再截断
     ) -> list[RecallHit]: ...
 
     async def has_knowledge(self, *, tenant_id: str, datasource_key: str) -> bool:
@@ -203,6 +214,7 @@ class RagRecallRepo(Protocol):
         datasource_key: str,
         question: str,
         visible_team_ids: Sequence[str] = (),  # 可见集合过滤
+        limit: int = RECALL_TOP_K,
     ) -> list[RecallHit]: ...
 
     async def recall_history(

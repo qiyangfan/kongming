@@ -178,8 +178,8 @@ class Settings(BaseSettings):
     # rag 上传上限:文本类/PDF·Word 分档字节上限
     rag_text_upload_max_bytes: int = Field(default=1024 * 1024, ge=1024)
     rag_binary_upload_max_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
-    # 文档异步导入(缺省关;开启后 5.x 端点/worker 才生效)
-    doc_import_enabled: bool = False
+    # 文档异步导入(缺省开;vision 未配置时扫描页显式失败,文本页仍可用)
+    doc_import_enabled: bool = True
     doc_import_min_chars: int = Field(default=20, ge=0)
     doc_import_storage_dir: str = "var/document-imports"
     doc_import_retention_sec: int = Field(default=86400, ge=0)

@@ -13,6 +13,7 @@ from kongming.rag.agent_callback import get_agent_rag_client
 from kongming.rag.cache import ContextCache
 from kongming.rag.coverage_repository import RagCoverageRepository
 from kongming.rag.repository import RagRepository
+from kongming.rag.schema_graph_loader import CachedSchemaGraphReader
 from kongming.rag.service import RagService
 from kongming.redis_client import get_redis
 
@@ -39,6 +40,10 @@ def get_rag_service(session: AsyncSession) -> RagService:
         expand_max=settings.rag_expand_max,
         # 可见集合的成员关系端口(只读消费 team 域)
         member_teams=membership,
+        # 召回前读结构图:索引残留(已删除/分区子表)不占召回名额
+        graph_reader=CachedSchemaGraphReader(
+            session, ContextCache(get_redis(), ts_config=settings.rag_fulltext_ts_config)
+        ),
     )
 
 

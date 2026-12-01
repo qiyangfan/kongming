@@ -328,6 +328,7 @@ class _StubRepo:
         datasource_key: str,
         question: str,
         visible_team_ids: list[str] | None = None,  # 协议扩展桩须同步
+        limit: int = 5,
     ) -> list[Any]:
         from kongming.rag.models import RecallHit
 

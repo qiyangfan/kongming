@@ -1,0 +1,217 @@
+{
+  "corpus": "/Users/solvela/workspace/longzhong/kongming/apps/api/evals/retrieval/corpus_multimodal/public_scan",
+  "review": "AI/程序复核,未经人工领域评审",
+  "total": 12,
+  "passed": 12,
+  "source_hit_rate": 1.0,
+  "answer_hit_rate": 1.0,
+  "table_cell_accuracy": 1.0,
+  "p50_duration_ms": 4579.0,
+  "p95_duration_ms": 8126,
+  "rows": [
+    {
+      "file": "pod_text.pdf",
+      "profile": "upload",
+      "ok": true,
+      "doc_id": "01a22cda-c3a2-7ddb-ba39-40b492a2bdb0",
+      "pages": null,
+      "duration_ms": 142,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "Pod.md §1Pod",
+        "临时容器.md §2了解临时容器   {#understan",
+        "工作负载.md §1工作负载"
+      ],
+      "summary": "是的，Pod 是 Kubernetes 中最小的部署单元。\n\n*   Pod 是可以在 Kubernetes 中创建和管理的、最小的可部署的计算单元【Pod-2287】。\n*   Pod 是 Kubernetes 应用程序的基本构建块【临时容器-D9ED】。\n*   在 Kubernetes 中，Pod 代表的是集群上处于运行状态的一组或更多容器的集合【工作负载-8656】。"
+    },
+    {
+      "file": "pod_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cda-eb51-7b96-aa42-c0c46f9a7eb3",
+      "pages": 1,
+      "duration_ms": 5093,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "Pod.md §1Pod",
+        "临时容器.md §2了解临时容器   {#understan",
+        "工作负载.md §1工作负载"
+      ],
+      "summary": "是的，Pod 是 Kubernetes 中最小的部署单元。\n\n- Pod 是可以在 Kubernetes 中创建和管理的、最小的可部署的计算单元【Pod-2287】。  \n- Pod 是 Kubernetes 应用程序的基本构建块【临时容器-D9ED】。  \n- 在 Kubernetes 中，Pod 代表的是集群上处于运行状态的一组或更多容器的集合【工作负载-8656】。"
+    },
+    {
+      "file": "deploy_text.pdf",
+      "profile": "upload",
+      "ok": true,
+      "doc_id": "01a22cdb-0192-7c69-b510-015998c4374c",
+      "pages": null,
+      "duration_ms": 46,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "Deployments.md §63最大峰值   {#max-surge}",
+        "deploy_text.pdf §1"
+      ],
+      "summary": "Kubernetes 中 Deployment 滚动更新的默认最大峰值（`maxSurge`）是 25%【Deployments-BE2A】。  \n该值为 `.spec.strategy.rollingUpdate.maxSurge` 字段的默认值，可表示为百分比或绝对数，百分比会向上取整为绝对数【Deployments-BE2A】。  \n文档中明确指出：“此字段的默认值为 25%”【Deployments-BE2A】。  \n补充说明：文档 `deploy_text-AB14` 也印证了该默认值，称“最多多出 125%（最大峰值 25%）”【deploy_text-AB14】。"
+    },
+    {
+      "file": "deploy_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cdb-3356-7216-bd16-770662a7b8e5",
+      "pages": 1,
+      "duration_ms": 6119,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "Deployments.md §63最大峰值   {#max-surge}"
+      ],
+      "summary": "Kubernetes 中 Deployment 滚动更新的默认最大峰值（maxSurge）是 25%【Deployments-BE2A】。"
+    },
+    {
+      "file": "hpa_text.pdf",
+      "profile": "upload",
+      "ok": true,
+      "doc_id": "01a22cdb-470e-7077-ae85-654b413564f6",
+      "pages": null,
+      "duration_ms": 57,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "hpa_text.pdf §1",
+        "Pod 水平自动扩缩.md §3HorizontalPodAutosca"
+      ],
+      "summary": "HPA控制回路的默认同步间隔是15秒【hpa_text-F0B5】。  \n该间隔由 `kube-controller-manager` 的 `--horizontal-pod-autoscaler-sync-period` 参数设置【Pod 水平自动扩缩-C453】。"
+    },
+    {
+      "file": "hpa_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cdb-6fbb-7b64-82e9-0594779862de",
+      "pages": 1,
+      "duration_ms": 7111,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "hpa_scan.pdf §p1 b1HPA 同步间隔(数字文本)",
+        "Pod 水平自动扩缩.md §3HorizontalPodAutosca"
+      ],
+      "summary": "HPA控制回路的默认同步间隔是15秒【hpa_scan-7205】。  \n该间隔由 `kube-controller-manager` 的 `--horizontal-pod-autoscaler-sync-period` 参数设置【Pod 水平自动扩缩-C453】。"
+    },
+    {
+      "file": "endpoint_text.pdf",
+      "profile": "upload",
+      "ok": true,
+      "doc_id": "01a22cdb-854d-71a7-a5ee-c18f52a2c9be",
+      "pages": null,
+      "duration_ms": 64,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "EndpointSlice.md §2EndpointSlice API {#",
+        "endpoint_text.pdf §1"
+      ],
+      "summary": "EndpointSlice 是通过以下标准来组织网络端点的：\n\n- 唯一的 IP 地址簇  \n- 协议  \n- 端口号  \n- Service 名称【EndpointSlice-07EB】  \n- 同时，EndpointSlice 仅包含与所属 Service 的选择算符匹配的所有 Pod 的引用【EndpointSlice-07EB】【endpoint_text-07A1】"
+    },
+    {
+      "file": "endpoint_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cdb-aa9b-73f0-ad42-960e15855d9b",
+      "pages": 1,
+      "duration_ms": 5080,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "EndpointSlice.md §2EndpointSlice API {#",
+        "endpoint_scan.pdf §p1 b1EndpointSlice（数字文本）"
+      ],
+      "summary": "EndpointSlice 是通过以下标准来组织网络端点的：\n\n- 唯一的 IP 地址簇  \n- 协议  \n- 端口号  \n- Service 名称  \n\n【EndpointSlice-07EB】  \n【endpoint_scan-55F0】"
+    },
+    {
+      "file": "multicolumn.pdf",
+      "profile": "visual",
+      "ok": true,
+      "doc_id": "01a22cdb-dbf1-7a14-9b46-8990ab108634",
+      "pages": 1,
+      "duration_ms": 8126,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "Pod.md §1Pod",
+        "临时容器.md §2了解临时容器   {#understan",
+        "工作负载.md §1工作负载",
+        "Pod.md §5使用 Pod   {#working-w"
+      ],
+      "summary": "是的，Pod 是 Kubernetes 中最小的可部署单元。\n\n* **Pod 是可以在 Kubernetes 中创建和管理的、最小的可部署的计算单元**【Pod-2287】。  \n* Pod 是 Kubernetes 应用程序的基本构建块【临时容器-D9ED】。  \n* 在 Kubernetes 中，Pod 代表的是集群上处于运行状态的一组或更多容器的集合【工作负载-8656】。  \n* 你很少在 Kubernetes 中直接创建一个个的 Pod，因为 Pod 被设计成了相对临时性的、用后即抛的一次性实体【Pod-CFF3】。"
+    },
+    {
+      "file": "table_digital.pdf",
+      "profile": "upload",
+      "ok": true,
+      "doc_id": "01a22cdb-f7cd-718f-9ab9-91d973dd96b0",
+      "pages": null,
+      "duration_ms": 52,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": 1.0,
+      "answer_status": "PASS",
+      "sources": [
+        "table_digital.pdf §1"
+      ],
+      "summary": "- Alpha 的押金金额为 700 元  \n- Alpha 的数量为 3  \n【table_digital-80C0】"
+    },
+    {
+      "file": "table_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cdc-165a-7d6c-b7ab-063d7e150d2a",
+      "pages": 1,
+      "duration_ms": 4078,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": 1.0,
+      "answer_status": "PASS",
+      "sources": [
+        "table_scan.pdf §p1 b3"
+      ],
+      "summary": "Alpha 的押金金额为 700 元，数量为 3。【table_scan-3946】"
+    },
+    {
+      "file": "mixed_text_scan.pdf",
+      "profile": "auto",
+      "ok": true,
+      "doc_id": "01a22cdc-3b9d-7fb2-b795-a96d1b7bcddf",
+      "pages": 2,
+      "duration_ms": 5083,
+      "source_hit": true,
+      "answer_hit": true,
+      "cell_hit": null,
+      "answer_status": "PASS",
+      "sources": [
+        "EndpointSlice.md §2EndpointSlice API {#"
+      ],
+      "summary": "EndpointSlice 是通过以下标准来组织网络端点的：\n\n- 唯一的 IP 地址簇  \n- 协议  \n- 端口号  \n- Service 名称【EndpointSlice-07EB】"
+    }
+  ]
+}

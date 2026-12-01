@@ -20,6 +20,7 @@ from kongming.rag.schema_graph import (
     drop_schema_hint_tables,
     infer_roles,
     schema_hint_tables,
+    select_amount_tables,
     select_bridge_tables,
 )
 from kongming.rag.schema_graph_loader import _load_descriptions, load_schema_graph
@@ -168,6 +169,31 @@ def test_bridge_zero_extension_without_path(
     graph = infer_roles(graph_tables, graph_fks)
     # 从孤立维表出发没有事件角色,不扩展
     assert select_bridge_tables(graph, [(SCHEMA, "film")], QUESTION, max_bridges=6) == []
+
+
+def test_amount_table_added_for_transaction_amount_question(
+    graph_tables: list[GraphTable], graph_fks: list[GraphForeignKey]
+) -> None:
+    """问收入而金额表没被召回:按结构补上,并给出它指向事件表的连接条件。"""
+    graph = infer_roles(graph_tables, graph_fks)
+    picked = select_amount_tables(
+        graph, [(SCHEMA, "rental"), (SCHEMA, "film")], "每个影片分类的租金收入"
+    )
+    assert [path.key[1] for path in picked] == ["payment"]
+    edge = picked[0].edges[0]
+    assert edge.source_table == "payment" and edge.target_table == "rental"
+
+
+def test_amount_table_not_added_unless_asked(
+    graph_tables: list[GraphTable], graph_fks: list[GraphForeignKey]
+) -> None:
+    """不问交易金额、问的是定价、金额表已在清单、或没有已召回事件表:都不补。"""
+    graph = infer_roles(graph_tables, graph_fks)
+    rental = [(SCHEMA, "rental")]
+    assert select_amount_tables(graph, rental, "每个门店的租赁笔数") == []
+    assert select_amount_tables(graph, rental, "按定价折算的租金收入") == []
+    assert select_amount_tables(graph, [*rental, (SCHEMA, "payment")], "租金收入") == []
+    assert select_amount_tables(graph, [(SCHEMA, "film")], "影片租金收入") == []
 
 
 def test_schema_hint_table_parser_keeps_note() -> None:

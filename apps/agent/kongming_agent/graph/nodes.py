@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from kongming_agent import deps, numeric, sqlguard, sqlsemantic
+from kongming_agent import deps, numeric, sqlattribution, sqlguard, sqltimebasis
 from kongming_agent.apiclient import MetricHit, RagContext, SchemaMeta
 from kongming_agent.graph import slots
 from kongming_agent.graph.budget import Segment, converge
@@ -59,6 +59,7 @@ from kongming_agent.schemagraph import (
 )
 from kongming_agent.settings import Settings
 from kongming_agent.sqlprecheck import repair_distinct_order
+from kongming_agent.sqlquery import complete_hint
 
 # 装配预算分段优先级(0=不可切;小者先裁)。schema/history 殿后(无表结构
 # = 无 SQL 可生成);relations/metric 先行(与表结构信息部分冗余)
@@ -284,7 +285,7 @@ def _metric_hit_dicts(hits: Sequence[MetricHit]) -> list[dict[str, str | None]]:
 def _merge_doc_hints(
     base: list[dict[str, str]], extras: Sequence[list[dict[str, str]]]
 ) -> list[dict[str, str]]:
-    """原问命中在前,按引用键去重追加子查询命中;总量上限 8。
+    """原问命中在前,按引用键去重追加子查询命中;总量上限 DOC_HINT_LIMIT(12)。
 
     引用键缺失时以 source_ref+正文兜底去重,避免空键互相误合并。"""
     merged: list[dict[str, str]] = []
@@ -458,8 +459,8 @@ def clean_sql(raw: str) -> str:
 
 def _sql_hints(state: AgentState) -> dict[str, str]:
     """收集生成提示的各参考段(空段保留空串,渲染期再决定痕迹)。"""
-    schema = state.get("schema_hint") or ""
     graph = state_graph(state.get("schema_graph"))
+    schema = complete_hint(state.get("schema_hint") or "", state.get("error") or "", graph)
     return {
         "schema": schema if schema.strip() else _EMPTY_HINT,
         # 结构化事实段:角色/主键/外键;只注入召回与桥接表,完整图留给语义预检
@@ -480,11 +481,13 @@ def _sql_hints(state: AgentState) -> dict[str, str]:
     }
 
 
+def _question_of(state: AgentState) -> str:
+    """本轮生成与校验用的问句:指代消解产物优先,没有则用原问句。"""
+    return state.get("resolved_question") or state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+
+
 async def generate(state: AgentState) -> dict[str, object]:
-    # 下标:入口 state 恒写入 question(缺键属编程错误),保留下标求值序
-    question = state.get("resolved_question")
-    if not question:
-        question = state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    question = _question_of(state)
     # 意图路由看不到 schema;事件时间与金额时间都可用且问句只说了「按月」
     # 时,生成前先反问一次。上一轮已是澄清轮则不再追问(防循环),由历史补全。
     graph_for_clarify = state_graph(state.get("schema_graph"))
@@ -495,7 +498,7 @@ async def generate(state: AgentState) -> dict[str, object]:
         and state.get("last_fallback") != FALLBACK_CLARIFY
     ):
         clarify_graph = clarification_graph(graph_for_clarify, state.get("schema_hint") or "")
-        clarify = sqlsemantic.time_basis_clarification(question, clarify_graph)
+        clarify = sqltimebasis.time_basis_clarification(question, clarify_graph)
         if clarify:
             emit_event(
                 "trace",
@@ -569,26 +572,27 @@ async def generate(state: AgentState) -> dict[str, object]:
 # 解析走 liannu 引擎适配(模式化:影子对拍/切主/降级),判定语义不变
 def validate(state: AgentState) -> dict[str, object]:
     sql = state.get("generated_sql") or ""
+    graph = state_graph(state.get("schema_graph"))
     if not sql.strip():
         result = ValidationResult(passed=False, reason="EMPTY_SQL")
     else:
         result = sqlguard.validate(sql)
-        graph = state_graph(state.get("schema_graph"))
         if result.passed:
             repaired = repair_distinct_order(sql)
             if repaired is not None and repaired != sql:
                 sql = repaired
                 emit_event(
-                    "trace",
-                    {"node": "validate", "fields": {"kind": "distinct_order_autofix"}},
+                    "trace", {"node": "validate", "fields": {"kind": "distinct_order_autofix"}}
                 )
             if graph is not None and Settings().sql_semantic_guard:
-                early = semantic_guard(state, sql, graph)
+                early = semantic_guard(state, sql, graph, max_retry=MAX_RETRY)
                 if early is not None:
                     return early
     out: dict[str, object] = {"validation": result}
     if sql != (state.get("generated_sql") or ""):
         out["generated_sql"] = sql
+    if result.passed and graph is not None and Settings().sql_semantic_guard:
+        out["attribution_notes"] = sqlattribution.attribution_notes(sql, graph, _question_of(state))
     if not result.passed and result.permission_block:
         out["end_reason"] = "blocked"
         out["error"] = result.reason
@@ -768,24 +772,32 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
     )
     summary = answer or "文档中未提及相关内容。"
     summary, sources = _sanitize_doc_sources(summary, doc_hints)
-    # data 意图原本要求取数;无表结构时才回退文档。文档若连一条可引用来源
-    # 都没有,说明它并未覆盖问题,不能把「未提及」包装成成功终态——保持
-    # 数据态 NO_DATA,避免负例/实体错配被文档兜底吞掉。
+    # data 意图原本要求取数;无表结构,或 SQL 生成器已表明没有相关表时,才回退
+    # 文档。文档若连一条可引用来源都没有,说明它并未覆盖问题,不能把「未提及」
+    # 包装成成功终态——保持数据态 NO_DATA,避免负例/实体错配被文档兜底吞掉。
+    no_usable_schema = (
+        not (state.get("schema_hint") or "").strip() or state.get("end_reason") == "no_data"
+    )
     if (
         state.get("intent") == INTENT_DATA
         and not state.get("has_attachments")
-        and not (state.get("schema_hint") or "").strip()
         and doc_hints
         and not sources
+        and no_usable_schema
     ):
         return {"end_reason": "no_data", "error": _NO_DATA_ERROR, "sources": []}
-    return {
+    out: dict[str, object] = {
         "execution": ExecutionResult(verdict="PASS", columns=[], rows=[]),
         "summary": summary,
         "insights": [],
         "stats": {},
         "sources": sources,  # 结构化来源(空=SQL 道/无命中)
     }
+    if state.get("end_reason") == "no_data":
+        # 从哨兵回退到文档回答时覆盖失败终态,否则 PASS 仍会带 no_data。
+        out["end_reason"] = ""
+        out["error"] = ""
+    return out
 
 
 # 标识列名信号与期间词:与 api 侧 图表列角色画像同规则(跨进程各自落地的
@@ -919,15 +931,16 @@ async def summarize(state: AgentState) -> dict[str, object]:
     if execution is None or not execution.rows:
         return {"summary": "查询无结果。", "insights": [], "stats": {}}
     stats = compute_stats(execution.columns, execution.rows)
-    # 下标:入口 state 恒写入 question(缺键属编程错误),保留下标求值序
-    question = state.get("resolved_question")
-    if not question:
-        question = state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    question = _question_of(state)
     columns, rows = execution.columns, execution.rows
     # 标量结果(单行单列数值)答案唯一确定,服务端直接作答,不经模型复述
     scalar = scalar_summary(state, question, columns, rows)
     if scalar is not None:
-        return {"summary": scalar, "insights": [], "stats": stats}
+        return {
+            "summary": scalar,
+            "insights": sqlattribution.insight_items(state.get("attribution_notes") or []),
+            "stats": stats,
+        }
     focus = _summary_focus(state, question, columns, rows)
     registry = slots.build_registry(
         question=question,
@@ -963,7 +976,14 @@ async def summarize(state: AgentState) -> dict[str, object]:
         if worst.violation is not None:
             # summary 合规、个别 insight 被丢弃:违约也要可观测
             slots.emit_contract_event(node="summarize", result=worst, tier="insight_dropped")
-        return {"summary": rendered, "insights": rendered_insights, "stats": stats}
+        return {
+            "summary": rendered,
+            "insights": [
+                *rendered_insights,
+                *sqlattribution.insight_items(state.get("attribution_notes") or []),
+            ],
+            "stats": stats,
+        }
     if rendered:
         # 数字合规但没回答问句关注维度(如问城市却只报金额极值):改用确定性轮廓
         worst = slots.ContractResult("", detail="focus_label_omitted")
@@ -975,6 +995,6 @@ async def summarize(state: AgentState) -> dict[str, object]:
         "summary": slots.outline_answer(
             columns=columns, rows=rows, stats=stats, label_index=focus.index
         ),
-        "insights": [],
+        "insights": sqlattribution.insight_items(state.get("attribution_notes") or []),
         "stats": stats,
     }

@@ -12,6 +12,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from kongming.rag.models import RecallHit
+
 ROLE_EVENT = "event"
 ROLE_AMOUNT = "amount"
 ROLE_DIMENSION = "dimension"
@@ -92,6 +94,13 @@ class SchemaGraph:
 
     def outgoing(self, key: TableKey) -> list[GraphForeignKey]:
         return [fk for fk in self.foreign_keys if fk.source_key == key]
+
+    def trusts(self, key: TableKey) -> bool:
+        """索引或提示里的这张表是否可信:所在 schema 归图管辖时必须是图里的真实表
+        (已删除、改名、分区子表的残留行不可信);管辖外的 schema 图无从判断,按可信。"""
+        if self.table(key) is not None:
+            return True
+        return not any(t.schema_name == key[0] for t in self.tables)
 
     def project(self, keys: Sequence[TableKey], notes: Mapping[TableKey, str]) -> SchemaGraph:
         """按需下发子图;缺失任一键即 complete=False(调用方跳过硬拒绝)。"""
@@ -405,6 +414,78 @@ def _mentioned(question: str, table: GraphTable) -> bool:
         if len(token) >= 2 and token in text:
             return True
     return False
+
+
+# 问句的交易金额语义与定价口径词:与 agent 侧 kongming_agent.sqlamount 同一词面
+# (跨进程各自落地的纯值面规则,改动须两侧同步)
+_TRANSACTION_WORDS = (
+    "收入",
+    "营收",
+    "营业额",
+    "销售额",
+    "流水",
+    "实收",
+    "实付",
+    "收款",
+    "付款",
+    "支付",
+    "消费",
+    "支出",
+    "开销",
+    "花费",
+    "revenue",
+    "sales",
+    "income",
+    "spending",
+    "spent",
+    "paid",
+)
+_PRICE_WORDS = ("定价", "单价", "标价", "price")
+MAX_AMOUNT_TABLES = 2
+
+
+def asks_transaction_amount(question: str) -> bool:
+    """问句是否在要实际交易金额(收入、实付一类),且没有声明按定价口径。"""
+    lower = question.lower()
+    if not any(word in lower for word in _TRANSACTION_WORDS):
+        return False
+    return not any(word in lower for word in _PRICE_WORDS)
+
+
+def select_amount_tables(
+    graph: SchemaGraph, recalled: Sequence[TableKey], question: str
+) -> list[BridgePath]:
+    """问交易金额时,把已召回事件表对应的金额角色表补进提示。
+
+    金额表不作桥接目标(见 select_bridge_tables),只靠知识条目召回;问「收入」而金额
+    表没被召回时,模型会把定价一类列相加顶替。这里只认结构:金额角色且外键指向已
+    召回的事件表;不看表名、不猜语义。每张金额表带一条指向事件表的连接条件。
+    """
+    if not graph.complete or not asks_transaction_amount(question):
+        return []
+    listed = set(recalled)
+    events = {
+        key
+        for key in listed
+        if (table := graph.table(key)) is not None and table.role == ROLE_EVENT
+    }
+    if not events:
+        return []
+    out: list[BridgePath] = []
+    for table in graph.tables:
+        if table.role != ROLE_AMOUNT or table.key in listed:
+            continue
+        edge = next((fk for fk in graph.outgoing(table.key) if fk.target_key in events), None)
+        if edge is not None:
+            out.append(BridgePath(key=table.key, edges=(edge,)))
+            if len(out) >= MAX_AMOUNT_TABLES:
+                break
+    return out
+
+
+def drop_unknown_hits(hits: Sequence[RecallHit], graph: SchemaGraph) -> list[RecallHit]:
+    """召回命中里剔除图里已没有的表(索引残留),不让它们占召回名额。"""
+    return [hit for hit in hits if graph.trusts((hit.schema_name, hit.table_name))]
 
 
 def format_table_hint(table: GraphTable) -> str:

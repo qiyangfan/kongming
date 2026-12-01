@@ -96,6 +96,9 @@ class ChatQueryOut(BaseModel):
     error: str | None
     # 原始技术错误(FAILED 携带;前端折叠「技术详情」,缺省隐藏)
     error_detail: str | None = None
+    # 兜底轮分类:CLARIFY=系统就问句口径反问(本轮不出 SQL,summary 是反问);
+    # 其余情况为空。verdict 同时呈 NO_DATA,调用方据此区分反问与取数失败
+    fallback_type: str | None = None
     # messageId 打通:assistant 落库消息 id(反馈提交引用)+执行数据源快照
     message_id: str | None = None
     datasource_key: str = "default"
@@ -138,6 +141,7 @@ def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
         retry_count=o.retry_count,
         error=o.error,
         error_detail=o.error_detail,
+        fallback_type=o.fallback_type,
         message_id=o.message_id,
         datasource_key=o.datasource_key,
         pending_tool_calls=[

@@ -6,7 +6,7 @@ dataset:
   tenant: default
   datasource_key: default
   corpus_dir: corpus_k8s
-  top_k: 5
+  top_k: 12
   min_questions: 63
   min_multihop: 45
 questions:

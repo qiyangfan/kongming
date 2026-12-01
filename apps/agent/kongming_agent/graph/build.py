@@ -7,6 +7,7 @@ from functools import lru_cache
 from langgraph.graph import END, START, StateGraph
 
 from kongming_agent.graph import intent_nodes, nodes
+from kongming_agent.graph.intent_words import is_document_table_question
 from kongming_agent.graph.nodes import MAX_RETRY  # re-export(测试与调用方统一入口)
 from kongming_agent.graph.state import AgentState, fused_takes_over
 from kongming_agent.graph.streams import stage_wrapper
@@ -33,9 +34,19 @@ def _after_route(state: AgentState) -> str:
 
 
 def _after_generate(state: AgentState) -> str:
-    """generate 输出哨兵短路产物(end_reason=no_data)直达失败终态——
-    零执行零重试;正常产物照常进本地预检。"""
+    """哨兵无表时:有文档+表格线索转文档回答,否则失败终态;正常进预检。
+
+    文档表格题常被 SQL 强意图词表分流;生成器返回 NO_RELEVANT_TABLE 后,
+    若检索已有文档命中且问句带文档/表格线索,文档证据是唯一可答依据。
+    """
     if state.get("end_reason"):
+        question = state.get("resolved_question") or state.get("question", "")
+        if (
+            state.get("end_reason") == "no_data"
+            and state.get("doc_hints")
+            and is_document_table_question(question)
+        ):
+            return "doc_answer"
         return "fail"
     return "validate"
 
@@ -138,7 +149,11 @@ def get_graph():  # type: ignore[no-untyped-def]
     )
     g.add_edge("doc_answer", END)
     # generate→validate 改条件边(哨兵短路直达 fail;见 _after_generate)
-    g.add_conditional_edges("generate", _after_generate, {"validate": "validate", "fail": END})
+    g.add_conditional_edges(
+        "generate",
+        _after_generate,
+        {"validate": "validate", "doc_answer": "doc_answer", "fail": END},
+    )
     g.add_conditional_edges(
         "validate", _after_validate, {"execute": "execute", "selfheal": "selfheal", "fail": END}
     )

@@ -198,6 +198,7 @@ def _assemble_outcome(
         chart_candidates=presentation.chart_candidates,
         retry_count=reply.retry_count,
         error=view.error,
+        fallback_type=reply.fallback_type,
         error_detail=view.error_detail,
         message_id=committed.mid,
         datasource_key=datasource_key,

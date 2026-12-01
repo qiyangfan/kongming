@@ -123,6 +123,13 @@ def test_link_gate_skips_fenced_code(tmp_path: Path) -> None:
     assert links.broken_links(tmp_path) == []
 
 
+def test_link_gate_skips_inline_code(tmp_path: Path) -> None:
+    """行内代码里的链接写法是在解释语法,不是真链接。"""
+    doc = tmp_path / "a.md"
+    doc.write_text("从 Markdown 提取 `[title](url)`;真实链接见 [设计](a.md)\n", encoding="utf-8")
+    assert links.broken_links(tmp_path) == []
+
+
 def test_link_gate_resolves_root_relative_against_scan_root(tmp_path: Path) -> None:
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "x.md").write_text("# x\n", encoding="utf-8")

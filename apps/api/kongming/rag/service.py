@@ -28,12 +28,16 @@ from kongming.rag.ports import (
     MemberTeamsReader,
     RagRepo,
     RelationExpansionPort,
+    SchemaGraphReader,
     SuggestionCacheEvictor,
 )
+from kongming.rag.schema_graph import SchemaGraph, drop_unknown_hits
 
 log = logging.getLogger(__name__)
 
 _RECALL_TOTAL_CAP = RECALL_TOP_K * 2
+# 结构图可用时各路多取的名额倍数:剔除索引残留(已删除/改名/分区子表的行)后仍够 top-K
+_RECALL_OVERFETCH = 2
 
 
 @dataclass
@@ -92,6 +96,7 @@ class RagService:
         expand_enabled: bool = False,  # 构造缺省关(未注入端口的调用方零行为)
         expand_max: int = 2,
         member_teams: MemberTeamsReader | None = None,  # 可见集合(未注入=纯公共)
+        graph_reader: SchemaGraphReader | None = None,  # 结构图读取(未注入=召回不筛表)
     ) -> None:
         self._repo = repo
         self._embedder = embedder
@@ -102,6 +107,7 @@ class RagService:
         self._expand_enabled = expand_enabled
         self._expand_max = max(0, expand_max)
         self._member_teams = member_teams
+        self._graph_reader = graph_reader
         # 按路闸门观测(main=主路 / prior=继承路);recall 消费后
         # 原样下发日志,不静默
         self._last_gate_trace: dict[str, object] = {}
@@ -225,27 +231,36 @@ class RagService:
                 by_question[cand.question] = cand
         return [c.sql_text for c in by_question.values()][:RECALL_TOP_K]
 
-    async def _recall_route(
+    async def _known_graph(
+        self, *, tenant_id: str, tenant_key: str, datasource_key: str
+    ) -> SchemaGraph | None:
+        """召回前取结构图(缓存命中不连库);图不可用或不完整时不做表过滤。"""
+        if self._graph_reader is None:
+            return None
+        graph = await self._graph_reader.load(
+            tenant_id=tenant_id, tenant_key=tenant_key, datasource_key=datasource_key
+        )
+        return graph if graph is not None and graph.complete else None
+
+    async def _fetch_route(
         self,
-        route: str,
         *,
         tenant_id: str,
         datasource_key: str,
         question: str,
         visible_teams: list[str],
-        knowledge_present: bool,
-        embedded: _EmbedSlot | None = None,  # 主路:回填本次问句向量供历史路复用
+        vector: list[float] | None,
+        graph: SchemaGraph | None,
     ) -> tuple[list[RecallHit], list[RecallHit]]:
-        """单路(向量+全文)召回并过闸;embedding 失败时向量路为空。"""
-        vector = await self._embed_or_none(question, degraded_note=f"{route} embedding 失败")
-        if embedded is not None:
-            embedded.vector = vector
+        """取一路的向量与全文命中;结构图可用时多取一倍并剔除图里已没有的表。"""
+        limit = RECALL_TOP_K * _RECALL_OVERFETCH if graph is not None else RECALL_TOP_K
         vector_hits = (
             await self._repo.recall.recall_vector(
                 tenant_id=tenant_id,
                 datasource_key=datasource_key,
                 vector=vector,
                 visible_team_ids=visible_teams,
+                limit=limit,
             )
             if vector is not None
             else []
@@ -255,6 +270,36 @@ class RagService:
             datasource_key=datasource_key,
             question=question,
             visible_team_ids=visible_teams,
+            limit=limit,
+        )
+        if graph is None:
+            return vector_hits, fulltext_hits
+        return drop_unknown_hits(vector_hits, graph), drop_unknown_hits(fulltext_hits, graph)
+
+    async def _recall_route(
+        self,
+        route: str,
+        *,
+        tenant_id: str,
+        tenant_key: str,
+        datasource_key: str,
+        question: str,
+        visible_teams: list[str],
+        knowledge_present: bool,
+        graph: SchemaGraph | None,
+        embedded: _EmbedSlot | None = None,  # 主路:回填本次问句向量供历史路复用
+    ) -> tuple[list[RecallHit], list[RecallHit]]:
+        """单路(向量+全文)召回并过闸;embedding 失败时向量路为空。"""
+        vector = await self._embed_or_none(question, degraded_note=f"{route} embedding 失败")
+        if embedded is not None:
+            embedded.vector = vector
+        vector_hits, fulltext_hits = await self._fetch_route(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            question=question,
+            visible_teams=visible_teams,
+            vector=vector,
+            graph=graph,
         )
         # 相关度闸门——各按本路原生分独立判定(vector=余弦相似度/
         # fulltext=ts_rank,量纲不共用);恒裁剪:不过闸整路裁掉后重融合
@@ -276,20 +321,24 @@ class RagService:
     async def _recall_main(
         self,
         tenant_id: str,
+        tenant_key: str,
         datasource_key: str,
         question: str,
         visible_teams: list[str],
         knowledge_present: bool,
+        graph: SchemaGraph | None,
     ) -> tuple[list[RecallHit], list[str]]:
         """主路召回融合并按主路向量召回 few-shot;返回 (融合命中, few-shot SQL)。"""
         embedded = _EmbedSlot()
         main_vector, main_fulltext = await self._recall_route(
             "main",
             tenant_id=tenant_id,
+            tenant_key=tenant_key,
             datasource_key=datasource_key,
             question=question,
             visible_teams=visible_teams,
             knowledge_present=knowledge_present,
+            graph=graph,
             embedded=embedded,
         )
         fused = rrf_fuse([main_vector, main_fulltext])
@@ -312,14 +361,16 @@ class RagService:
         *,
         tenant_id: str,
         datasource_key: str,
+        tenant_key: str,
         question: str,
         prior: str,
         visible_teams: list[str],
         knowledge_present: bool,
+        graph: SchemaGraph | None,
     ) -> tuple[list[RecallHit], list[str]]:
         """有继承问句时并入继承路命中的新表;返回 (融合命中, few-shot SQL)。"""
         fused, fewshot_sqls = await self._recall_main(
-            tenant_id, datasource_key, question, visible_teams, knowledge_present
+            tenant_id, tenant_key, datasource_key, question, visible_teams, knowledge_present, graph
         )
         if prior and prior != question:
             # 继承路同样过闸(与主路同一判据同一阈值口径——"多轮依赖
@@ -327,10 +378,12 @@ class RagService:
             prior_vector, prior_fulltext = await self._recall_route(
                 "prior",
                 tenant_id=tenant_id,
+                tenant_key=tenant_key,
                 datasource_key=datasource_key,
                 question=prior,
                 visible_teams=visible_teams,
                 knowledge_present=knowledge_present,
+                graph=graph,
             )
             seen = {(h.schema_name, h.table_name) for h in fused}
             fused = fused + [
@@ -436,11 +489,15 @@ class RagService:
         )
         fused, fewshot_sqls = await self._recall_with_history(
             tenant_id=tenant_id,
+            tenant_key=tenant_key,
             datasource_key=datasource_key,
             question=question,
             prior=prior,
             visible_teams=visible_teams,
             knowledge_present=knowledge_present,
+            graph=await self._known_graph(
+                tenant_id=tenant_id, tenant_key=tenant_key, datasource_key=datasource_key
+            ),
         )
         ctx = await self._assemble_context(
             tenant_id=tenant_id,
@@ -460,6 +517,7 @@ class RagService:
         self,
         *,
         tenant_id: str,
+        tenant_key: str,
         datasource_key: str,
         question: str,
         visible_teams: list[str],
@@ -477,34 +535,30 @@ class RagService:
             vector = (await self._embedder.embed([question]))[0]
         except EmbeddingError:
             log.warning("试跑 embedding 失败(降级纯全文路)")
-        vector_hits = (
-            await self._repo.recall.recall_vector(
-                tenant_id=tenant_id,
-                datasource_key=datasource_key,
-                vector=vector,
-                visible_team_ids=visible_teams,
-            )
-            if vector is not None
-            else []
-        )
-        fulltext_hits = await self._repo.recall.recall_fulltext(
+        vector_hits, fulltext_hits = await self._fetch_route(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
             question=question,
-            visible_team_ids=visible_teams,
+            visible_teams=visible_teams,
+            vector=vector,
+            graph=await self._known_graph(
+                tenant_id=tenant_id, tenant_key=tenant_key, datasource_key=datasource_key
+            ),
         )
         fused = rrf_fuse([vector_hits, fulltext_hits])
-        # 未配置闸门或知识为空时不裁剪，verdict 留空表示未判定。
+        vec_gate, ft_gate = self._probe_gates(vector_hits, fulltext_hits, knowledge_present)
+        return vector_hits, fulltext_hits, fused, vec_gate, ft_gate
+
+    def _probe_gates(
+        self, vector_hits: list[RecallHit], fulltext_hits: list[RecallHit], knowledge_present: bool
+    ) -> tuple[GateResult[RecallHit], GateResult[RecallHit]]:
+        """试跑的两路闸结果:未配置闸门或知识为空时不裁剪,verdict 留空表示未判定。"""
         configs = self._gate_configs()
         if configs is not None and knowledge_present:
             vec_cfg, ft_cfg = configs
-            vec_gate = gate_hits(vector_hits, **vec_cfg)
-            ft_gate = gate_hits(fulltext_hits, **ft_cfg)
-        else:
-            # 未注入(测试轻量装配)或零知识旁路:不判不裁,verdict=None 透出
-            vec_gate = GateResult(passed=vector_hits)
-            ft_gate = GateResult(passed=fulltext_hits)
-        return vector_hits, fulltext_hits, fused, vec_gate, ft_gate
+            return gate_hits(vector_hits, **vec_cfg), gate_hits(fulltext_hits, **ft_cfg)
+        # 未注入(测试轻量装配)或零知识旁路:不判不裁,verdict=None 透出
+        return GateResult(passed=vector_hits), GateResult(passed=fulltext_hits)
 
     def _probe_expansion(
         self, expansions: list[RelationExpansion], fused_keys: list[tuple[str, str]]
@@ -566,6 +620,7 @@ class RagService:
         )
         vector_hits, fulltext_hits, fused, vec_gate, ft_gate = await self._probe_recall(
             tenant_id=tenant_id,
+            tenant_key=tenant_key,
             datasource_key=datasource_key,
             question=question,
             visible_teams=visible_teams,

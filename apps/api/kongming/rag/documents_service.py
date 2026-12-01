@@ -15,13 +15,26 @@ from typing import Any, cast
 from sqlalchemy.exc import IntegrityError
 
 from kongming.rag.chunker import chunk_document, index_text
+from kongming.rag.documents_multihop import (
+    embed_queries,
+    merge_multihop_parent_ids,
+    split_compound_queries,
+)
+from kongming.rag.documents_recall import (
+    EntityGraphState,
+    RecallPaths,
+    expand_parent_ids_by_documents,
+    finalize_evidence_parents,
+    fuse_paths,
+    probe_paths,
+    recall_vector_hits,
+)
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.entity_extract import (
     EntityExtractError,
     EntityExtractorPort,
     normalize_entity_name,
 )
-from kongming.rag.models import rrf_fuse_ids
 from kongming.rag.ports import EmbeddingPort, EntityGraphPort
 from kongming.rag.rerank import RerankError, RerankPort, record_rerank_usage
 
@@ -30,7 +43,7 @@ log = logging.getLogger(__name__)
 # 召回级参数按代码版本固化(质量口径与索引文本/嵌入模型绑定):改值须过
 # 检索评测矩阵并更新基线,不做运行时配置——线上行为必须与评测基线同源。
 _CHILD_TOP_K = 8
-_PARENT_TOP_K = 5
+_PARENT_TOP_K = 12  # 12=召回/上下文拐点:15/20 仅 +1.6pp 全跳,不再加上下文
 
 
 @dataclass(frozen=True)
@@ -50,44 +63,6 @@ class EntityGraphLimits:
     entity_seed_max: int = 20
     neighbor_quota: int = 20
     min_coverage: float = 0.3
-
-
-@dataclass(frozen=True)
-class EntityGraphState:
-    """单次检索的实体图门禁/观测状态(试跑与覆盖端点共用)。"""
-
-    switch: bool
-    active: bool
-    reason: str
-    coverage: dict[str, int | float]
-    seed_children: int = 0
-    seed_entities: int = 0
-    candidates: int = 0
-    truncated: bool = False
-
-    def as_dict(self) -> dict[str, Any]:
-        """响应模型形态(键集固定,计数与比率并列)。"""
-        return {
-            "switch": self.switch,
-            "active": self.active,
-            "reason": self.reason,
-            "coverage": dict(self.coverage),
-            "seed_children": self.seed_children,
-            "seed_entities": self.seed_entities,
-            "candidates": self.candidates,
-            "truncated": self.truncated,
-        }
-
-
-@dataclass(frozen=True)
-class RecallPaths:
-    """一次召回的逐路命中与实体图状态(结构化返回,避免长解包)。"""
-
-    vector_hits: list[dict[str, Any]]
-    fulltext_hits: list[dict[str, Any]]
-    entity_hits: list[dict[str, Any]]
-    neighbor_hits: list[dict[str, Any]]
-    graph_state: EntityGraphState | None
 
 
 _DEFAULT_LIMITS = RecallLimits()
@@ -402,22 +377,6 @@ def derive_citation_key(*, parent_id: str, doc_name: str) -> str:
     return f"{prefix}-{hasher}"
 
 
-def _rrf_parent_ids(
-    fused: list[str], id_to_parent: Mapping[str, str], *, top_k: int = _PARENT_TOP_K
-) -> list[str]:
-    """RRF 名次→父块首现去重截断(未启用精排的既有路径;精排降级同源复用)。
-
-    top_k 由调用方给定:主检索固定 _PARENT_TOP_K,试跑按请求上限放宽。"""
-    parent_ids: list[str] = []
-    for cid in fused:
-        pid = id_to_parent.get(str(cid))
-        if pid and pid not in parent_ids:
-            parent_ids.append(pid)
-        if len(parent_ids) >= top_k:
-            break
-    return parent_ids
-
-
 def rank_parents_by_score(
     pool_ids: list[str],
     scores: list[float],
@@ -589,23 +548,26 @@ async def _recall_paths(
     entity_extractor: EntityExtractorPort | None,
     entity_quota: int,
     entity_graph: EntityGraphLimits | None = None,
+    vector: list[float] | None = None,
+    embed: bool = True,
 ) -> RecallPaths:
     """两路召回+可选查询实体路+可选实体图邻居路。
 
     向量失败降级纯全文;查询实体/邻居路异常均降级空路,不阻断既有两路。
     实体图关闭或未注入时邻居路为空、状态为 None,融合结果与变更前一致。
+    vector 由调用方预置时直接复用(多问句批量 embedding);embed=False
+    表示调用方已尝试过 embedding,失败时不再二次出站。
     """
-    vector_hits: list[dict[str, Any]] = []
-    try:
-        vector = (await embedder.embed([question]))[0]
-        vector_hits = await repo.recall_children_vector(
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            vector=vector,
-            top_k=child_top_k,
-        )
-    except Exception:
-        log.warning("文档向量路失败(降级纯全文)", exc_info=True)
+    vector_hits, vector = await recall_vector_hits(
+        repo,
+        embedder,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        question=question,
+        child_top_k=child_top_k,
+        vector=vector,
+        embed=embed,
+    )
     fulltext_hits = await repo.recall_children_fulltext(
         tenant_id=tenant_id,
         datasource_key=datasource_key,
@@ -631,7 +593,138 @@ async def _recall_paths(
         entity_extractor=entity_extractor,
         limits=entity_graph,
     )
-    return RecallPaths(vector_hits, fulltext_hits, entity_hits, *graph_paths)
+    return RecallPaths(vector_hits, fulltext_hits, entity_hits, *graph_paths, query_vector=vector)
+
+
+async def _recall_subquery_parents(
+    repo: SqlDocumentRepo,
+    embedder: EmbeddingPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    subqueries: list[str],
+    vectors: list[list[float] | None],
+    limits: RecallLimits,
+) -> tuple[list[list[str]], bool]:
+    """子问只走向量/全文;返回父块序与是否跨文档分布。"""
+    out: list[list[str]] = []
+    docs: set[str] = set()
+    for idx, subquery in enumerate(subqueries, start=1):
+        try:
+            sub_paths = await _recall_paths(
+                repo,
+                embedder,
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                question=subquery,
+                child_top_k=limits.child_top_k,
+                entity_extractor=None,
+                entity_quota=0,
+                entity_graph=None,
+                vector=vectors[idx],
+                embed=False,
+            )
+        except Exception:  # 子问异常按空路降级,原问结果不得被阻断
+            log.warning("文档子问召回失败(按空路处理, index=%d)", idx, exc_info=True)
+            out.append([])
+            continue
+        for hit in [*sub_paths.vector_hits, *sub_paths.fulltext_hits]:
+            ref = str(hit.get("source_ref", ""))
+            if ref:
+                docs.add(ref.split(" §")[0])
+                break
+        _, _, sub_parent_ids = fuse_paths(
+            sub_paths,
+            fused_top=limits.parent_top_k * 2,
+            parent_top_k=limits.parent_top_k * 2,
+        )
+        sub_parent_ids = await expand_parent_ids_by_documents(
+            repo,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            parent_ids=sub_parent_ids,
+            vector=vectors[idx],
+            top_k=limits.parent_top_k,
+        )
+        out.append(sub_parent_ids)
+    return out, len(docs) >= 2
+
+
+async def _recall_with_decomposition(
+    repo: SqlDocumentRepo,
+    embedder: EmbeddingPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    question: str,
+    limits: RecallLimits,
+    entity_extractor: EntityExtractorPort | None,
+    entity_graph: EntityGraphLimits | None,
+) -> tuple[RecallPaths, list[str], list[list[str]]]:
+    """原问完整召回 + 子问补检;返回 (原问路径, 分句, 子问父块序)。"""
+    subqueries = split_compound_queries(question)
+    vectors: list[list[float] | None] = [None] * (1 + len(subqueries))
+    if subqueries:
+        vectors = await embed_queries(embedder, [question, *subqueries])
+    paths = await _recall_paths(
+        repo,
+        embedder,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        question=question,
+        child_top_k=limits.child_top_k,
+        entity_extractor=entity_extractor,
+        entity_quota=limits.entity_quota,
+        entity_graph=entity_graph,
+        vector=vectors[0] if subqueries else None,
+        embed=not subqueries,
+    )
+    sub_parent_lists, cross_doc = await _recall_subquery_parents(
+        repo,
+        embedder,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        subqueries=subqueries,
+        vectors=vectors,
+        limits=limits,
+    )
+    return replace(paths, cross_doc_hint=cross_doc), subqueries, sub_parent_lists
+
+
+async def _original_parent_ids(
+    repo: SqlDocumentRepo,
+    reranker: RerankPort | None,
+    paths: RecallPaths,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    question: str,
+    limits: RecallLimits,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """原问父块序:先 RRF,精排启用且成功时替换;返回融合态供试跑。"""
+    fused_top = reranker.pool_topk if reranker is not None else limits.parent_top_k * 2
+    fused, id_to_parent, fallback = fuse_paths(
+        paths,
+        fused_top=fused_top,
+        parent_top_k=limits.parent_top_k,
+    )
+    if reranker is not None and fused:
+        return (
+            await _rerank_parent_ids(
+                repo,
+                reranker,
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                question=question,
+                fused=fused,
+                id_to_parent=id_to_parent,
+                fallback=fallback,
+                top_k=limits.parent_top_k,
+            ),
+            fused,
+            id_to_parent,
+        )
+    return fallback, fused, id_to_parent
 
 
 async def _recall_stage(
@@ -651,51 +744,46 @@ async def _recall_stage(
     主检索(retrieve_docs)与试跑(probe_docs)同源:同配置同输入时父块序
     一致。两路命中行携带原生分(score:向量路=余弦距离、全文路=ts_rank,
     量纲互异,仅试跑逐路展示消费,主检索不读)。实体扩展/邻居路未注入时
-    对应列表为空,RRF 融合结果与未引入该机制一致(逐字零回归)。"""
-    paths = await _recall_paths(
+    对应列表为空,RRF 融合结果与未引入该机制一致(逐字零回归)。
+
+    多跳问句按问号切分后依次补检:原问保留前 3 个父块,子问只补剩余
+    名额;无问号单跳问句不触发,路径与旧版逐字一致。子问只走向量/全文,
+    不再重复实体抽取与图邻居,避免按问句数放大 LLM/图查询成本。
+    """
+    paths, subqueries, sub_parent_lists = await _recall_with_decomposition(
         repo,
         embedder,
         tenant_id=tenant_id,
         datasource_key=datasource_key,
         question=question,
-        child_top_k=limits.child_top_k,
+        limits=limits,
         entity_extractor=entity_extractor,
-        entity_quota=limits.entity_quota,
         entity_graph=entity_graph,
     )
-    fused = rrf_fuse_ids(
-        [
-            [str(h["id"]) for h in paths.vector_hits],
-            [str(h["id"]) for h in paths.fulltext_hits],
-            [str(h["id"]) for h in paths.entity_hits],
-            [str(h["id"]) for h in paths.neighbor_hits],
-        ],
-        top=reranker.pool_topk if reranker is not None else limits.parent_top_k * 2,
+    parent_ids, fused, id_to_parent = await _original_parent_ids(
+        repo,
+        reranker,
+        paths,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        question=question,
+        limits=limits,
     )
-    # 子块 id → parent_id(保序)
-    id_to_parent = {
-        str(h["id"]): str(h["parent_id"])
-        for h in [
-            *paths.vector_hits,
-            *paths.fulltext_hits,
-            *paths.entity_hits,
-            *paths.neighbor_hits,
-        ]
-    }
-    if reranker is not None and fused:
-        parent_ids = await _rerank_parent_ids(
-            repo,
-            reranker,
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            question=question,
-            fused=fused,
-            id_to_parent=id_to_parent,
-            fallback=_rrf_parent_ids(fused, id_to_parent, top_k=limits.parent_top_k),
-            top_k=limits.parent_top_k,
-        )
-    else:
-        parent_ids = _rrf_parent_ids(fused, id_to_parent, top_k=limits.parent_top_k)
+    parent_ids = merge_multihop_parent_ids(parent_ids, sub_parent_lists, top_k=limits.parent_top_k)
+    parent_ids = await finalize_evidence_parents(
+        repo,
+        embedder,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        subqueries=subqueries,
+        parent_ids=parent_ids,
+        vector=paths.query_vector,
+        cross_doc_hint=paths.cross_doc_hint,
+        fused=fused,
+        id_to_parent=id_to_parent,
+        child_top_k=limits.child_top_k,
+        parent_top_k=limits.parent_top_k,
+    )
     return {
         "vector_hits": paths.vector_hits,
         "fulltext_hits": paths.fulltext_hits,
@@ -705,6 +793,7 @@ async def _recall_stage(
         "fused": fused,
         "id_to_parent": id_to_parent,
         "parent_ids": parent_ids,
+        "query_decomposition": subqueries,
     }
 
 
@@ -814,49 +903,6 @@ def _probe_parent_rows(
     return parent_rows
 
 
-def _probe_paths(
-    stage: dict[str, Any], entity_extractor: EntityExtractorPort | None
-) -> dict[str, list[dict[str, Any]]]:
-    """试跑逐路命中(原生分);实体路仅在注入抽取器时出现。"""
-
-    def _hits(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [
-            {
-                "child_id": str(h["id"]),
-                "parent_id": str(h["parent_id"]),
-                "score": float(h["score"]),
-            }
-            for h in rows
-        ]
-
-    paths: dict[str, list[dict[str, Any]]] = {
-        "vector": _hits(stage["vector_hits"]),
-        "fulltext": _hits(stage["fulltext_hits"]),
-    }
-    if entity_extractor is not None:
-        # 实体路原生分=共享实体数(match_count;量纲独立,仅逐路展示)
-        paths["entity"] = [
-            {
-                "child_id": str(h["id"]),
-                "parent_id": str(h["parent_id"]),
-                "score": float(h["match_count"]),
-            }
-            for h in stage["entity_hits"]
-        ]
-    graph = stage.get("entity_graph")
-    if isinstance(graph, dict) and cast("dict[str, Any]", graph).get("active"):
-        # 邻居路原生分=共享实体数;开关/覆盖不满足时该路不出现
-        paths["neighbor"] = [
-            {
-                "child_id": str(h["id"]),
-                "parent_id": str(h["parent_id"]),
-                "score": float(h["match_count"]),
-            }
-            for h in stage["neighbor_hits"]
-        ]
-    return paths
-
-
 async def _probe_entity_graph(
     repo: SqlDocumentRepo,
     stage: dict[str, Any],
@@ -916,7 +962,7 @@ async def probe_docs(
     parent_ids = stage["parent_ids"][:parent_top_k]
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=parent_ids)
     return {
-        "paths": _probe_paths(stage, entity_extractor),
+        "paths": probe_paths(stage, entity_extractor),
         "fused_children": [
             {
                 "child_id": str(cid),
@@ -934,4 +980,5 @@ async def probe_docs(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
         ),
+        "query_decomposition": list(stage.get("query_decomposition") or []),
     }

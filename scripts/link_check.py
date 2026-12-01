@@ -1,6 +1,6 @@
 """Markdown 相对链接校验:文件改名/移动后残留的失效链接在 lint-config 门禁拦下。
 
-只校验形似仓内路径的目标(ASCII 文件名字符),跳过外链、纯锚点,以及正文里
+只校验形如真链接的目标,跳过外链、纯锚点、代码块与行内代码,以及正文里
 紧跟方括号的括注(如数组字面量 `[id, sum](说明)` 不是链接)。
 """
 
@@ -21,8 +21,11 @@ _SKIP_DIRS = {".git", "node_modules", ".venv", "dist", "corpus_k8s"}
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+
+
 def _prose(text: str) -> str:
-    """去掉围栏代码块:示例里的 markdown 链接不是真链接。"""
+    """去掉围栏代码块与行内代码:解释语法用的 markdown 链接写法不是真链接。"""
     kept: list[str] = []
     in_fence = False
     for line in text.splitlines():
@@ -30,7 +33,7 @@ def _prose(text: str) -> str:
             in_fence = not in_fence
             continue
         if not in_fence:
-            kept.append(line)
+            kept.append(_INLINE_CODE.sub("", line))
     return "\n".join(kept)
 
 

@@ -1,0 +1,101 @@
+{
+  "source": "corpus_k8s (Kubernetes 中文文档, CC BY 4.0) + 合成价目表 (CC0)",
+  "generation": "Chrome headless → PDF; pdftoppm 150dpi; ImageMagick 旋转/噪声; cupsfilter 无文本层",
+  "review": "AI/程序复核,未经人工领域评审",
+  "documents": [
+    {
+      "file": "pod_text.pdf",
+      "profile": "upload",
+      "question": "Pod 是 Kubernetes 中最小的什么单元?",
+      "expected": "最小的可部署的计算单元"
+    },
+    {
+      "file": "pod_scan.pdf",
+      "profile": "auto",
+      "question": "Pod 是 Kubernetes 中最小的什么单元?",
+      "expected": "最小的可部署的计算单元"
+    },
+    {
+      "file": "deploy_text.pdf",
+      "profile": "upload",
+      "question": "Deployment 滚动更新默认最大峰值是多少?",
+      "expected": "25%"
+    },
+    {
+      "file": "deploy_scan.pdf",
+      "profile": "auto",
+      "question": "Deployment 滚动更新默认最大峰值是多少?",
+      "expected": "25%"
+    },
+    {
+      "file": "hpa_text.pdf",
+      "profile": "upload",
+      "question": "HPA 控制回路默认同步间隔是多少?",
+      "expected": "15 秒"
+    },
+    {
+      "file": "hpa_scan.pdf",
+      "profile": "auto",
+      "question": "HPA 控制回路默认同步间隔是多少?",
+      "expected": "15 秒"
+    },
+    {
+      "file": "endpoint_text.pdf",
+      "profile": "upload",
+      "question": "EndpointSlice 按什么把网络端点组织在一起?",
+      "expected": "IP 地址簇"
+    },
+    {
+      "file": "endpoint_scan.pdf",
+      "profile": "auto",
+      "question": "EndpointSlice 按什么把网络端点组织在一起?",
+      "expected": "IP 地址簇"
+    },
+    {
+      "file": "multicolumn.pdf",
+      "profile": "visual",
+      "question": "Pod 最小的可部署单元是什么?",
+      "expected": "最小的可部署的计算单元"
+    },
+    {
+      "file": "table_digital.pdf",
+      "profile": "upload",
+      "question": "价目表中 Alpha 的押金和数量是多少?",
+      "expected": "700",
+      "cells": [
+        "型号",
+        "押金",
+        "数量",
+        "Alpha",
+        "700 元",
+        "3",
+        "Beta",
+        "900 元",
+        "5"
+      ]
+    },
+    {
+      "file": "table_scan.pdf",
+      "profile": "auto",
+      "question": "价目表中 Alpha 的押金和数量是多少?",
+      "expected": "700",
+      "cells": [
+        "型号",
+        "押金",
+        "数量",
+        "Alpha",
+        "700 元",
+        "3",
+        "Beta",
+        "900 元",
+        "5"
+      ]
+    },
+    {
+      "file": "mixed_text_scan.pdf",
+      "profile": "auto",
+      "question": "EndpointSlice 按什么把网络端点组织在一起?",
+      "expected": "IP 地址簇"
+    }
+  ]
+}

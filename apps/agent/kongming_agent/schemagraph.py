@@ -303,16 +303,18 @@ def has_reciprocal_edge(graph: SchemaGraph, path: Sequence[GraphForeignKey]) -> 
 def canonical_path(
     graph: SchemaGraph, start: TableKey, target: TableKey, *, max_depth: int = 3
 ) -> tuple[GraphForeignKey, ...] | None:
-    """唯一可判定的归属路径:单一路径,或唯一带反向外键的路径;否则 None。"""
+    """唯一可判定的归属路径:只在最短路径里选,其中唯一带反向外键的优先,否则须恰好一条。
+
+    更长的路径不参与:绕远路到达的维度不该因为途中有个管理环,就被当成默认归属。"""
     paths = paths_between(graph, start, target, max_depth=max_depth)
     if not paths:
         return None
-    reciprocal = [p for p in paths if has_reciprocal_edge(graph, p)]
+    shortest = min(len(path) for path in paths)
+    paths = [path for path in paths if len(path) == shortest]
+    reciprocal = [path for path in paths if has_reciprocal_edge(graph, path)]
     if len(reciprocal) == 1:
         return reciprocal[0]
-    if len(paths) == 1:
-        return paths[0]
-    return None
+    return paths[0] if len(paths) == 1 else None
 
 
 __all__ = [

@@ -42,6 +42,26 @@ SQL_INTENT_WORDS = (
     "sql",
 )
 
+# 文档/表格线索:数据意图的 SQL 生成器返回 NO_RELEVANT_TABLE 时,若检索
+# 已有文档命中且问句带这些线索,允许回退文档回答;只在哨兵失败后生效。
+DOCUMENT_TABLE_CUES = (
+    "文档",
+    "附件",
+    "PDF",
+    "pdf",
+    "扫描",
+    "表格",
+    "表中",
+    "表里",
+    "截图",
+    "图片",
+)
+
+
+def is_document_table_question(question: str) -> bool:
+    """问句是否带文档/表格线索(用于 NO_DATA 后的文档回退)。"""
+    return any(cue in question for cue in DOCUMENT_TABLE_CUES)
+
 
 def is_knowledge_intent(question: str) -> bool:
     """知识型意图规则判定(纯函数)。"""

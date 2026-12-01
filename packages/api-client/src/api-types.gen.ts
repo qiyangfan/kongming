@@ -4011,6 +4011,8 @@ export interface components {
             error: string | null;
             /** Error Detail */
             error_detail?: string | null;
+            /** Fallback Type */
+            fallback_type?: string | null;
             /** Message Id */
             message_id?: string | null;
             /**
@@ -6453,6 +6455,11 @@ export interface components {
             /** Parents */
             parents: components["schemas"]["RetrievalProbeParentOut"][];
             entity_graph?: components["schemas"]["RetrievalProbeEntityGraphOut"] | null;
+            /**
+             * Query Decomposition
+             * @default []
+             */
+            query_decomposition: string[];
         };
         /** RetrievalProbeParentOut */
         RetrievalProbeParentOut: {

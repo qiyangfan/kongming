@@ -59,6 +59,25 @@ async def load_schema_graph(
     return graph
 
 
+class CachedSchemaGraphReader:
+    """按请求会话读结构图,RagService 召回前用它剔除索引里已不存在的表。"""
+
+    def __init__(self, session: AsyncSession, cache: ContextCache | None) -> None:
+        self._session = session
+        self._cache = cache
+
+    async def load(
+        self, *, tenant_id: str, tenant_key: str, datasource_key: str
+    ) -> SchemaGraph | None:
+        return await load_schema_graph(
+            self._session,
+            tenant_id=tenant_id,
+            tenant_key=tenant_key,
+            datasource_key=datasource_key,
+            cache=self._cache,
+        )
+
+
 async def _collect_graph(
     session: AsyncSession,
     *,

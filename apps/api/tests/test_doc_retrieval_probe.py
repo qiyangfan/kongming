@@ -72,7 +72,7 @@ async def test_probe_paths_and_parents(client: AsyncClient, session: AsyncSessio
     assert [f["rank"] for f in fused] == list(range(1, len(fused) + 1))
     parents = body["parents"]
     assert parents, "父块应回填"
-    assert len(parents) <= 5
+    assert len(parents) <= 12
     for rank, p in enumerate(parents, start=1):
         assert set(p.keys()) == {
             "parent_id",
@@ -90,17 +90,17 @@ async def test_probe_paths_and_parents(client: AsyncClient, session: AsyncSessio
 
 
 async def test_probe_parent_top_k_honored(client: AsyncClient, session: AsyncSession) -> None:
-    """父块上限参数贯通到召回级:请求 8 时不得被内部缺省 5 静默截断。"""
+    """父块上限参数贯通到召回级:请求更小上限时不得被内部缺省吞掉。"""
     token = await _admin(client, session)
     await _upload(client, token, name="many.md", content=MANY_PARENTS)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     common = {"datasource_key": "default", "question": "policy"}
     default = await client.get(PROBE, headers=headers, params=common)
     assert default.status_code == 200
-    assert len(default.json()["parents"]) == 5
-    widened = await client.get(PROBE, headers=headers, params={**common, "parent_top_k": 8})
-    assert widened.status_code == 200
-    assert len(widened.json()["parents"]) == 8
+    assert len(default.json()["parents"]) == 8  # 文档只有 8 个父块,缺省 12 不截断
+    narrowed = await client.get(PROBE, headers=headers, params={**common, "parent_top_k": 3})
+    assert narrowed.status_code == 200
+    assert len(narrowed.json()["parents"]) == 3
 
 
 async def test_probe_consistent_with_main_retrieval(

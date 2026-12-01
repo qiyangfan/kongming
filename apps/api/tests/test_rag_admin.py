@@ -664,6 +664,9 @@ async def test_fetch_metadata_reconciles_stale_entries(
     stale_auto = await _seed_one(
         session, tid, "staff", schema="tenant_sakila", source="AI_GENERATED"
     )
+    stale_auto2 = await _seed_one(
+        session, tid, "payment_p2007_01", schema="tenant_sakila", source="INTROSPECTION"
+    )
     await _seed_one(session, tid, "legacy", schema="tenant_sakila", source="MANUAL_EDIT")
     r = await client.post(
         f"{RAG}/fetch-metadata", json={"datasource_key": "default"}, headers=_auth(token)
@@ -678,6 +681,12 @@ async def test_fetch_metadata_reconciles_stale_entries(
         )
     ).scalar_one()
     assert gone == 0  # 自动来源孤儿被对账删除
+    gone2 = (
+        await session.execute(
+            text("SELECT count(*) FROM rag.table_descriptions WHERE id = :i"), {"i": stale_auto2}
+        )
+    ).scalar_one()
+    assert gone2 == 0
     kept = (
         await session.execute(
             text(
@@ -697,8 +706,10 @@ async def test_fetch_metadata_reconciles_stale_entries(
             )
         )
     ).scalar_one()
-    # 审计可溯;cast 仅定型,运行时不变
-    assert cast("dict[str, int]", audit or {}).get("removed", 0) >= 1
+    # 审计可溯;cast 仅定型,运行时不变。人工残留数独立于自动删除数:
+    # 两行自动孤儿被删、一行人工孤儿保留,计数不能混成一个数
+    detail = cast("dict[str, int]", audit or {})
+    assert detail.get("removed", 0) >= 2 and detail.get("manual_orphans") == 1
 
 
 async def test_fetch_metadata_excludes_views_from_scan(

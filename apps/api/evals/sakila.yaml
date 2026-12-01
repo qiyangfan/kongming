@@ -200,6 +200,8 @@
   # 笔数按 rental 主键去重（payment 一对多不得放大计数）。
   # 问句显式「租赁月份」消歧：按月可指租赁月或支付月，未消歧时模型按支付月
   # 分组属合理歧义，护栏按 fail-closed 拦截（登记口径见 README 基线行）。
+  # 门店归属未被问句点名（经手员工、库存所在、客户所属三条路径同样短）：口径两可，反问也算通过。
+  accept_clarify: true
   gold_sql: SELECT date_trunc('month', r.rental_date) AS month, st.store_id, COUNT(DISTINCT r.rental_id) AS rental_count, SUM(p.amount) AS amount FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id = st.staff_id LEFT JOIN tenant_sakila.payment p ON p.rental_id = r.rental_id GROUP BY 1, 2 ORDER BY 1, 2
   expected_tables: [rental, staff, payment]
   category: aggregate

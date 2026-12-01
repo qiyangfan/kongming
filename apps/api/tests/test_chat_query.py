@@ -491,6 +491,46 @@ async def test_no_data_maps_neutral_status(
     assert row["artifacts"] == []  # 如实说明不派生产物卡(asyncpg 已反序列化 jsonb)
 
 
+async def test_clarify_reply_carries_fallback_type(
+    client: AsyncClient,
+    session: AsyncSession,
+    make_user: MakeUser,
+    fake_agent: dict[str, FakeAgent],
+) -> None:
+    """澄清反问:响应带 fallback_type=CLARIFY(verdict 仍为 NO_DATA),与落库消息同源。"""
+    _, token = await _user_with_chat_perm(session, make_user)
+    _install(
+        fake_agent,
+        FakeAgent(
+            AgentReply(
+                success=False,
+                verdict="NO_DATA",
+                summary="请确认「门店」的统计口径:按员工所属门店,还是按库存所在门店统计?",
+                fallback_type="CLARIFY",
+            )
+        ),
+    )
+    r = await client.post(
+        "/chat/query", json={"question": "每个门店的租赁笔数"}, headers=_auth(token)
+    )
+    body = r.json()
+    assert body["verdict"] == "NO_DATA" and body["fallback_type"] == "CLARIFY"
+    stored = (
+        await session.execute(
+            text(
+                "SELECT fallback_type FROM public.chat_message WHERE role='ASSISTANT'"
+                " AND session_id=:i"
+            ),
+            {"i": body["session_id"]},
+        )
+    ).scalar_one()
+    assert stored == "CLARIFY"
+    # 正常取数不带分类
+    _install(fake_agent, FakeAgent(_pass_reply()))
+    r = await client.post("/chat/query", json={"question": "各商品库存"}, headers=_auth(token))
+    assert r.json()["fallback_type"] is None
+
+
 async def test_failed_friendly_error_with_detail(
     client: AsyncClient,
     session: AsyncSession,

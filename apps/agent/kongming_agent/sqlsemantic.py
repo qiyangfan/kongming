@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -34,10 +34,25 @@ from kongming_agent.sqlprecheck import (
     CATEGORY_SORT_KEYS,
     join_key_violations,
     mentioned_in_question,
-    option_label,
     ranking_violations,
     sort_key_violations,
 )
+from kongming_agent.sqlquery import (
+    column_key,
+    column_used,
+    count_arg,
+    has_opaque_source,
+    is_real_table,
+    local_tables,
+    names_table,
+    resolve_column,
+    source_table,
+    table_key,
+    table_label,
+    table_refs,
+    unqualified_key,
+)
+from kongming_agent.sqltimebasis import temporal_column, time_basis_hint
 
 CATEGORY_TABLE = "TABLE_NOT_IN_GRAPH"
 CATEGORY_COLUMN = "COLUMN_NOT_IN_GRAPH"
@@ -47,30 +62,7 @@ CATEGORY_AMOUNT_TIME = "AMOUNT_TIME_FOR_EVENT"
 CATEGORY_ATTRIBUTION = "ATTRIBUTION_BYPASS"
 CATEGORY_BRIDGE_JOIN = "BRIDGE_JOIN_LOSS"
 
-# 时间口径识别:只处理明确的「按/每 + 时间单位」形态,避免把「上个月」一类
-# 过滤条件误当分组口径。标签全部来自表的注释/名称,不写业务词。
-_TIME_UNITS = (
-    "monthly",
-    "quarterly",
-    "weekly",
-    "daily",
-    "yearly",
-    "month",
-    "quarter",
-    "week",
-    "day",
-    "year",
-    "月份",
-    "季度",
-    "月",
-    "年",
-    "周",
-    "日",
-    "天",
-)
-_GROUPING_MARKS = ("按", "每", "by", "per", "each")
 _CJK = re.compile(r"[\u4e00-\u9fff]")
-_TIME_WINDOW_CHARS = 10
 
 _GUIDANCE = {
     CATEGORY_TABLE: "只使用结构化图中存在的表",
@@ -135,15 +127,11 @@ class _QueryFacts:
 
 def validate_semantics(sql: str, graph: SchemaGraph, question: str) -> SemanticGuardResult:
     """执行前语义校验入口;解析失败交给既有 sqlguard,重复解析错误不重复报。"""
-    if not graph.complete or not graph.tables:
+    facts = parsed(sql, graph)
+    if facts is None:
         return SemanticGuardResult(passed=True)
-    try:
-        expression = sqlglot.parse_one(sql, dialect="postgres")
-    except SqlglotError:
-        return SemanticGuardResult(passed=True)
-    facts = _query_facts(expression, graph)
     _check_graph_scope(facts)
-    counts = _check_counts(facts)
+    counts = _check_counts(facts, question)
     _check_amount_time(facts, question)
     _check_attribution(facts, question, counts=counts)
     for category, detail in (
@@ -157,13 +145,9 @@ def validate_semantics(sql: str, graph: SchemaGraph, question: str) -> SemanticG
 
 def validate_bridge_joins(sql: str, graph: SchemaGraph, question: str = "") -> SemanticGuardResult:
     """独立桥接丢行预检:需要完整外键图,不与会把金额表当非事件的规则混用。"""
-    if not graph.complete or not graph.tables:
+    facts = parsed(sql, graph)
+    if facts is None:
         return SemanticGuardResult(passed=True)
-    try:
-        expression = sqlglot.parse_one(sql, dialect="postgres")
-    except SqlglotError:
-        return SemanticGuardResult(passed=True)
-    facts = _query_facts(expression, graph)
     _check_bridge_joins(facts, question)
     return SemanticGuardResult(passed=not facts.violations, violations=tuple(facts.violations))
 
@@ -175,20 +159,16 @@ def repair_event_count_fanout(sql: str, graph: SchemaGraph) -> str | None:
     的表时改写;COUNT(*) 或多事件表等无法唯一确定主键的形态仍交给自愈。
     返回改写后的 SQL;没有可安全改写处返回 None。
     """
-    if not graph.complete or not graph.tables:
+    facts = parsed(sql, graph)
+    if facts is None:
         return None
-    try:
-        expression = sqlglot.parse_one(sql, dialect="postgres")
-    except SqlglotError:
-        return None
-    facts = _query_facts(expression, graph)
     changed = False
-    counts = list(expression.find_all(exp.Count))
+    counts = list(facts.expression.find_all(exp.Count))
     for count in counts:
         select = count.find_ancestor(exp.Select)
         if select is None:
             continue
-        local = _local_tables(select, facts.aliases)
+        local = local_tables(select, facts.aliases)
         if not local:
             continue
         target, distinct = _count_target(facts, count, local)
@@ -202,46 +182,36 @@ def repair_event_count_fanout(sql: str, graph: SchemaGraph) -> str | None:
             or not _has_incoming_fanout(facts, target, local)
         ):
             continue
-        arg, _distinct = _count_arg(count)
+        arg, _distinct = count_arg(count)
         if not isinstance(arg, exp.Column) or arg.name != table.primary_key[0]:
             continue
         count.set("this", exp.Distinct(expressions=[arg.copy()]))
         changed = True
     if not changed:
         return None
-    return expression.sql(dialect="postgres")
+    return str(facts.expression.sql(dialect="postgres"))
+
+
+def parsed(sql: str, graph: SchemaGraph) -> _QueryFacts | None:
+    """图不完整或 SQL 解析失败时不作判定与改写。"""
+    if not graph.complete or not graph.tables:
+        return None
+    try:
+        expression = sqlglot.parse_one(sql, dialect="postgres")
+    except SqlglotError:
+        return None
+    return _query_facts(expression, graph)
 
 
 def _query_facts(expression: Any, graph: SchemaGraph) -> _QueryFacts:
-    cte_names = {cte.alias_or_name for cte in expression.find_all(exp.CTE)}
-    aliases: dict[str, TableKey | None] = {}
-    tables: set[TableKey] = set()
-    for table in expression.find_all(exp.Table):
-        if not table.db and table.name in cte_names:
-            continue
-        key = _resolve_table(graph, str(table.db or ""), table.name)
-        if key is None:
-            continue
-        tables.add(key)
-        alias = table.alias_or_name
-        previous = aliases.get(alias, key)
-        aliases[alias] = key if previous == key else None
-    projection_aliases = {str(a.alias) for a in expression.find_all(exp.Alias) if a.alias}
+    aliases, tables = table_refs(expression, graph)
     return _QueryFacts(
         expression=expression,
         graph=graph,
         aliases=aliases,
         tables=tables,
-        projection_aliases=projection_aliases,
+        projection_aliases={str(a.alias) for a in expression.find_all(exp.Alias) if a.alias},
     )
-
-
-def _resolve_table(graph: SchemaGraph, schema: str, name: str) -> TableKey | None:
-    if schema:
-        key = (schema, name)
-        return key if graph.table(key) is not None else None
-    matches = [t.key for t in graph.tables if t.table_name == name]
-    return matches[0] if len(matches) == 1 else None
 
 
 def _check_graph_scope(facts: _QueryFacts) -> None:
@@ -254,7 +224,7 @@ def _check_graph_scope(facts: _QueryFacts) -> None:
 def _check_unknown_tables(facts: _QueryFacts) -> None:
     cte_names = {cte.alias_or_name for cte in facts.expression.find_all(exp.CTE)}
     for table in facts.expression.find_all(exp.Table):
-        if not _is_real_table(table):
+        if not is_real_table(table):
             continue
         if not table.db and table.name in cte_names:
             continue
@@ -296,79 +266,14 @@ def _check_qualified_column(facts: _QueryFacts, column: exp.Column) -> None:
 
 def _check_unqualified_column(facts: _QueryFacts, column: exp.Column) -> None:
     select = column.find_ancestor(exp.Select)
-    if select is not None and _has_opaque_source(select, facts.aliases):
+    if select is not None and has_opaque_source(select, facts.aliases):
         return
-    local = _local_tables(select, facts.aliases) if select is not None else facts.tables
+    local = local_tables(select, facts.aliases) if select is not None else facts.tables
     if local and not any(
         (table := facts.graph.table(key)) is not None and column.name in table.column_names()
         for key in local
     ):
         facts.add(CATEGORY_COLUMN, f"列 {column.name} 不在当前查询的图中表内")
-
-
-def _local_tables(select: exp.Select, aliases: dict[str, TableKey | None]) -> set[TableKey]:
-    """当前 SELECT 的直接 FROM/JOIN 表;子查询源不展开(计数从子查询出时跳过)。"""
-    out: set[TableKey] = set()
-    from_ = select.args.get("from_")
-    table = _source_table(from_)
-    if table is not None:
-        key = _table_key(table, aliases)
-        if key is not None:
-            out.add(key)
-    for join in cast("list[exp.Join]", select.args.get("joins") or []):
-        table = _source_table(join)
-        if table is not None:
-            key = _table_key(table, aliases)
-            if key is not None:
-                out.add(key)
-    return out
-
-
-def _source_table(node: object) -> exp.Table | None:
-    if not isinstance(node, exp.From) and not isinstance(node, exp.Join):
-        return None
-    this = node.this
-    return this if isinstance(this, exp.Table) else None
-
-
-def _is_real_table(table: exp.Table) -> bool:
-    """表函数(VALUES/generate_series 等)也解析成 Table,但不是图中实体表。"""
-    return isinstance(table.this, exp.Identifier)
-
-
-def _source_is_opaque(node: object, aliases: dict[str, TableKey | None]) -> bool:
-    source = _source_table(node)
-    if source is None or not _is_real_table(source):
-        return True
-    return aliases.get(source.alias_or_name) is None
-
-
-def _has_opaque_source(select: exp.Select, aliases: dict[str, TableKey | None]) -> bool:
-    """FROM/JOIN 含子查询、CTE、表函数或未解析表时,未限定列可能来自图外,
-    不能据此判定列越界或归属。"""
-    from_ = select.args.get("from_")
-    if from_ is not None and _source_is_opaque(from_, aliases):
-        return True
-    joins = cast("list[exp.Join]", select.args.get("joins") or [])
-    return any(_source_is_opaque(join, aliases) for join in joins)
-
-
-def _table_key(table: exp.Table, aliases: dict[str, TableKey | None]) -> TableKey | None:
-    return aliases.get(table.alias_or_name)
-
-
-def _column_key(column: exp.Column, aliases: dict[str, TableKey | None]) -> TableKey | None:
-    return aliases.get(column.table) if column.table else None
-
-
-def _count_arg(count: exp.Count) -> tuple[Any | None, bool]:
-    arg = count.this
-    if isinstance(arg, exp.Distinct):
-        args = list(arg.expressions)
-        return (args[0] if args else None), True
-    if isinstance(arg, exp.Star):
-        return None, False
-    return arg, False
 
 
 def _count_target(
@@ -377,19 +282,19 @@ def _count_target(
     select = count.find_ancestor(exp.Select)
     if select is None:
         return None, False
-    arg, distinct = _count_arg(count)
+    arg, distinct = count_arg(count)
     if isinstance(arg, exp.Column):
         if arg.table:
-            target = _column_key(arg, facts.aliases)
-        elif _has_opaque_source(select, facts.aliases):
+            target = column_key(arg, facts.aliases)
+        elif has_opaque_source(select, facts.aliases):
             target = None
         else:
-            target = _unqualified_key(facts, arg.name, local)
+            target = unqualified_key(facts, arg.name, local)
         return (target, distinct) if target in local else (None, distinct)
-    source = _source_table(select.args.get("from_"))
+    source = source_table(select.args.get("from_"))
     if source is None:
         return None, distinct  # 子查询/CTE 出数:不把外层计数归到某张明细表
-    return _table_key(source, facts.aliases), distinct
+    return table_key(source, facts.aliases), distinct
 
 
 def _has_fk_to(facts: _QueryFacts, source: TableKey, target: TableKey) -> bool:
@@ -403,14 +308,14 @@ def _has_incoming_fanout(facts: _QueryFacts, target: TableKey, local: set[TableK
     return any(key != target and _has_fk_to(facts, key, target) for key in local)
 
 
-def _check_counts(facts: _QueryFacts) -> dict[TableKey, int]:
+def _check_counts(facts: _QueryFacts, question: str) -> dict[TableKey, int]:
     """返回被计数的事件表次数(归属规则据此判定是否在统计事件)。"""
     event_counts: dict[TableKey, int] = {}
     for count in facts.expression.find_all(exp.Count):
         select = count.find_ancestor(exp.Select)
         if select is None:
             continue
-        local = _local_tables(select, facts.aliases)
+        local = local_tables(select, facts.aliases)
         if not local:
             continue
         target, distinct = _count_target(facts, count, local)
@@ -420,7 +325,7 @@ def _check_counts(facts: _QueryFacts) -> dict[TableKey, int]:
         if table is None:
             continue
         if table.role == ROLE_AMOUNT and not _select_has_event_count(facts, select):
-            _record_amount_count(facts, table, local)
+            _record_amount_count(facts, table, local, question)
         if table.role != ROLE_EVENT:
             continue
         event_counts[target] = event_counts.get(target, 0) + 1
@@ -434,7 +339,7 @@ def _select_has_event_count(facts: _QueryFacts, select: exp.Select) -> bool:
     for other in facts.expression.find_all(exp.Count):
         if other.find_ancestor(exp.Select) is not select:
             continue
-        local = _local_tables(select, facts.aliases)
+        local = local_tables(select, facts.aliases)
         target, _distinct = _count_target(facts, other, local)
         table = facts.graph.table(target) if target is not None else None
         if table is not None and table.role == ROLE_EVENT:
@@ -442,13 +347,16 @@ def _select_has_event_count(facts: _QueryFacts, select: exp.Select) -> bool:
     return False
 
 
-def _record_amount_count(facts: _QueryFacts, table: GraphTable, local: set[TableKey]) -> None:
+def _record_amount_count(
+    facts: _QueryFacts, table: GraphTable, local: set[TableKey], question: str
+) -> None:
     events = [
         key
         for key in sorted(local)
         if (t := facts.graph.table(key)) is not None and t.role == ROLE_EVENT
     ]
     if not events:
+        _amount_only_count(facts, table, question)
         return
     event_table = facts.graph.table(events[0])
     event_label = f"{events[0][0]}.{events[0][1]}"
@@ -458,6 +366,53 @@ def _record_amount_count(facts: _QueryFacts, table: GraphTable, local: set[Table
         f"按金额表 {table.schema_name}.{table.table_name} 计数冒充事件笔数(事件表 {event_label})",
         guidance=f"笔数按事件表 {event_label} 计数(COUNT(DISTINCT {pk}))；金额只在金额表聚合",
     )
+
+
+def _amount_only_count(facts: _QueryFacts, table: GraphTable, question: str) -> None:
+    """本层没有事件表:问句点名了与金额表相连的事件、又没说是在数金额表的行,
+    按金额表计数同样是在冒充事件笔数(把支付笔数当成租赁笔数)。"""
+    if _names_row_count(question, table):
+        return  # 「支付笔数」「支付次数」:本来就是在数金额表的行
+    event = _named_event(facts, table, question)
+    if event is None:
+        return
+    pk = event.primary_key[0] if event.primary_key else "主键"
+    event_label = f"{event.schema_name}.{event.table_name}"
+    facts.add(
+        CATEGORY_AMOUNT_COUNT,
+        f"按金额表 {table.schema_name}.{table.table_name} 计数冒充事件笔数"
+        f"(问的是 {event_label} 的笔数,查询里没有事件表)",
+        guidance=(
+            f"笔数从事件表 {event_label} 出发计数(COUNT(DISTINCT {pk}));"
+            f"金额经事件主键关联金额表后再聚合"
+        ),
+    )
+
+
+def _names_row_count(question: str, table: GraphTable) -> bool:
+    """问句是否在数这张表的行:「说明 + 笔数/次数」一类写法。"""
+    label = table_label(table)
+    prefixes = {label, label[:2]} if _CJK.match(label[:2]) else {label}
+    return any(
+        prefix + gap + word in question
+        for prefix in prefixes
+        if len(prefix) >= 2
+        for gap in ("", "的")
+        for word in ("笔数", "次数", "条数", "数量", "个数", "行数", "记录数")
+    )
+
+
+def _named_event(facts: _QueryFacts, table: GraphTable, question: str) -> GraphTable | None:
+    """问句点名的、与这张金额表相连的事件表。"""
+    for fk in facts.graph.outgoing(table.key):
+        event = facts.graph.table(fk.target_key)
+        if (
+            event is not None
+            and event.role == ROLE_EVENT
+            and names_table(facts.graph, question, event)
+        ):
+            return event
+    return None
 
 
 def _record_fanout(
@@ -475,37 +430,62 @@ def _record_fanout(
 
 def _check_amount_time(facts: _QueryFacts, question: str) -> None:
     # 问句明确按金额表时间分组时,金额表时间列就是正确口径;不能按事件表存在就硬拒
-    if _time_basis_hint(question, facts.graph) == "amount":
+    if time_basis_hint(question, facts.graph) == "amount":
         return
     for select in facts.expression.find_all(exp.Select):
-        local = _local_tables(select, facts.aliases)
-        if not local:
-            continue
-        if not any((t := facts.graph.table(k)) is not None and t.role == ROLE_EVENT for k in local):
-            continue
+        local = local_tables(select, facts.aliases)
         group = select.args.get("group")
-        if group is None:
+        if not local or group is None:
             continue
         for column in _group_columns(select, group):
-            if column.table:
-                key = _column_key(column, facts.aliases)
-            elif _has_opaque_source(select, facts.aliases):
-                continue
-            else:
-                key = _unqualified_key(facts, column.name, local)
-            table = facts.graph.table(key) if key is not None else None
-            if (
-                table is not None
-                and table.role == ROLE_AMOUNT
-                and _temporal_column(table, column.name)
+            table = _grouped_amount_table(facts, select, column, local)
+            if table is not None and _record_amount_time(
+                facts, table, column.name, local, question
             ):
-                facts.add(
-                    CATEGORY_AMOUNT_TIME,
-                    f"按金额表 {table.schema_name}.{table.table_name} 的时间列 "
-                    f"{column.name} 分组冒充事件时间",
-                    guidance=_amount_time_guidance(facts, local),
-                )
                 return
+
+
+def _grouped_amount_table(
+    facts: _QueryFacts, select: exp.Select, column: exp.Column, local: set[TableKey]
+) -> GraphTable | None:
+    """分组列若是某金额表的时间列,返回该表;来源不可解析的列返回 None。"""
+    if column.table:
+        key = column_key(column, facts.aliases)
+    elif has_opaque_source(select, facts.aliases):
+        return None
+    else:
+        key = unqualified_key(facts, column.name, local)
+    table = facts.graph.table(key) if key is not None else None
+    if table is None or table.role != ROLE_AMOUNT or not temporal_column(table, column.name):
+        return None
+    return table
+
+
+def _record_amount_time(
+    facts: _QueryFacts, table: GraphTable, column: str, local: set[TableKey], question: str
+) -> bool:
+    """按金额表时间列分组而问句要的是事件时间时记一条违规,返回是否命中。"""
+    has_event = any((t := facts.graph.table(k)) is not None and t.role == ROLE_EVENT for k in local)
+    if has_event:
+        facts.add(
+            CATEGORY_AMOUNT_TIME,
+            f"按金额表 {table.schema_name}.{table.table_name} 的时间列 {column} 分组冒充事件时间",
+            guidance=_amount_time_guidance(facts, local),
+        )
+        return True
+    # 查询里没有事件表:问句点名了相连事件的发生时间(按租赁月份),
+    # 却按金额表的时间分组,同样是在冒充事件时间
+    event = _named_event(facts, table, question)
+    if event is None:
+        return False
+    event_label = f"{event.schema_name}.{event.table_name}"
+    facts.add(
+        CATEGORY_AMOUNT_TIME,
+        f"按金额表 {table.schema_name}.{table.table_name} 的时间列 {column} "
+        f"分组冒充事件 {event_label} 的时间(查询里没有事件表)",
+        guidance=f"从事件表 {event_label} 出发按其发生时间列分组;金额经事件主键关联金额表后再聚合",
+    )
+    return True
 
 
 def _amount_time_guidance(facts: _QueryFacts, local: set[TableKey]) -> str:
@@ -518,22 +498,11 @@ def _amount_time_guidance(facts: _QueryFacts, local: set[TableKey]) -> str:
         columns.extend(
             f"{table.schema_name}.{table.table_name}.{column.name}"
             for column in table.columns
-            if _temporal_column(table, column.name)
+            if temporal_column(table, column.name)
         )
     if not columns:
         return _GUIDANCE[CATEGORY_AMOUNT_TIME]
     return f"按问句要求改用事件表的发生时间列分组: {'、'.join(columns)}"
-
-
-def _temporal_column(table: GraphTable, name: str) -> bool:
-    """列名/类型呈业务时间形态;last_update 等审计时间不算事件时间。"""
-    column = next((c for c in table.columns if c.name == name), None)
-    if column is None:
-        return False
-    lowered = name.lower()
-    if "update" in lowered or "modified" in lowered:
-        return False
-    return any(x in column.data_type.lower() for x in ("date", "time")) or lowered.endswith("_at")
 
 
 def _group_columns(select: exp.Select, group: object) -> list[exp.Column]:
@@ -551,78 +520,134 @@ def _group_columns(select: exp.Select, group: object) -> list[exp.Column]:
     return out
 
 
-def _unqualified_key(facts: _QueryFacts, name: str, local: Iterable[TableKey]) -> TableKey | None:
-    hits = [
-        key
-        for key in local
-        if (table := facts.graph.table(key)) is not None and name in table.column_names()
-    ]
-    return hits[0] if len(hits) == 1 else None
+@dataclass(frozen=True)
+class Detour:
+    """归属绕行的结构事实:主体表经绕行表取目标维度,默认归属路径另有所在。"""
+
+    subject: TableKey
+    other: TableKey
+    target: TableKey
+    canonical: tuple[GraphForeignKey, ...]
 
 
 def _check_attribution(facts: _QueryFacts, question: str, *, counts: dict[TableKey, int]) -> None:
-    events = sorted(
-        key
-        for key in facts.tables
-        if (table := facts.graph.table(key)) is not None and table.role == ROLE_EVENT
-    )
-    if not events:
-        return
     has_group = any(select.args.get("group") for select in facts.expression.find_all(exp.Select))
     if not counts and not has_group:
         return
-    for event in events:
-        for other in sorted(facts.tables):
-            other_table = facts.graph.table(other)
-            if (
-                other == event
-                or other_table is None
-                or mentioned_in_question(question, other_table)
-            ):
-                continue
-            # 角色未知的关联表可能是桥也可能是绕行,证据不足不做猜测性拒绝
-            if other_table.role == ROLE_UNKNOWN:
-                continue
-            violation = _bypass_violation(facts, event, other)
-            if violation is not None:
-                facts.add(CATEGORY_ATTRIBUTION, violation)
-
-
-def _bypass_violation(facts: _QueryFacts, event: TableKey, other: TableKey) -> str | None:
-    """存在唯一可判定的事件归属路径时,不得改走路径外的表取维度。"""
-    # 关系桥(如影片-分类关联)会同时用两条维度外键把维度接起来;这不是
-    # 绕开事件归属路径取维度,而是经维度继续取下一层维度。多于一条维度
-    # 外键参与查询时证据不唯一,按既有纪律不做猜测性拒绝。
-    if _dimension_links_used(facts, other) > 1:
-        return None
-    for fk in facts.graph.outgoing(other):
-        target = fk.target_key
-        target_table = facts.graph.table(target)
-        if target_table is None or target_table.role != ROLE_DIMENSION:
-            continue
-        canonical = canonical_path(facts.graph, event, target, max_depth=3)
-        if canonical is None:
-            continue  # 多路径且无唯一证据:不硬拒
-        if other in path_tables(canonical) or other == target:
-            continue
-        if _column_used(facts, other, fk.source_columns):
-            return (
-                f"统计事件 {event[0]}.{event[1]} 时经 {other[0]}.{other[1]} "
-                f"取维度 {target[0]}.{target[1]},绕过了事件表自身外键路径"
+    subjects = sorted(_attribution_subjects(facts))
+    for subject in subjects:
+        for detour in _subject_detours(facts, question, subject, subjects):
+            facts.add(
+                CATEGORY_ATTRIBUTION,
+                f"统计 {detour.subject[0]}.{detour.subject[1]} 时经 "
+                f"{detour.other[0]}.{detour.other[1]} 取维度 {detour.target[0]}.{detour.target[1]},"
+                "绕过了事件表自身外键路径",
+                # 写成可直接照抄的连接条件:只说「沿自身归属路径」时,模型会在
+                # 库存归属与经租赁单的员工之间来回,始终走不到正确的路径
+                guidance=_join_guidance(facts.graph, detour.canonical, detour.target, detour.other),
             )
-    return None
 
 
-def _dimension_links_used(facts: _QueryFacts, key: TableKey) -> int:
-    """该表已参与查询、指向维度表的外键列数量。"""
-    links = 0
-    for fk in facts.graph.outgoing(key):
-        target = facts.graph.table(fk.target_key)
-        if target is None or target.role != ROLE_DIMENSION:
+def _subject_detours(
+    facts: _QueryFacts, question: str, subject: TableKey, subjects: list[TableKey]
+) -> list[Detour]:
+    """主体表到某维度有唯一可判定的默认归属路径、且没有主体表走它时,路径外的取法都是绕行。"""
+    out: list[Detour] = []
+    for other in sorted(facts.tables):
+        other_table = facts.graph.table(other)
+        if (
+            other == subject
+            or other_table is None
+            or mentioned_in_question(question, other_table)
+            # 角色未知的关联表可能是桥也可能是绕行,证据不足不做猜测性拒绝
+            or other_table.role == ROLE_UNKNOWN
+        ):
             continue
-        if _column_used(facts, key, fk.source_columns):
-            links += 1
-    return links
+        for fk in facts.graph.outgoing(other):
+            target = fk.target_key
+            target_table = facts.graph.table(target)
+            if target_table is None or target_table.role != ROLE_DIMENSION:
+                continue
+            canonical = canonical_path(facts.graph, subject, target, max_depth=3)
+            if canonical is None or other in path_tables(canonical):
+                continue  # 默认路径无法唯一确定,或本就是从这条路径上取的维度
+            if not column_used(facts, other, fk.source_columns):
+                continue
+            if any(_path_joined(facts, path) for path in _subject_paths(facts, subjects, target)):
+                # 已有主体表按自己的默认归属路径连到该维度:归属成立,别的表再连过去
+                # 不是为了归属(影片-分类关联桥同时连着影片与分类,不是绕开事件归属取维度)
+                continue
+            out.append(Detour(subject, other, target, canonical))
+    return out
+
+
+def _subject_paths(
+    facts: _QueryFacts, subjects: list[TableKey], target: TableKey
+) -> list[tuple[GraphForeignKey, ...]]:
+    return [
+        path
+        for path in (canonical_path(facts.graph, key, target, max_depth=3) for key in subjects)
+        if path
+    ]
+
+
+def _attribution_subjects(facts: _QueryFacts) -> set[TableKey]:
+    """归属的判定起点:被计数或聚合的事件/金额表;没有聚合时退回全部事件表。
+
+    问「租金收入按门店」时被汇总的是支付单,门店就该按支付单自己的归属算;
+    只盯事件表会给出和桥接检查相反的修正方向,模型在两条规则之间来回。"""
+    subjects: set[TableKey] = set()
+    for aggregate in facts.expression.find_all(exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max):
+        select = aggregate.find_ancestor(exp.Select)
+        if select is None:
+            continue
+        local = local_tables(select, facts.aliases)
+        keys = [
+            resolve_column(facts, column, local) for column in aggregate.this.find_all(exp.Column)
+        ]
+        if isinstance(aggregate, exp.Count) and isinstance(aggregate.this, exp.Star):
+            source = source_table(select.args.get("from_"))
+            keys.append(table_key(source, facts.aliases) if source is not None else None)
+        subjects.update(
+            key
+            for key in keys
+            if key is not None and _role(facts.graph, key) in (ROLE_EVENT, ROLE_AMOUNT)
+        )
+    if subjects:
+        return subjects
+    return {key for key in facts.tables if _role(facts.graph, key) == ROLE_EVENT}
+
+
+def _role(graph: SchemaGraph, key: TableKey) -> str | None:
+    table = graph.table(key)
+    return table.role if table is not None else None
+
+
+def _join_guidance(
+    graph: SchemaGraph, path: tuple[GraphForeignKey, ...], target: TableKey, other: TableKey
+) -> str:
+    joins = ", ".join(
+        f"JOIN {edge.target_key[1]} ON "
+        + " AND ".join(
+            f"{edge.source_key[1]}.{source} = {edge.target_key[1]}.{peer}"
+            for source, peer in zip(edge.source_columns, edge.target_columns, strict=False)
+        )
+        for edge in path
+    )
+    return f"改为 {joins}(表别名照旧);不要经 {other[1]} 取 {target[1]}"
+
+
+def _path_joined(facts: _QueryFacts, path: tuple[GraphForeignKey, ...]) -> bool:
+    return all(column_used(facts, edge.source_key, edge.source_columns) for edge in path)
+
+
+def detours(facts: _QueryFacts, question: str) -> list[Detour]:
+    subjects = sorted(_attribution_subjects(facts))
+    return [
+        detour
+        for subject in subjects
+        for detour in _subject_detours(facts, question, subject, subjects)
+    ]
 
 
 @dataclass(frozen=True)
@@ -638,7 +663,7 @@ class _BridgeJoin:
     direct_fk: GraphForeignKey
 
 
-def _join_is_inner(join: exp.Join) -> bool:
+def join_is_inner(join: exp.Join) -> bool:
     """LEFT/FULL/RIGHT 不因缺失匹配丢基表行;CROSS 也不是这里的桥接形态。"""
     side = str(join.args.get("side") or "").upper()
     kind = str(join.args.get("kind") or "").upper()
@@ -684,10 +709,10 @@ def _bridge_join_candidates(facts: _QueryFacts, question: str = "") -> list[_Bri
     """
     out: list[_BridgeJoin] = []
     for select in facts.expression.find_all(exp.Select):
-        base_node = _source_table(select.args.get("from_"))
+        base_node = source_table(select.args.get("from_"))
         if base_node is None:
             continue
-        base_key = _table_key(base_node, facts.aliases)
+        base_key = table_key(base_node, facts.aliases)
         if base_key is None:
             continue
         base_table = facts.graph.table(base_key)
@@ -717,10 +742,10 @@ def _bridge_candidate_for_join(
     question: str,
 ) -> _BridgeJoin | None:
     """单个 JOIN 的桥接判定;不满足结构证据返回 None。"""
-    bridge_node = _source_table(join) if _join_is_inner(join) else None
+    bridge_node = source_table(join) if join_is_inner(join) else None
     if bridge_node is None:
         return None
-    bridge_key = _table_key(bridge_node, facts.aliases)
+    bridge_key = table_key(bridge_node, facts.aliases)
     if bridge_key is None or bridge_key == base_key:
         return None
     bridge_table = facts.graph.table(bridge_key)
@@ -763,16 +788,13 @@ def _check_bridge_joins(facts: _QueryFacts, question: str = "") -> None:
 def repair_bridge_join(sql: str, graph: SchemaGraph, question: str = "") -> str | None:
     """把「基表→事件/金额桥→维度」的内连接改成基表直连维度。
 
-    仅处理单列直连外键、目标维度 join 条件引用了桥列、桥列不被投影/过滤的
-    简单形态;其余返回 None 交给 selfheal,不猜改写。
+    仅处理单列直连外键、目标维度 join 条件引用了桥列、桥列不被投影/聚合使用的
+    简单形态;其余返回 None 交给 selfheal,不猜改写。桥表只作连接用途时一并删除,
+    仍要用来连别的维度时保留,只把目标维度改回基表直连。
     """
-    if not graph.complete or not graph.tables:
+    facts = parsed(sql, graph)
+    if facts is None:
         return None
-    try:
-        expression = sqlglot.parse_one(sql, dialect="postgres")
-    except SqlglotError:
-        return None
-    facts = _query_facts(expression, graph)
     for candidate in _bridge_join_candidates(facts, question):
         if not bridge_join_only_links_base(
             graph=facts.graph,
@@ -787,19 +809,31 @@ def repair_bridge_join(sql: str, graph: SchemaGraph, question: str = "") -> str 
         target_join = _find_join_to(facts, joins, candidate.target_key)
         if target_join is None or not _rewire_join_on(facts, candidate, target_join):
             continue
-        if _residual_bridge_refs(facts, candidate):
-            continue
-        select.set("joins", [join for join in joins if join is not candidate.bridge_join])
-        return expression.sql(dialect="postgres")
+        if _refs_bridge(facts, candidate.bridge_key, target_join):
+            continue  # 目标连接还挂着桥表的其他条件:改不干净,交自愈
+        if not _residual_bridge_refs(facts, candidate):
+            # 桥表只作连接用途:一并删除
+            select.set("joins", [join for join in joins if join is not candidate.bridge_join])
+        # 桥表还要用来连别的维度时(经租赁单找影片分类)删不得:只把这张维度改回
+        # 基表直连。这类形态交给模型改,它会在两种归属之间来回,走不到正解。
+        return str(facts.expression.sql(dialect="postgres"))
     return None
+
+
+def _refs_bridge(facts: _QueryFacts, bridge_key: TableKey, join: exp.Join) -> bool:
+    """这条 JOIN 的连接条件是否还引用着桥表的列。"""
+    on = join.args.get("on")
+    return isinstance(on, exp.Expr) and any(
+        facts.aliases.get(column.table) == bridge_key for column in on.find_all(exp.Column)
+    )
 
 
 def _find_join_to(
     facts: _QueryFacts, joins: Sequence[exp.Join], target: TableKey
 ) -> exp.Join | None:
     for join in joins:
-        node = _source_table(join)
-        if node is not None and _table_key(node, facts.aliases) == target:
+        node = source_table(join)
+        if node is not None and table_key(node, facts.aliases) == target:
             return join
     return None
 
@@ -842,157 +876,3 @@ def _residual_bridge_refs(facts: _QueryFacts, candidate: _BridgeJoin) -> bool:
         if ancestor is not candidate.bridge_join:
             return True
     return False
-
-
-def _column_used(facts: _QueryFacts, key: TableKey, names: Sequence[str]) -> bool:
-    wanted = set(names)
-    for column in facts.expression.find_all(exp.Column):
-        if column.name not in wanted:
-            continue
-        if column.table:
-            if facts.aliases.get(column.table) == key:
-                return True
-            continue
-        select = column.find_ancestor(exp.Select)
-        if select is None or _has_opaque_source(select, facts.aliases):
-            continue
-        local = _local_tables(select, facts.aliases)
-        if key in local and _unqualified_key(facts, column.name, local) == key:
-            return True
-    return False
-
-
-def _basis_labels(graph: SchemaGraph) -> tuple[set[str], set[str]]:
-    """事件表/金额表的时间口径标签,全部取自表名、注释与时间列元数据。
-
-    取注释主段的前两个汉字作为口语标签,英文取表/列名中的词;两侧共有的
-    标签(如 date)不参与判定,避免把通用词当口径。
-    """
-    event: set[str] = set()
-    amount: set[str] = set()
-    for table in graph.tables:
-        if table.role not in (ROLE_EVENT, ROLE_AMOUNT):
-            continue
-        temporal = [c for c in table.columns if _temporal_column(table, c.name)]
-        if not temporal:
-            continue
-        labels: set[str] = set()
-        labels.update(_text_labels(table.table_name))
-        labels.update(_text_labels(table.comment))
-        for column in temporal:
-            labels.update(_text_labels(column.name))
-            labels.update(_text_labels(column.comment))
-        if table.role == ROLE_EVENT:
-            event.update(labels)
-        else:
-            amount.update(labels)
-    shared = event & amount
-    return event - shared, amount - shared
-
-
-def _text_labels(text: str) -> set[str]:
-    """从一段名称/注释提取可用于问句匹配的标签。"""
-    raw = text.strip()
-    if not raw:
-        return set()
-    head = re.split(r"[（(\-—:：,，;；/、\s]", raw, maxsplit=1)[0].strip()
-    if not head:
-        return set()
-    labels = {head.lower()} if len(head) >= 2 else set[str]()
-    labels.update(cast("list[str]", re.findall(r"[a-z_]{3,}", head.lower())))
-    if len(head) >= 2 and _CJK.match(head[:2]):
-        labels.add(head[:2])
-    return {label for label in labels if len(label) >= 2}
-
-
-def _time_grouping_index(question: str) -> int | None:
-    """问句中最早出现的「按/每 + 时间单位」分组词位置;过滤型「上个月」不算。"""
-    lower = question.lower()
-    hits: list[int] = []
-    for unit in _TIME_UNITS:
-        start = 0
-        while True:
-            index = lower.find(unit, start)
-            if index < 0:
-                break
-            before = lower[max(0, index - 4) : index]
-            if unit in ("monthly", "quarterly", "weekly", "daily", "yearly") or any(
-                mark in before for mark in _GROUPING_MARKS
-            ):
-                hits.append(index)
-            start = index + len(unit)
-    return min(hits) if hits else None
-
-
-def _time_basis_hint(question: str, graph: SchemaGraph) -> str:
-    """分组词前的时间口径线索:event / amount / 空(未明确或两可)。"""
-    if not graph.complete:
-        return ""
-    event, amount = _basis_labels(graph)
-    if not event or not amount:
-        return ""
-    index = _time_grouping_index(question)
-    if index is None:
-        return ""
-    window = question.lower()[max(0, index - _TIME_WINDOW_CHARS) : index]
-    event_hit = any(label in window for label in event)
-    amount_hit = any(label in window for label in amount)
-    if event_hit != amount_hit:
-        return "event" if event_hit else "amount"
-    return ""
-
-
-def time_basis_clarification(question: str, graph: SchemaGraph) -> str | None:
-    """事件与金额时间口径两可时生成一句澄清反问;可判定或单一指标返回 None。"""
-    if not graph.complete:
-        return None
-    event_tables = [
-        t
-        for t in graph.tables
-        if t.role == ROLE_EVENT and any(_temporal_column(t, c.name) for c in t.columns)
-    ]
-    amount_tables = [
-        t
-        for t in graph.tables
-        if t.role == ROLE_AMOUNT and any(_temporal_column(t, c.name) for c in t.columns)
-    ]
-    if not event_tables or not amount_tables:
-        return None
-    event_labels, amount_labels = _basis_labels(graph)
-    lower = question.lower()
-    if not any(label in lower for label in event_labels):
-        return None
-    if not any(label in lower for label in amount_labels):
-        return None
-    if _time_grouping_index(question) is None or _time_basis_hint(question, graph):
-        return None
-    event_name = _table_label(event_tables[0])
-    amount_name = _table_label(amount_tables[0])
-    event_time = _temporal_labels(event_tables)
-    amount_time = _temporal_labels(amount_tables)
-    return (
-        f"请确认时间口径：按{option_label(event_name)}（{event_time}）统计，"
-        f"还是按{option_label(amount_name)}（{amount_time}）统计？"
-    )
-
-
-def _table_label(table: GraphTable) -> str:
-    head = re.split(r"[（(\-—:：,，;；/、\s]", table.comment.strip(), maxsplit=1)[0].strip()
-    return head or table.table_name
-
-
-def _temporal_labels(tables: Sequence[GraphTable]) -> str:
-    labels: list[str] = []
-    for table in tables:
-        for column in table.columns:
-            if not _temporal_column(table, column.name):
-                continue
-            head = re.split(r"[（(\-—:：,，;；/、\s]", column.comment.strip(), maxsplit=1)[
-                0
-            ].strip()
-            label = head or column.name
-            if label not in labels:
-                labels.append(label)
-            if len(labels) >= 3:
-                return "或".join(labels)
-    return "或".join(labels) or "时间"

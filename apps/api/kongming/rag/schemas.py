@@ -401,3 +401,4 @@ class RetrievalProbeOut(BaseModel):
     fused_children: list[RetrievalProbeFusedOut]
     parents: list[RetrievalProbeParentOut]
     entity_graph: RetrievalProbeEntityGraphOut | None = None
+    query_decomposition: list[str] = []

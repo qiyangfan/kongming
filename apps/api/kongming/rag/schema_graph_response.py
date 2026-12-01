@@ -14,6 +14,7 @@ from kongming.rag.schema_graph import (
     format_join,
     format_table_hint,
     schema_hint_tables,
+    select_amount_tables,
     select_bridge_tables,
 )
 from kongming.rag.schema_graph_loader import load_schema_graph
@@ -118,11 +119,7 @@ def _align_hint_with_graph(
     """
     if not graph.complete:
         return schema_hint, recalled
-    # 图只覆盖允许的 schema:先按 schema 范围圈定管辖面,再判表级残留;
-    # 范围外 schema 的表(如知识里别的 schema)图无从判断,保留
-    known_schemas = {t.schema_name for t in graph.tables}
-    known = {t.key for t in graph.tables}
-    stale = [key for key, _ in recalled if key[0] in known_schemas and key not in known]
+    stale = [key for key, _ in recalled if not graph.trusts(key)]
     if not stale:
         return schema_hint, recalled
     log.info(
@@ -133,7 +130,7 @@ def _align_hint_with_graph(
         drop_schema_hint_tables(schema_hint, set(stale)),
         # 管辖外 schema 无法由图判断:召回项必须与提示词一起保留,
         # 否则模型按提示词用了该表,语义护栏却按「不在已知表」硬拒
-        [(key, note) for key, note in recalled if key in known or key[0] not in known_schemas],
+        [(key, note) for key, note in recalled if graph.trusts(key)],
     )
 
 
@@ -165,12 +162,15 @@ async def build_graph_hints(
         return schema_hint, "", None
     keys = [key for key, _ in recalled]
     bridges = (
-        select_bridge_tables(
-            graph,
-            keys,
-            question,
-            max_bridges=settings.rag_schema_graph_bridge_max,
-        )
+        [
+            *select_bridge_tables(
+                graph,
+                keys,
+                question,
+                max_bridges=settings.rag_schema_graph_bridge_max,
+            ),
+            *select_amount_tables(graph, keys, question),
+        ]
         if graph.complete
         else []
     )

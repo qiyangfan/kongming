@@ -3268,7 +3268,7 @@
               "type": "integer",
               "maximum": 20,
               "minimum": 1,
-              "default": 5,
+              "default": 12,
               "title": "Parent Top K"
             }
           },
@@ -14898,6 +14898,17 @@
             ],
             "title": "Error Detail"
           },
+          "fallback_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Type"
+          },
           "message_id": {
             "anyOf": [
               {
@@ -21207,6 +21218,14 @@
                 "type": "null"
               }
             ]
+          },
+          "query_decomposition": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Query Decomposition",
+            "default": []
           }
         },
         "type": "object",

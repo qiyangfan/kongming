@@ -5,7 +5,7 @@ dataset:
   tenant: default   # default/default=恒可用数据源形态(CI 空库亦可跑,零新增数据源登记)
   datasource_key: default
   corpus_dir: corpus
-  top_k: 5
+  top_k: 12
   min_questions: 12
   min_multihop: 5
 questions:

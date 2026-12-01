@@ -24,6 +24,8 @@ class ChatOutcome:
     error: str | None = None
     # 原始技术错误(FAILED 时携带;error 为用户语言,细节经前端折叠披露)
     error_detail: str | None = None
+    # 兜底轮分类(CLARIFY=就问句口径反问,本轮不出 SQL);非兜底轮为空
+    fallback_type: str | None = None
     # messageId 打通:assistant 落库消息 id(反馈提交引用;不落库路径 None)
     # 记录执行时使用的数据源，与会话快照口径一致。
     message_id: str | None = None

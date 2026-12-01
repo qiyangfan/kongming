@@ -215,28 +215,29 @@ class RagEntryRepository:
         (不可逆资产交人工裁决,service 层告警)。keep 空集=该范围已无表,全删
         自动行;静态 SQL 双形态(keep 有/无),禁字符串拼 keep 集。"""
         sources = sorted(AUTOMATED_SOURCE_TYPES)
-        base = (
-            "FROM rag.table_descriptions"
-            " WHERE tenant_id = :t AND datasource_key = :d"
-            " AND source_type = ANY(CAST(:sources AS text[]))"
-        )
+        scope = "FROM rag.table_descriptions WHERE tenant_id = :t AND datasource_key = :d"
         params: dict[str, object] = {"t": tenant_id, "d": datasource_key, "sources": sources}
         if keep:
-            base += (
+            scope += (
                 " AND NOT EXISTS (SELECT 1 FROM unnest("
                 " CAST(:schemas AS text[]), CAST(:tables AS text[])) AS k(s, n)"
                 " WHERE k.s = schema_name AND k.n = table_name)"
             )
             params["schemas"] = [s for s, _ in keep]
             params["tables"] = [t for _, t in keep]
+        # 自动行删除,人工/反馈行只计数告警:两个数字各查各的,不能共用筛选
         orphans = int(
             (
                 await self._s.execute(
-                    text(f"SELECT count(*) {base}"), params
-                )  # base 为本文件常量片段+绑定参数
+                    text(
+                        f"SELECT count(*) {scope} AND source_type <> ALL(CAST(:sources AS text[]))"
+                    ),
+                    params,
+                )  # scope 为本文件常量片段+绑定参数
             ).scalar_one()
         )
-        deleted = (await self._s.execute(text(f"DELETE {base} RETURNING 1"), params)).all()
+        automated = f"{scope} AND source_type = ANY(CAST(:sources AS text[]))"
+        deleted = (await self._s.execute(text(f"DELETE {automated} RETURNING 1"), params)).all()
         return len(deleted), orphans
 
     async def column_comments(
@@ -435,8 +436,9 @@ class RagRecallRepository:
         datasource_key: str,
         vector: list[float],
         visible_team_ids: Sequence[str] = (),
+        limit: int = RECALL_TOP_K,
     ) -> list[RecallHit]:
-        """向量路:pgvector 余弦距离 <=>(topK)。
+        """向量路:pgvector 余弦距离 <=>(topK);limit 多取时由调用方再筛。
 
         SELECT 回原生分 `1-(embedding<=>v)`(余弦相似度,值域约 [0,1];
         表达式仅算一次并同时用于排序与返回——ORDER BY 子查询消重复计算)。
@@ -458,7 +460,7 @@ class RagRecallRepository:
                     "t": tenant_id,
                     "d": datasource_key,
                     "vec": vec_literal(vector),
-                    "k": RECALL_TOP_K,
+                    "k": limit,
                     "teams": list(visible_team_ids),
                 },
             )
@@ -515,6 +517,7 @@ class RagRecallRepository:
         datasource_key: str,
         question: str,
         visible_team_ids: Sequence[str],
+        limit: int = RECALL_TOP_K,
     ) -> list[RecallHit]:
         """共享 SELECT 主体(排序/量纲/过滤单点;仅匹配谓词随轮次变化)。"""
         rows = (
@@ -535,7 +538,7 @@ class RagRecallRepository:
                     "t": tenant_id,
                     "d": datasource_key,
                     "q": question,
-                    "k": RECALL_TOP_K,
+                    "k": limit,
                     "teams": list(visible_team_ids),
                 },
             )
@@ -557,6 +560,7 @@ class RagRecallRepository:
         datasource_key: str,
         question: str,
         visible_team_ids: Sequence[str] = (),
+        limit: int = RECALL_TOP_K,
     ) -> list[RecallHit]:
         """全文检索先按全部词项做 AND 匹配，零命中时再按长度至少为 2 的内容词检索。
         返回与排序共用 ts_rank；写入和查询使用相同分词配置，并叠加团队可见性过滤。
@@ -568,6 +572,7 @@ class RagRecallRepository:
                 datasource_key=datasource_key,
                 question=question,
                 visible_team_ids=visible_team_ids,
+                limit=limit,
             )
             if hits:
                 return hits
