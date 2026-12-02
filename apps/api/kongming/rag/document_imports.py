@@ -9,7 +9,6 @@ import asyncio
 import contextlib
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -410,18 +409,20 @@ class DocumentImportRepo:
         self, *, retention_sec: int, limit: int = 100
     ) -> list[dict[str, Any]]:
         """终态且超过保留期的作业(源文件清理候选)。"""
-        cutoff = datetime.now(UTC) - timedelta(seconds=retention_sec)
+        # cutoff 与 finished_at 同用库时钟,避免宿主/库时钟偏差改变保留语义
         rows = (
             (
                 await self._s.execute(
                     text(
                         "SELECT id, source_path FROM rag.document_import_jobs"
                         " WHERE status IN ('SUCCEEDED','FAILED','CANCELLED')"
-                        "   AND finished_at IS NOT NULL AND finished_at < :cutoff"
+                        "   AND finished_at IS NOT NULL"
+                        "   AND finished_at < now()"
+                        "     - make_interval(secs => CAST(:retention AS double precision))"
                         "   AND source_path <> ''"
                         " ORDER BY finished_at LIMIT :l"
                     ),
-                    {"cutoff": cutoff, "l": limit},
+                    {"retention": retention_sec, "l": limit},
                 )
             )
             .mappings()
