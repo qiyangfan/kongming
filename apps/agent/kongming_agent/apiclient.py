@@ -85,6 +85,8 @@ class RagContext:
     metric_hints: str = ""
     metric_hits: list[MetricHit] = field(default_factory=list[MetricHit])
     doc_hints: list[dict[str, str]] = field(default_factory=list[dict[str, str]])  # 文档段
+    # 子句实体链接计划(旧控制面缺失=None;缺失时按无链接形态降级)
+    doc_plan: dict[str, object] | None = None
     # 结构化 schema 图(旧控制面缺失=None;Agent 必须回退既有文本路径)
     schema_graph: SchemaGraph | None = None
     # skill-pack 投影段(空串=零包)
@@ -412,6 +414,8 @@ class ApiClient(_CheckpointApi):
             return None
         hits = _parse_metric_hits(data.get("metric_hits"))
         graph = _schema_graph_of(data.get("schema_graph"))
+        raw_plan = data.get("doc_plan")
+        doc_plan = cast("dict[str, object]", raw_plan) if isinstance(raw_plan, dict) else None
         return RagContext(
             schema_hint=str(data.get("schema_hint") or ""),
             history_sql=str(data.get("history_sql") or ""),
@@ -422,6 +426,7 @@ class ApiClient(_CheckpointApi):
             skill_terms=str(data.get("skill_terms") or ""),
             skill_examples=str(data.get("skill_examples") or ""),
             skill_persona=str(data.get("skill_persona") or ""),
+            doc_plan=doc_plan,
             doc_hints=[
                 {
                     "source_ref": str(cast("dict[str, object]", h).get("source_ref") or ""),

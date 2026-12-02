@@ -16544,6 +16544,77 @@
         ],
         "title": "DocEnrichOut"
       },
+      "DocPlanClauseOut": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "target_key": {
+            "type": "string",
+            "title": "Target Key",
+            "default": ""
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "none"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score",
+            "default": 0.0
+          },
+          "applied": {
+            "type": "boolean",
+            "title": "Applied",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "text"
+        ],
+        "title": "DocPlanClauseOut",
+        "description": "子句级实体链接结论(内部检索/试跑观测;公开响应不投影)。"
+      },
+      "DocPlanOut": {
+        "properties": {
+          "clauses": {
+            "items": {
+              "$ref": "#/components/schemas/DocPlanClauseOut"
+            },
+            "type": "array",
+            "title": "Clauses",
+            "default": []
+          },
+          "rewritten_queries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rewritten Queries",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "DocPlanOut"
+      },
       "DocUploadOut": {
         "properties": {
           "doc_id": {
@@ -21226,6 +21297,16 @@
             "type": "array",
             "title": "Query Decomposition",
             "default": []
+          },
+          "doc_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocPlanOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -21376,6 +21457,16 @@
             "type": "array",
             "title": "Doc Hints",
             "default": []
+          },
+          "doc_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocPlanOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "skill_terms": {
             "type": "string",

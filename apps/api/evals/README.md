@@ -117,6 +117,10 @@ podman exec kongming-redis-1 redis-cli --scan --pattern 'km:ragctx:*' | xargs -r
 | `retrieval/retrieval_scale_v1.yaml` | 判别语料(同一生成器 `--variant stripped`:corpus_scale_v1/ 正文剥离店名,店名仅存于文档名;与正版同题 74 道,块索引上下文判别器) |
 | `retrieval/k8s_eval.yaml` | 真实公开文档评测集(K8s 中文 concepts 73 篇/1400 父块,CC BY 4.0,归属与改动见 corpus_k8s/NOTICE.txt;63 题=单跳 18+同文档多跳 20+跨文档 25,2026-11-28 扩 11 跨文档+6 同文档,2026-11-29 再扩 8+8;扩展题人工编写,旧题由模型按原文事实生成,均经程序校验与 AI 复核,未经人工领域评审) |
 | `retrieval/negative_queries.yaml` | 语料外负例 12 条(全文/向量门槛标定用,见 `calibrate_fulltext_gate.py`) |
+| `retrieval/retrieval_linkage_calibration.yaml` | 实体链接/改写标定集(K8s 残余 c_01/c_02/c_03 + 3 道单跳);只用于固定画像阈值,不作验收 |
+| `retrieval/retrieval_linkage.yaml` | 实体链接/改写验收集(20 题=单跳 10+同文档多跳 6+跨文档 4;公开 K8s 语料,题目由既有题面派生,未经人工领域评审) |
+| `retrieval/retrieval_linkage_answer.yaml` | 答案级二次取证验收集(12 题跨文档/多跳;经 `/chat/query` 检查 gold 文档入 sources、引用键合法与子句覆盖) |
+| `retrieval/retrieval_linkage_negative.yaml` | 实体链接负例 8 条(语料外问题;`test_linkage_negative.py` 断言不产生目标文档链接) |
 | `retrieval/format_qa.py` | 文档格式回归:Markdown 表格/DOCX 表格/PDF 文本层/扫描件异步导入/长文档;真实上传→检索→问答,清理临时文档,测试入口 `retrieval/test_format_qa.py` |
 
 用例字段:`id`(tenant 前缀推断租户)/`question`/`gold_sql`/
@@ -344,6 +348,39 @@ full 统计行在分数之后固定输出运行时字段(质量红线不变,延�
 | 2026-11-23 | 实体关(zhparser 分词,新索引文本;对照行,未启用) | 0.946 | 0.893 | 28 | 专用实例复跑:词面路 0.929,融合较 simple 同口径 0.964 低 1.8pp;仍不切换 |
 | 2026-11-23 | 实体关(全文兜底零分剔除;当前形态) | 0.964 | 0.929 | 28 | 与上一基线逐题一致(009/012 不变);融合只接收 AND 轮正分词面证据 |
 | 2026-11-30 | 实体关(复合问句分句补检;当前形态) | 0.982 | 0.964 | 28 | 原问前 3 + 子问父块 RRF 补 2;跨文档 9 题 1.000/1.000,同文档 6 题 0.917/0.833,单跳 1.000/1.000;与 K8s 同机制 |
+
+## 实体链接/答案级二次取证对照(2026-12-01,top-12)
+
+口径:旧栈=改动前代码(18000,`/internal/rag/retrieve` 的 doc_hints),新栈=
+当前启用态(18010,`/system/document/retrieval-probe` 与 `/chat/query`);
+同一租户/数据源与语料,父块 top-12;指标按 gold 文档+片段是否进入返回父块
+计算,旧栈无 `doc_plan` 时按其 doc_hints 正文同口径比对。该组是启用判定,
+不是常规红线行。
+
+| 题集 | 旧栈 Recall/全跳 | 新栈 Recall/全跳 | n | 结论 |
+|---|---|---|---|---|
+| `retrieval_linkage_calibration.yaml` | 0.667 / 0.500 | **1.000 / 1.000** | 6 | c_01/c_02/c_03 全跳;标定门槛通过 |
+| `retrieval_linkage.yaml` | 0.950 / 0.950 | **1.000 / 1.000** | 20 | 20/20;修复唯一残余 link_20,0 回退 |
+| `k8s_eval.yaml`(top-12 既有行) | 0.968 / 0.952 | **1.000 / 1.000** | 63 | 63/63;高于基线 60/63 |
+| `retrieval_eval.yaml`(默认 28 题) | 0.982 / 0.964 | **0.982 / 0.964** | 28 | 持平(既有 012 边界题) |
+| `retrieval_linkage_negative.yaml` | — | **0 链接** | 8 | 通过 |
+| `retrieval_linkage_answer.yaml` | 11/12 | **12/12** | 12 | 修复唯一残余 link_10,0 回退 |
+
+**门槛修订**:旧栈实测验收集 19/20、答案级 11/12,原“+2 题”需要 21/20 与
+13/12,算术不可达。修订为“修复唯一残余且 0 回退”(验收 20/20、答案 12/12),
+不是放宽;标定/K8s/默认/负例条件不变。最终全部通过。
+
+**实体链接/二次取证**:固定启用,无部署开关;回退即代码回退(`git revert`)
+并重跑下列判据。存量部署启用前需先跑 `scripts/backfill_document_links.py`
+再跑 `scripts/backfill_document_profiles.py`(新上传/导入会自动建画像);
+迁移 0083 必须先执行。回归判据:标定 c_01/c_02/c_03 全跳、验收集 20/20、
+K8s 63 全跳不低于 60/63、默认 28 不低于 0.982/0.964、负例 0 链接、答案级
+12/12;任一不满足则回退变更并记录题号与实测,不按单题/文档名调参。
+
+运行特征(2026-12-01,18010):标定 6/6 触发,p50 77ms/p95 237ms;验收 19/20
+触发,p50 137ms/p95 含一次环境恢复异常 47.9s;K8s 62/63 触发,p50 112ms/
+p95 207ms;默认 25/28 触发,p50 38ms/p95 74ms;rewritten query 0-3 条。
+答案级 12 题总耗时约 119s。触发率与延迟为观测,不设红线。
 
 ## 实验室规模语料基线(retrieval-scale,2026-11-23)
 

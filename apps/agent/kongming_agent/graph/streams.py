@@ -73,6 +73,9 @@ def stage_wrapper(name: str, fn: AsyncNodeFn | SyncNodeFn) -> Any:
                 # 回退时终稿随 result 下发。
                 if name == "summarize" and fused_takes_over(state):
                     pass
+                elif name == "doc_answer" and state.get("doc_retake_count", 0) > 0:
+                    # 重答稿只用于覆盖取舍,追加下发会与首稿拼接;终稿随 result 下发
+                    pass
                 else:
                     emit_event("summary", {"delta": summary})
         return out

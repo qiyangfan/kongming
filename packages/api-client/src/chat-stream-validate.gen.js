@@ -1498,6 +1498,40 @@ const schema31 = {
       required: ["doc_id", "entities"],
       title: "DocEnrichOut",
     },
+    DocPlanClauseOut: {
+      properties: {
+        index: { type: "integer", title: "Index" },
+        text: { type: "string", title: "Text" },
+        document_id: { type: "string", title: "Document Id", default: "" },
+        title: { type: "string", title: "Title", default: "" },
+        target_key: { type: "string", title: "Target Key", default: "" },
+        source: { type: "string", title: "Source", default: "none" },
+        score: { type: "number", title: "Score", default: 0 },
+        applied: { type: "boolean", title: "Applied", default: false },
+      },
+      type: "object",
+      required: ["index", "text"],
+      title: "DocPlanClauseOut",
+      description: "子句级实体链接结论(内部检索/试跑观测;公开响应不投影)。",
+    },
+    DocPlanOut: {
+      properties: {
+        clauses: {
+          items: { $ref: "#/$defs/DocPlanClauseOut" },
+          type: "array",
+          title: "Clauses",
+          default: [],
+        },
+        rewritten_queries: {
+          items: { type: "string" },
+          type: "array",
+          title: "Rewritten Queries",
+          default: [],
+        },
+      },
+      type: "object",
+      title: "DocPlanOut",
+    },
     DocUploadOut: {
       properties: {
         doc_id: { type: "string", title: "Doc Id" },
@@ -3933,6 +3967,7 @@ const schema31 = {
           title: "Query Decomposition",
           default: [],
         },
+        doc_plan: { anyOf: [{ $ref: "#/$defs/DocPlanOut" }, { type: "null" }] },
       },
       type: "object",
       required: ["paths", "fused_children", "parents"],
@@ -4020,6 +4055,7 @@ const schema31 = {
           title: "Doc Hints",
           default: [],
         },
+        doc_plan: { anyOf: [{ $ref: "#/$defs/DocPlanOut" }, { type: "null" }] },
         skill_terms: { type: "string", title: "Skill Terms", default: "" },
         skill_examples: {
           type: "string",

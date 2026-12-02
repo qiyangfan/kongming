@@ -46,6 +46,7 @@ from kongming.rag.schemas import (
     CoverageReportOut,
     DatasourceActionIn,
     DocEnrichOut,
+    DocPlanOut,
     DocumentChunkOut,
     DocumentItemOut,
     DocUploadOut,
@@ -565,19 +566,22 @@ async def _semantic_hints(
     return relations_hint, metric_hints, metric_hits
 
 
-async def _doc_hints(session: AsyncSession, req: RetrieveIn) -> list[dict[str, str]]:
-    """文档通道提示(降级空;与 schema 通道隔离)。"""
+async def _doc_hints(
+    session: AsyncSession, req: RetrieveIn
+) -> tuple[list[dict[str, str]], dict[str, object] | None]:
+    """文档通道提示 + 子句链接计划(降级空;与 schema 通道隔离)。"""
     doc_hints: list[dict[str, str]] = []
+    plan: dict[str, object] | None = None
     try:
         from kongming.rag.documents_factory import build_document_repo
-        from kongming.rag.documents_service import retrieve_docs
+        from kongming.rag.documents_service import retrieve_docs_with_plan
         from kongming.rag.entity_extract import build_doc_entity_extractor
         from kongming.rag.rerank import build_doc_reranker
 
         tid2 = await _tenant_id_by_key(session, req.tenant_key)
         if tid2:
             settings = get_settings()
-            doc_hints = await retrieve_docs(
+            result = await retrieve_docs_with_plan(
                 build_document_repo(session),
                 get_agent_rag_client(get_redis()),
                 tenant_id=tid2,
@@ -589,9 +593,11 @@ async def _doc_hints(session: AsyncSession, req: RetrieveIn) -> list[dict[str, s
                 entity_quota=settings.doc_entity_query_max,
                 entity_graph=_entity_graph_limits(settings),
             )
+            doc_hints = result.doc_hints
+            plan = result.plan
     except Exception:
         log.warning("文档检索组装失败(降级空)", exc_info=True)
-    return doc_hints
+    return doc_hints, plan
 
 
 async def _skill_hints(session: AsyncSession, req: RetrieveIn) -> tuple[str, str, str]:
@@ -616,12 +622,13 @@ async def _skill_hints(session: AsyncSession, req: RetrieveIn) -> tuple[str, str
     return skill_terms, skill_examples, skill_persona
 
 
-@internal_router.post("/retrieve", response_model=RetrieveOut)
+@internal_router.post("/retrieve", response_model=RetrieveOut, response_model_exclude_unset=True)
 async def rag_retrieve(
     req: RetrieveIn,
     svc: Annotated[RagService, Depends(get_rag_service_dep)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RetrieveOut:
+    # pylint: disable=too-many-locals  # 召回/兼容字段/异常分支单点
     try:
         ctx = await svc.recall(
             tenant_key=req.tenant_key,
@@ -647,7 +654,7 @@ async def rag_retrieve(
         session, req, schema_hint
     )
     relations_hint = merge_hint_lines(relations_hint, graph_relations)
-    doc_hints = await _doc_hints(session, req)
+    doc_hints, doc_plan = await _doc_hints(session, req)
     skill_terms, skill_examples, skill_persona = await _skill_hints(session, req)
     metric_hits_out = [
         MetricHitOut(
@@ -658,18 +665,21 @@ async def rag_retrieve(
         )
         for h in metric_hits_objs
     ]
-    return RetrieveOut(
-        schema_hint=schema_hint,
-        history_sql=ctx.history_sql,
-        relations_hint=relations_hint,
-        metric_hints=metric_hints,
-        metric_hits=metric_hits_out,  # 结构化口径命中
-        schema_graph=graph_out,
-        doc_hints=doc_hints,
-        skill_terms=skill_terms,
-        skill_examples=skill_examples,
-        skill_persona=skill_persona,
-    )
+    payload: dict[str, object] = {
+        "schema_hint": schema_hint,
+        "history_sql": ctx.history_sql,
+        "relations_hint": relations_hint,
+        "metric_hints": metric_hints,
+        "metric_hits": metric_hits_out,  # 结构化口径命中
+        "schema_graph": graph_out,
+        "doc_hints": doc_hints,
+        "skill_terms": skill_terms,
+        "skill_examples": skill_examples,
+        "skill_persona": skill_persona,
+    }
+    if doc_plan:
+        payload["doc_plan"] = DocPlanOut.model_validate(doc_plan)
+    return RetrieveOut.model_validate(payload)
 
 
 @router.get(

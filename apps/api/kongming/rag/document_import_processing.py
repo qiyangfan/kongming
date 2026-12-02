@@ -393,8 +393,8 @@ async def _finalize_import(  # pylint: disable=too-many-arguments
     vectors: list[list[float] | None],
     model: str,
     ts_config: str,
-) -> None:
-    """文档替换+元数据+作业终态同一事务;取消时整体回滚。"""
+) -> str:
+    """文档替换+元数据+作业终态同一事务;取消时整体回滚;返回文档 id。"""
     document_id = await apply_import_result(
         SqlDocumentRepo(session, ts_config=ts_config),
         job=job,
@@ -414,8 +414,9 @@ async def _finalize_import(  # pylint: disable=too-many-arguments
     )
     if await repo.mark_succeeded(job_id=job_id, document_id=document_id, commit=False):
         await session.commit()
-    else:
-        await session.rollback()
+        return document_id
+    await session.rollback()
+    return ""
 
 
 async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态编排
@@ -469,7 +470,7 @@ async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态�
         if not await _is_running(repo, job_id):
             await session.rollback()
             return
-        await _finalize_import(
+        document_id = await _finalize_import(
             session,
             repo,
             job=job,
@@ -480,6 +481,17 @@ async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态�
             model=model,
             ts_config=settings.rag_fulltext_ts_config,
         )
+        if document_id:
+            from kongming.rag.documents_service import build_document_profile_from_repo
+
+            await build_document_profile_from_repo(
+                SqlDocumentRepo(session, ts_config=settings.rag_fulltext_ts_config),
+                get_agent_rag_client(get_redis()),
+                tenant_id=tenant_id,
+                datasource_key=str(job["datasource_key"]),
+                doc_id=document_id,
+                doc_name=str(job["doc_name"]),
+            )
     except ImportCancelled:
         await session.rollback()
     except ImportProcessingError as e:

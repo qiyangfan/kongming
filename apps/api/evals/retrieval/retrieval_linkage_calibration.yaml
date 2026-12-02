@@ -1,0 +1,59 @@
+dataset:
+  tenant: default
+  datasource_key: default
+  corpus_dir: corpus_k8s
+  top_k: 12
+  min_questions: 3
+  min_multihop: 2
+questions:
+- id: link_01
+  question: Service 的 Pod 集合变化时由哪个对象承载端点?它引用哪些 Pod?
+  category: multi_hop_cross
+  gold:
+  - doc: 服务（Service）.md
+    snippets:
+    - 只要 Service 中的 Pod 集合发生变化，Kubernetes 就会为其更新 EndpointSlice
+  - doc: EndpointSlice.md
+    snippets:
+    - 这些 EndpointSlice 将包含对与 Service 选择算符匹配的所有 Pod 的引用
+- id: link_02
+  question: Pod 内多个容器如何共享数据?容器自身的文件存储有什么问题?
+  category: multi_hop_cross
+  gold:
+  - doc: Pod.md
+    snippets:
+    - 这些容器共享存储、网络、以及怎样运行这些容器的规约
+  - doc: 卷.md
+    snippets:
+    - 容器中的文件在磁盘上是临时存放的
+- id: link_03
+  question: HPA 扩缩 Deployment 时按什么选择 Pod?滚动更新默认最多多出多少比例?
+  category: multi_hop_cross
+  gold:
+  - doc: Pod 水平自动扩缩.md
+    snippets:
+    - 根据目标资源的 `.spec.selector` 标签选择 Pod
+  - doc: Deployments.md
+    snippets:
+    - 最大峰值 25%
+- id: link_04
+  question: Pod 中的多个容器共享哪些资源?
+  category: single_hop
+  gold:
+  - doc: Pod.md
+    snippets:
+    - 这些容器共享存储、网络、以及怎样运行这些容器的规约
+- id: link_05
+  question: EndpointSlice 按什么把网络端点组织在一起?
+  category: single_hop
+  gold:
+  - doc: EndpointSlice.md
+    snippets:
+    - EndpointSlice 通过唯一的 IP 地址簇、协议、端口号和 Service 名称将网络端点组织在一起
+- id: link_06
+  question: 水平 Pod 自动扩缩控制回路的默认同步间隔是多少?
+  category: single_hop
+  gold:
+  - doc: Pod 水平自动扩缩.md
+    snippets:
+    - 默认间隔为 15 秒

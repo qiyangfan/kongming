@@ -64,7 +64,10 @@ async def test_upload_embeds_index_text_and_keeps_content(session: AsyncSession)
     )
     assert skipped is False
     children = [str(c["content"]) for c in chunk_document(DOC_NAME, DOC) if c["level"] == "CHILD"]
-    assert embedder.calls == [[index_text(DOC_NAME, c) for c in children]]
+    assert embedder.calls[0] == [index_text(DOC_NAME, c) for c in children]
+    # 文档画像随上传建立:第二次 embedding 是文档名+首父块,不混入子块批量。
+    assert len(embedder.calls) == 2
+    assert embedder.calls[1][0].startswith("storex manual\n")
 
     rows = (
         await session.execute(

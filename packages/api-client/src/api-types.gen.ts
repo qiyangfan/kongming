@@ -4641,6 +4641,59 @@ export interface components {
             /** Entities */
             entities: number;
         };
+        /**
+         * DocPlanClauseOut
+         * @description 子句级实体链接结论(内部检索/试跑观测;公开响应不投影)。
+         */
+        DocPlanClauseOut: {
+            /** Index */
+            index: number;
+            /** Text */
+            text: string;
+            /**
+             * Document Id
+             * @default
+             */
+            document_id: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Target Key
+             * @default
+             */
+            target_key: string;
+            /**
+             * Source
+             * @default none
+             */
+            source: string;
+            /**
+             * Score
+             * @default 0
+             */
+            score: number;
+            /**
+             * Applied
+             * @default false
+             */
+            applied: boolean;
+        };
+        /** DocPlanOut */
+        DocPlanOut: {
+            /**
+             * Clauses
+             * @default []
+             */
+            clauses: components["schemas"]["DocPlanClauseOut"][];
+            /**
+             * Rewritten Queries
+             * @default []
+             */
+            rewritten_queries: string[];
+        };
         /** DocUploadOut */
         DocUploadOut: {
             /** Doc Id */
@@ -6460,6 +6513,7 @@ export interface components {
              * @default []
              */
             query_decomposition: string[];
+            doc_plan?: components["schemas"]["DocPlanOut"] | null;
         };
         /** RetrievalProbeParentOut */
         RetrievalProbeParentOut: {
@@ -6523,6 +6577,7 @@ export interface components {
             doc_hints: {
                 [key: string]: string;
             }[];
+            doc_plan?: components["schemas"]["DocPlanOut"] | null;
             /**
              * Skill Terms
              * @default

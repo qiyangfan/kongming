@@ -3,7 +3,6 @@
 SQL 提示词见 prompts.py；自愈节点会把校验或执行错误传回 generate 供模型修正。
 """
 
-import asyncio
 import json
 import logging
 import re
@@ -22,6 +21,10 @@ from kongming_agent.graph.dialogue import (
     is_no_data_sentinel,
     note_dialogue_passthrough,
     reply_family,
+)
+from kongming_agent.graph.doc_plan import (
+    doc_plan_clauses,
+    recall_doc_hints,
 )
 from kongming_agent.graph.intent_words import (
     is_knowledge_intent,
@@ -282,68 +285,31 @@ def _metric_hit_dicts(hits: Sequence[MetricHit]) -> list[dict[str, str | None]]:
     ]
 
 
-def _merge_doc_hints(
-    base: list[dict[str, str]], extras: Sequence[list[dict[str, str]]]
-) -> list[dict[str, str]]:
-    """原问命中在前,按引用键去重追加子查询命中;总量上限 DOC_HINT_LIMIT(12)。
-
-    引用键缺失时以 source_ref+正文兜底去重,避免空键互相误合并。"""
-    merged: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for hit in [*base, *(h for group in extras for h in group)]:
-        key = str(hit.get("citation_key") or "")
-        dedupe = key or f"{hit.get('source_ref', '')}\n{hit.get('content', '')}"
-        if dedupe in seen:
-            continue
-        seen.add(dedupe)
-        merged.append(hit)
-        if len(merged) >= DOC_HINT_LIMIT:
-            break
-    return merged
-
-
-async def _recall_doc_hints(
-    *,
-    tenant_key: str,
-    datasource_key: str,
-    question: str,
-    history: list[str],
-    user_id: str | None,
-    subqueries: list[str],
-) -> tuple[RagContext | None, list[dict[str, str]]]:
-    """原问与子查询并行召回;子查询只补文档通道,异常/零命中静默降级。
-
-    原问异常按既有语义上抛;子查询自含,不继承多轮历史。"""
-    api = deps.get_api()
-
-    async def _call(q: str, hist: list[str] | None) -> RagContext | None:
-        return await api.rag_retrieve(
-            tenant_key=tenant_key,
-            datasource_key=datasource_key,
-            question=q,
-            history=hist,
-            user_id=user_id,
-        )
-
-    if not subqueries:
-        ctx = await _call(question, history)
-        return ctx, list(ctx.doc_hints) if ctx is not None else []
-    results = await asyncio.gather(
-        _call(question, history),
-        *(_call(sub, None) for sub in subqueries),
-        return_exceptions=True,
-    )
-    first = results[0]
-    if isinstance(first, BaseException):
-        raise first
-    ctx = first
-    extras = [list(r.doc_hints) for r in results[1:] if isinstance(r, RagContext)]
-    base = list(ctx.doc_hints) if ctx is not None else []
-    return ctx, _merge_doc_hints(base, extras)
+def _schema_hit_payload(
+    ctx: RagContext, doc_hints: list[dict[str, str]], doc_plan: dict[str, object] | None
+) -> dict[str, object]:
+    """有 schema 提示时的召回产物(历史 SQL/口径/文档/技能/计划一次投影)。"""
+    metric_hits = _metric_hit_dicts(ctx.metric_hits)
+    out: dict[str, object] = {
+        "schema_hint": ctx.schema_hint,
+        "history_sql": ctx.history_sql,
+        "relations_hint": ctx.relations_hint,
+        "metric_hints": ctx.metric_hints,
+        "metric_hits": metric_hits,
+        "doc_hints": doc_hints,
+        "skill_terms": ctx.skill_terms,
+        "skill_examples": ctx.skill_examples,
+        "skill_persona": ctx.skill_persona,
+    }
+    if doc_plan is not None:
+        out["doc_plan"] = doc_plan
+    if ctx.schema_graph is not None:
+        out["schema_graph"] = ctx.schema_graph.to_dict()
+    return out
 
 
 # ── 节点2:schema 提示获取(RAG 召回优先,零命中/失败回退实时内省兜底)──
-async def retrieve(state: AgentState) -> dict[str, object]:
+async def retrieve(state: AgentState) -> dict[str, object]:  # noqa: C901  # 召回/回退分支单点
     datasource_key = state.get("datasource_key", "default")
     # 召回用改写问句(指代消解后语义完整;多轮裸指代「这些影片」召回会漏);
     # 两处下标:入口 state 恒写入(缺键属编程错误),保留下标求值序
@@ -352,7 +318,7 @@ async def retrieve(state: AgentState) -> dict[str, object]:
         question = state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
     # 多轮继承:最近 3 条历史透传(api 侧取末条走继承路补上轮依赖表);
     # 单轮请求省略 history 键，保持请求体兼容。子查询自含,不带历史。
-    ctx, doc_hints = await _recall_doc_hints(
+    ctx, doc_hints, doc_plan = await recall_doc_hints(
         tenant_key=state["tenant_key"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
         datasource_key=datasource_key,
         question=question,
@@ -362,26 +328,25 @@ async def retrieve(state: AgentState) -> dict[str, object]:
         user_id=state.get("user_id"),
         subqueries=list(state.get("doc_subqueries") or []),
     )
+    if doc_plan is not None:
+        emit_event(
+            "trace",
+            {
+                "node": "retrieve",
+                "fields": {
+                    "kind": "doc_entity_link",
+                    "clauses": doc_plan_clauses(doc_plan),
+                    "rewritten": [
+                        str(item)
+                        for item in cast("list[object]", doc_plan.get("rewritten_queries") or [])
+                    ],
+                },
+            },
+        )
     # 历史 SQL 独立于表说明命中:「知识未抓取但 query_history 已有成功
     # 记录」的真实形态下,schema 空回退内省、history 照常作 few-shot,不整体丢弃。
-    history_sql = ctx.history_sql if ctx is not None else ""
-    # 结构化口径命中(空=无命中;与 metric_hints 文字段同源)
-    metric_hits = _metric_hit_dicts(ctx.metric_hits) if ctx is not None else []
     if ctx is not None and ctx.schema_hint.strip():
-        hit_out: dict[str, object] = {
-            "schema_hint": ctx.schema_hint,
-            "history_sql": history_sql,
-            "relations_hint": ctx.relations_hint,
-            "metric_hints": ctx.metric_hints,
-            "metric_hits": metric_hits,
-            "doc_hints": doc_hints,
-            "skill_terms": ctx.skill_terms,
-            "skill_examples": ctx.skill_examples,
-            "skill_persona": ctx.skill_persona,
-        }
-        if ctx.schema_graph is not None:
-            hit_out["schema_graph"] = ctx.schema_graph.to_dict()
-        return hit_out
+        return _schema_hit_payload(ctx, doc_hints, doc_plan)
     # 召回服务不可用时，回退到实时表结构查询。
     meta = await deps.get_api().fetch_schema(
         tenant_key=state["tenant_key"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
@@ -389,7 +354,10 @@ async def retrieve(state: AgentState) -> dict[str, object]:
     )
     if meta is None:
         # 表结构不可用时返回空提示，但保留其他召回结果。
-        out0: dict[str, object] = {"schema_hint": "", "history_sql": history_sql}
+        out0: dict[str, object] = {
+            "schema_hint": "",
+            "history_sql": ctx.history_sql if ctx is not None else "",
+        }
         if ctx is not None:
             out0["relations_hint"] = ctx.relations_hint
             out0["metric_hints"] = ctx.metric_hints
@@ -398,6 +366,8 @@ async def retrieve(state: AgentState) -> dict[str, object]:
             out0["skill_terms"] = ctx.skill_terms
             out0["skill_examples"] = ctx.skill_examples
             out0["skill_persona"] = ctx.skill_persona
+            if doc_plan is not None:
+                out0["doc_plan"] = doc_plan
             if ctx.schema_graph is not None:
                 out0["schema_graph"] = ctx.schema_graph.to_dict()
         return out0
@@ -431,7 +401,7 @@ async def retrieve(state: AgentState) -> dict[str, object]:
         )
     out: dict[str, object] = {
         "schema_hint": format_schema_hint(meta),
-        "history_sql": history_sql,
+        "history_sql": ctx.history_sql if ctx is not None else "",
     }
     # 回退内省形态仍透传语义段(metric_hints 按问句命中,不受 schema
     # 命中约束;relations_hint 在召回空时本就为空)
@@ -443,6 +413,8 @@ async def retrieve(state: AgentState) -> dict[str, object]:
         out["skill_terms"] = ctx.skill_terms
         out["skill_examples"] = ctx.skill_examples
         out["skill_persona"] = ctx.skill_persona
+        if doc_plan is not None:
+            out["doc_plan"] = doc_plan
     return out
 
 

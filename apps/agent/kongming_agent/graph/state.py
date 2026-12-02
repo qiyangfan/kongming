@@ -80,6 +80,16 @@ class AgentState(TypedDict, total=False):
     last_clarification: NotRequired[str]
     skill_persona: NotRequired[str]  # 人设段
     doc_hints: NotRequired[list[dict[str, str]]]  # 文档段(source_ref+content)
+    # 子句实体链接计划(控制面内部响应;缺失=旧控制面,按无链接降级)
+    doc_plan: NotRequired[dict[str, object]]
+    # 答案级二次取证:缺失子句/首次答案快照/是否已补检
+    doc_missing_clauses: NotRequired[list[dict[str, object]]]
+    doc_retake_count: NotRequired[int]
+    doc_retake_done: NotRequired[bool]
+    doc_gap_queries: NotRequired[list[str]]
+    doc_first_summary: NotRequired[str]
+    doc_first_sources: NotRequired[list[dict[str, str]]]
+    doc_first_coverage: NotRequired[int]
     # 意图帧产出的文档子查询(仅知识/融合态);retrieve 用于并行补检合并
     doc_subqueries: NotRequired[list[str]]
     has_attachments: NotRequired[bool]  # 当前请求是否含图片附件，用于问答分流。

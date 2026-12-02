@@ -1,5 +1,7 @@
 """document-rag 仓储:rag.documents / rag.document_chunks SQL。"""
 
+# pylint: disable=too-many-lines  # 文档/画像/链接仓储单点;拆分随能力域重构
+
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -304,6 +306,111 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         )
         return [dict(r) for r in rows]
 
+    async def upsert_profile(
+        self,
+        *,
+        document_id: str,
+        tenant_id: str,
+        datasource_key: str,
+        title: str,
+        profile_text: str,
+        alias_keys: list[str],
+        embedding: list[float] | None,
+    ) -> None:
+        """覆盖式写文档画像(随文档 FK 级联);向量失败允许空值。"""
+        await self._s.execute(
+            text(
+                "INSERT INTO rag.document_profiles"
+                " (document_id, tenant_id, datasource_key, title, profile_text,"
+                "  alias_keys, embedding, updated_at)"
+                " VALUES (:doc, :t, :d, :title, :text, CAST(:aliases AS text[]),"
+                "         CAST(:vec AS halfvec), now())"
+                " ON CONFLICT (document_id) DO UPDATE SET"
+                "  tenant_id=EXCLUDED.tenant_id, datasource_key=EXCLUDED.datasource_key,"
+                "  title=EXCLUDED.title, profile_text=EXCLUDED.profile_text,"
+                "  alias_keys=EXCLUDED.alias_keys, embedding=EXCLUDED.embedding,"
+                "  updated_at=now()"
+            ),
+            {
+                "doc": document_id,
+                "t": tenant_id,
+                "d": datasource_key,
+                "title": title[:200],
+                "text": profile_text,
+                "aliases": alias_keys,
+                "vec": vec_literal(embedding) if embedding else None,
+            },
+        )
+
+    async def profile_aliases(self, *, tenant_id: str, datasource_key: str) -> list[dict[str, Any]]:
+        """当前租户/数据源的画像别名集(实体链接精确匹配输入)。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT document_id, title, alias_keys"
+                        " FROM rag.document_profiles"
+                        " WHERE tenant_id=:t AND datasource_key=:d"
+                    ),
+                    {"t": tenant_id, "d": datasource_key},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def profile_candidates(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        vector: list[float],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """画像向量近邻(余弦相似度;无向量画像不参与)。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT document_id, title, alias_keys,"
+                        " 1 - (embedding <=> CAST(:vec AS halfvec)) AS score"
+                        " FROM rag.document_profiles"
+                        " WHERE tenant_id=:t AND datasource_key=:d AND embedding IS NOT NULL"
+                        " ORDER BY embedding <=> CAST(:vec AS halfvec) LIMIT :k"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "vec": vec_literal(vector),
+                        "k": limit,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def profile_row(self, *, document_id: str, tenant_id: str) -> dict[str, Any] | None:
+        """单文档画像行(回填/测试核对;缺失返回 None)。"""
+        row = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT document_id, title, profile_text, alias_keys,"
+                        " embedding IS NOT NULL AS has_embedding, updated_at"
+                        " FROM rag.document_profiles"
+                        " WHERE document_id=:doc AND tenant_id=:t"
+                    ),
+                    {"doc": document_id, "t": tenant_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else dict(row)
+
     async def _insert_pages(self, document_id: str, pages: list[dict[str, object]]) -> None:
         """页面行同事务写入(仅在整份文档成功后调用)。"""
         for page in pages:
@@ -503,6 +610,30 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             top_k=top_k,
         )
         return [row for row in or_rows if float(row.get("score") or 0.0) >= _FALLBACK_MIN_SCORE]
+
+    async def parents_for_documents(
+        self, *, tenant_id: str, document_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """目标文档的全部父块(id/seq/正文),供链接目标内候选打分。"""
+        if not document_ids:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id, document_id, seq, content"
+                        " FROM rag.document_chunks"
+                        " WHERE tenant_id=:t AND document_id = ANY(:ids)"
+                        "   AND chunk_level='PARENT'"
+                        " ORDER BY document_id, seq"
+                    ),
+                    {"t": tenant_id, "ids": document_ids},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
 
     async def fetch_parents(self, *, tenant_id: str, parent_ids: list[str]) -> list[dict[str, Any]]:
         if not parent_ids:

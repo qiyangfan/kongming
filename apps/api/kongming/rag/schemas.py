@@ -310,6 +310,24 @@ class SchemaGraphOut(BaseModel):
     known_tables: list[str] = []
 
 
+class DocPlanClauseOut(BaseModel):
+    """子句级实体链接结论(内部检索/试跑观测;公开响应不投影)。"""
+
+    index: int
+    text: str
+    document_id: str = ""
+    title: str = ""
+    target_key: str = ""
+    source: str = "none"
+    score: float = 0.0
+    applied: bool = False
+
+
+class DocPlanOut(BaseModel):
+    clauses: list[DocPlanClauseOut] = []
+    rewritten_queries: list[str] = []
+
+
 class RetrieveOut(BaseModel):
     schema_hint: str
     history_sql: str
@@ -323,6 +341,8 @@ class RetrieveOut(BaseModel):
     # 文档段(空=无命中,双通道隔离)。
     # 每项 citation_key(稳定引用键;由父块主键派生)
     doc_hints: list[dict[str, str]] = []
+    # 子句实体链接计划:仅产生计划时出现(响应 exclude_unset)
+    doc_plan: DocPlanOut | None = None
     # skill-pack 投影段(空=零包)
     skill_terms: str = ""
     skill_examples: str = ""
@@ -402,3 +422,4 @@ class RetrievalProbeOut(BaseModel):
     parents: list[RetrievalProbeParentOut]
     entity_graph: RetrievalProbeEntityGraphOut | None = None
     query_decomposition: list[str] = []
+    doc_plan: DocPlanOut | None = None

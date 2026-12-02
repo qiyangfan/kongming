@@ -7,6 +7,7 @@ from functools import lru_cache
 from langgraph.graph import END, START, StateGraph
 
 from kongming_agent.graph import intent_nodes, nodes
+from kongming_agent.graph.doc_plan import doc_evidence
 from kongming_agent.graph.intent_words import is_document_table_question
 from kongming_agent.graph.nodes import MAX_RETRY  # re-export(测试与调用方统一入口)
 from kongming_agent.graph.state import AgentState, fused_takes_over
@@ -77,6 +78,11 @@ def _after_selfheal(state: AgentState) -> str:
     return "retry"
 
 
+def _after_doc_evidence(state: AgentState) -> str:
+    """补检产出了新证据则回 doc_answer 重答一次;已完成/无需补检即终态。"""
+    return "end" if state.get("doc_retake_done") else "doc_answer"
+
+
 def _after_summarize(state: AgentState) -> str:
     """融合道接手(判定单源=state.fused_takes_over,与流式抑制/节点
     前置复核三处共用)→ fused_answer 联合作答;其余形态(数据态/知识态/
@@ -121,6 +127,9 @@ def get_graph():  # type: ignore[no-untyped-def]
     g.add_node(  # pyright: ignore[reportUnknownMemberType]  # langgraph 库侧签名含 Unknown
         "doc_answer", stage_wrapper("doc_answer", nodes.doc_answer)
     )
+    g.add_node(  # pyright: ignore[reportUnknownMemberType]  # langgraph 库侧签名含 Unknown
+        "doc_evidence", stage_wrapper("doc_evidence", doc_evidence)
+    )
     # 融合问答(summarize 后条件进入,见 _after_summarize)
     g.add_node(  # pyright: ignore[reportUnknownMemberType]  # langgraph 库侧签名含 Unknown
         "fused_answer", stage_wrapper("fused_answer", intent_nodes.fused_answer)
@@ -147,7 +156,13 @@ def get_graph():  # type: ignore[no-untyped-def]
         nodes.route_after_retrieve,
         {"generate": "generate", "doc_answer": "doc_answer"},
     )
-    g.add_edge("doc_answer", END)
+    # 文档答案先过覆盖检查:缺失补检一次后再回 doc_answer;其余直接终态
+    g.add_edge("doc_answer", "doc_evidence")
+    g.add_conditional_edges(
+        "doc_evidence",
+        _after_doc_evidence,
+        {"doc_answer": "doc_answer", "end": END},
+    )
     # generate→validate 改条件边(哨兵短路直达 fail;见 _after_generate)
     g.add_conditional_edges(
         "generate",
