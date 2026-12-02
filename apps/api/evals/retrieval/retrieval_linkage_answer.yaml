@@ -6,111 +6,111 @@ dataset:
   min_questions: 12
   min_multihop: 5
 questions:
-- id: link_01
-  question: 节点资源压力时哪类 Pod 最先被驱逐?Guaranteed 类 Pod 的驱逐风险如何?
-  category: multi_hop_doc
-  gold:
-  - doc: Pod QoS 类.md
-    snippets:
-    - Kubernetes 将首先驱逐在该 Node 上运行的 `BestEffort` Pod
-    - '`Guaranteed` Pod 具有最严格的资源限制，并且最不可能面临驱逐'
-- id: link_02
-  question: PersistentVolume 的访问模式与回收策略分别有哪些?
-  category: multi_hop_doc
-  gold:
-  - doc: 持久卷.md
-    snippets:
-    - 可以挂载为 ReadWriteOnce、ReadOnlyMany、ReadWriteMany 或 ReadWriteOncePod
-    - 目前，数据卷可以被 Retained（保留）、Recycled（回收）或 Deleted（删除）
-- id: link_03
-  question: Deployment 的 `.spec.strategy.type` 支持哪些取值?滚动更新默认最多多出多少比例的 Pod?
-  category: multi_hop_doc
-  gold:
-  - doc: Deployments.md
-    snippets:
-    - '`.spec.strategy.type` 可以是 `Recreate` 或 `RollingUpdate`'
-    - 最大峰值 25%
-- id: link_04
-  question: HPA 控制器的默认同步间隔是多少?稳定窗口用来做什么?
-  category: multi_hop_doc
-  gold:
-  - doc: Pod 水平自动扩缩.md
-    snippets:
-    - 默认间隔为 15 秒
-    - 自动扩缩算法使用此窗口来推断先前的期望状态并避免对工作负载规模进行不必要的更改
-- id: link_05
-  question: Init 容器的按序运行规则,以及全部成功后主容器何时启动?
-  category: multi_hop_doc
-  gold:
-  - doc: Init 容器.md
-    snippets:
-    - 每个都必须在下一个启动之前成功完成
-    - 等到所有 Init 容器成功完成之后，主容器才会启动
-- id: link_06
-  question: 启动探针成功之前会阻止哪些探针?就绪探针决定什么?
-  category: multi_hop_doc
-  gold:
-  - doc: 存活、就绪和启动探针.md
-    snippets:
-    - Kubernetes 将在启动探针成功之前不执行存活探针或就绪探针
-    - 就绪探针（Readiness Probe）决定容器何时准备好接受流量
-- id: link_07
-  question: 动态卷制备的作用是什么?如何让卷绑定推迟到 Pod 调度时?
-  category: multi_hop_cross
-  gold:
-  - doc: 动态卷制备.md
-    snippets:
-    - 动态卷制备允许按需创建存储卷
-  - doc: 存储类（StorageClass）.md
-    snippets:
-    - 集群管理员可以通过指定 `WaitForFirstConsumer` 模式来解决此问题
-- id: link_08
-  question: 限制自愿干扰的手段是什么?节点资源压力时的驱逐顺序如何?
-  category: multi_hop_cross
-  gold:
-  - doc: 干扰（Disruptions）.md
-    snippets:
-    - PDB 将限制在同一时间因自愿干扰导致的多副本应用中发生宕机的 Pod 数量
-  - doc: Pod QoS 类.md
-    snippets:
-    - 然后是 `Burstable` Pod，最后是 `Guaranteed` Pod
-- id: link_09
-  question: 静态 Pod 与 DaemonSet 在节点上的管理方式有何不同?
-  category: multi_hop_cross
-  gold:
-  - doc: 静态 Pod.md
-    snippets:
-    - kubelet 守护进程直接管理
-  - doc: DaemonSet.md
-    snippets:
-    - 确保全部（或者某些）节点上运行一个 Pod 的副本
-- id: link_10
-  question: Service 的 Pod 集合变化时由哪个对象承载端点?它引用哪些 Pod?
-  category: multi_hop_cross
-  gold:
-  - doc: 服务（Service）.md
-    snippets:
-    - 只要 Service 中的 Pod 集合发生变化，Kubernetes 就会为其更新 EndpointSlice
-  - doc: EndpointSlice.md
-    snippets:
-    - 这些 EndpointSlice 将包含对与 Service 选择算符匹配的所有 Pod 的引用
-- id: link_11
-  question: Pod 内多个容器如何共享数据?容器自身的文件存储有什么问题?
-  category: multi_hop_cross
-  gold:
-  - doc: Pod.md
-    snippets:
-    - 这些容器共享存储、网络、以及怎样运行这些容器的规约
-  - doc: 卷.md
-    snippets:
-    - 容器中的文件在磁盘上是临时存放的
-- id: link_12
-  question: HPA 扩缩 Deployment 时按什么选择 Pod?滚动更新默认最多多出多少比例?
-  category: multi_hop_cross
-  gold:
-  - doc: Pod 水平自动扩缩.md
-    snippets:
-    - 根据目标资源的 `.spec.selector` 标签选择 Pod
-  - doc: Deployments.md
-    snippets:
-    - 最大峰值 25%
+  - id: link_01
+    question: 节点资源压力时哪类 Pod 最先被驱逐?Guaranteed 类 Pod 的驱逐风险如何?
+    category: multi_hop_doc
+    gold:
+      - doc: Pod QoS 类.md
+        snippets:
+          - Kubernetes 将首先驱逐在该 Node 上运行的 `BestEffort` Pod
+          - "`Guaranteed` Pod 具有最严格的资源限制，并且最不可能面临驱逐"
+  - id: link_02
+    question: PersistentVolume 的访问模式与回收策略分别有哪些?
+    category: multi_hop_doc
+    gold:
+      - doc: 持久卷.md
+        snippets:
+          - 可以挂载为 ReadWriteOnce、ReadOnlyMany、ReadWriteMany 或 ReadWriteOncePod
+          - 目前，数据卷可以被 Retained（保留）、Recycled（回收）或 Deleted（删除）
+  - id: link_03
+    question: Deployment 的 `.spec.strategy.type` 支持哪些取值?滚动更新默认最多多出多少比例的 Pod?
+    category: multi_hop_doc
+    gold:
+      - doc: Deployments.md
+        snippets:
+          - "`.spec.strategy.type` 可以是 `Recreate` 或 `RollingUpdate`"
+          - 最大峰值 25%
+  - id: link_04
+    question: HPA 控制器的默认同步间隔是多少?稳定窗口用来做什么?
+    category: multi_hop_doc
+    gold:
+      - doc: Pod 水平自动扩缩.md
+        snippets:
+          - 默认间隔为 15 秒
+          - 自动扩缩算法使用此窗口来推断先前的期望状态并避免对工作负载规模进行不必要的更改
+  - id: link_05
+    question: Init 容器的按序运行规则,以及全部成功后主容器何时启动?
+    category: multi_hop_doc
+    gold:
+      - doc: Init 容器.md
+        snippets:
+          - 每个都必须在下一个启动之前成功完成
+          - 等到所有 Init 容器成功完成之后，主容器才会启动
+  - id: link_06
+    question: 启动探针成功之前会阻止哪些探针?就绪探针决定什么?
+    category: multi_hop_doc
+    gold:
+      - doc: 存活、就绪和启动探针.md
+        snippets:
+          - Kubernetes 将在启动探针成功之前不执行存活探针或就绪探针
+          - 就绪探针（Readiness Probe）决定容器何时准备好接受流量
+  - id: link_07
+    question: 动态卷制备的作用是什么?如何让卷绑定推迟到 Pod 调度时?
+    category: multi_hop_cross
+    gold:
+      - doc: 动态卷制备.md
+        snippets:
+          - 动态卷制备允许按需创建存储卷
+      - doc: 存储类（StorageClass）.md
+        snippets:
+          - 集群管理员可以通过指定 `WaitForFirstConsumer` 模式来解决此问题
+  - id: link_08
+    question: 限制自愿干扰的手段是什么?节点资源压力时的驱逐顺序如何?
+    category: multi_hop_cross
+    gold:
+      - doc: 干扰（Disruptions）.md
+        snippets:
+          - PDB 将限制在同一时间因自愿干扰导致的多副本应用中发生宕机的 Pod 数量
+      - doc: Pod QoS 类.md
+        snippets:
+          - 然后是 `Burstable` Pod，最后是 `Guaranteed` Pod
+  - id: link_09
+    question: 静态 Pod 与 DaemonSet 在节点上的管理方式有何不同?
+    category: multi_hop_cross
+    gold:
+      - doc: 静态 Pod.md
+        snippets:
+          - kubelet 守护进程直接管理
+      - doc: DaemonSet.md
+        snippets:
+          - 确保全部（或者某些）节点上运行一个 Pod 的副本
+  - id: link_10
+    question: Service 的 Pod 集合变化时由哪个对象承载端点?它引用哪些 Pod?
+    category: multi_hop_cross
+    gold:
+      - doc: 服务（Service）.md
+        snippets:
+          - 只要 Service 中的 Pod 集合发生变化，Kubernetes 就会为其更新 EndpointSlice
+      - doc: EndpointSlice.md
+        snippets:
+          - 这些 EndpointSlice 将包含对与 Service 选择算符匹配的所有 Pod 的引用
+  - id: link_11
+    question: Pod 内多个容器如何共享数据?容器自身的文件存储有什么问题?
+    category: multi_hop_cross
+    gold:
+      - doc: Pod.md
+        snippets:
+          - 这些容器共享存储、网络、以及怎样运行这些容器的规约
+      - doc: 卷.md
+        snippets:
+          - 容器中的文件在磁盘上是临时存放的
+  - id: link_12
+    question: HPA 扩缩 Deployment 时按什么选择 Pod?滚动更新默认最多多出多少比例?
+    category: multi_hop_cross
+    gold:
+      - doc: Pod 水平自动扩缩.md
+        snippets:
+          - 根据目标资源的 `.spec.selector` 标签选择 Pod
+      - doc: Deployments.md
+        snippets:
+          - 最大峰值 25%

@@ -3,19 +3,19 @@ dataset:
   datasource_key: default
   corpus_dir: corpus_k8s
 questions:
-- id: link_neg_01
-  question: 无人机电池一般能飞多久?
-- id: link_neg_02
-  question: 咖啡豆最佳烘焙温度是多少?
-- id: link_neg_03
-  question: 这台打印机的墨盒型号是什么?
-- id: link_neg_04
-  question: 上海到成都的高铁需要多长时间?
-- id: link_neg_05
-  question: 红酒开瓶后能保存几天?
-- id: link_neg_06
-  question: 如何给多肉植物浇水?
-- id: link_neg_07
-  question: 洗衣机的保修期是几年?
-- id: link_neg_08
-  question: 马拉松比赛补水站间隔多少公里?
+  - id: link_neg_01
+    question: 无人机电池一般能飞多久?
+  - id: link_neg_02
+    question: 咖啡豆最佳烘焙温度是多少?
+  - id: link_neg_03
+    question: 这台打印机的墨盒型号是什么?
+  - id: link_neg_04
+    question: 上海到成都的高铁需要多长时间?
+  - id: link_neg_05
+    question: 红酒开瓶后能保存几天?
+  - id: link_neg_06
+    question: 如何给多肉植物浇水?
+  - id: link_neg_07
+    question: 洗衣机的保修期是几年?
+  - id: link_neg_08
+    question: 马拉松比赛补水站间隔多少公里?
