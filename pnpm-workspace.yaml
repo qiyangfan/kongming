@@ -9,5 +9,8 @@ allowBuilds:
 
 overrides:
   "@redocly/openapi-core>js-yaml": 4.3.2
-  # GHSA-g3hv-75wg-m249:eslint-plugin-sonarjs 声明 ^10,固定到已修复的 11.0.1
-  "eslint-plugin-sonarjs>minimatch": 11.0.1
+  # GHSA-g3hv-75wg-m249 固定到 11.0.1 后新增长通配符编译告警
+  # GHSA-cf2h-pxjq-68xw(11.0.0-11.0.6),统一固定到已修复的 11.0.9
+  "eslint-plugin-sonarjs>minimatch": 11.0.9
+  # GHSA-ghv9-86vm-4v8m:eslint 传递依赖 7.0.6,固定到已修复的 7.1.0
+  "cross-spawn": 7.1.0
