@@ -152,8 +152,10 @@ MCP 出站维持不收编(mcp-interop 自有注册面,见 089 Non-goals)。
 zhparser/真实支付四项见下方否定裁决登记。**2026-11-29 更正**:6 个 active
 OpenSpec 提案(chat-turn-resume / eval-latency-cost / session-context-summary /
 llm-usage-provenance / doc-entity-graph-index / multimodal-document-ingestion)
-即当前实施待办,按各自 `tasks.md` 逐项推进;此前「未实施,不计入待办」的
-标注作废。工具网关后续域(见 089 节)仍等真实对接对象。
+即当时实施待办;上述提案均已归档,其中 doc-entity-graph-index 的实体抽取与
+实体图部分按 `retire-doc-entity-graph` 退役(2026-12-02),2026-12-04 按
+`add-typed-entity-graph-bridge` 以角色化锚点 + 跨文档一跳桥接的收窄形态重新
+引入(见 ADR-015)。工具网关后续域(见 089 节)仍等真实对接对象。
 
 **2026-10-12 现态**:下列原待办已落地归档——可视化拖拽画布(107)、MCP
 resources/prompts(109)、Bot 版本化上架(104)、用户/TEAM 维度配额(103)、
@@ -232,11 +234,13 @@ Augmented Generation:事件-实体索引 + 查询时动态超边」,Zleap-AI 定
   补检索质量档——**已落地**(变更 add-retrieval-quality-eval;retrieval
   层进 nightly,基线见 evals/README 检索质量基线节);
 - 事件-实体检索扩展(问答智能体方向):实体伴表 + 查询时实体 join 做多跳
-  扩展;pgvector 单库 SQL 形态,ADR-012 同哲学,零新增中间件——**已落地**
-  (变更 add-doc-event-entity-recall;部署级缺省关);同日 A/B 对照首版
-  实体路净负(泛频实体挤占融合池),经入池门槛(共享实体数≥2,仅真桥接
-  入池)调优收口为对照持平(变更 tune-entity-recall-pool);部署保持
-  缺省关;
+  扩展;pgvector 单库 SQL 形态,ADR-012 同哲学,零新增中间件——**已落地
+  后退役**(变更 add-doc-event-entity-recall;部署级缺省关);同日 A/B 对照
+  首版实体路净负(泛频实体挤占融合池),经入池门槛(共享实体数≥2,仅真
+  桥接入池)调优收口为对照持平(变更 tune-entity-recall-pool);后续实体图
+  邻居路消融未达预登记门槛(2026-11-30),2026-12-02 按 retire-doc-entity-graph
+  删除代码与伴表;2026-12-04 按 add-typed-entity-graph-bridge 重新引入角色化
+  锚点 + 跨文档一跳桥接(不恢复查询实体 join 路),重开条件见 ADR-015;
 - chunking 句界校准(事件完整性原则的落地形态)——document-rag 域内搭车,
   **已随上件落地**(部署开关缺省关,关闭=既有切分逐字一致);
   ③SAG-Benchmark 复现(官方公开复现脚本)可作 Kongming 主线外独立学习
