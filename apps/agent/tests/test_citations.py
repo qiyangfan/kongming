@@ -8,6 +8,7 @@ from kongming_agent.graph.citations import (
     build_citation_aliases,
     is_citation_key_shape,
     sanitize_citations,
+    strip_negative_citations,
     surviving_markers,
 )
 
@@ -22,6 +23,41 @@ class TestShape:
     @pytest.mark.parametrize("token", ["普通文本", "3 库存政策", "abc-xyz", "A7F2"])
     def test_non_key_shapes(self, token: str) -> None:
         assert is_citation_key_shape(token) is False
+
+
+class TestNegativeSentences:
+    """负向断言句不标来源;正向句引用保留(防「未提及」与引用矛盾)。"""
+
+    LEGAL: ClassVar[list[str]] = ["员工手册-A7F2"]
+
+    def test_pure_negative_sentence_drops_citation(self) -> None:
+        r = sanitize_citations("文档中未提及相关内容【员工手册-A7F2】。", self.LEGAL)
+        text, dropped = strip_negative_citations(r.text, r.surviving_keys)
+        assert dropped == 1
+        assert text == "文档中未提及相关内容。"
+        assert surviving_markers(text) == []
+
+    def test_positive_sentence_keeps_citation(self) -> None:
+        src = "文档中未提及退货期【员工手册-A7F2】。生鲜商品不支持退货【员工手册-A7F2】。"
+        r = sanitize_citations(src, self.LEGAL)
+        text, dropped = strip_negative_citations(r.text, r.surviving_keys)
+        assert dropped == 1
+        assert text.count("【员工手册-A7F2】") == 1
+        assert surviving_markers(text) == ["员工手册-A7F2"]
+
+    def test_mixed_clause_keeps_positive_citation(self) -> None:
+        """同一句内「未提及 X,但 Y 仍可」的引用属于正向分句,不得误删。"""
+        src = "文档未提及退款期【员工手册-A7F2】,但生鲜商品不支持退货【员工手册-A7F2】。"
+        r = sanitize_citations(src, self.LEGAL)
+        text, dropped = strip_negative_citations(r.text, r.surviving_keys)
+        assert dropped == 1
+        assert text.count("【员工手册-A7F2】") == 1
+        assert surviving_markers(text) == ["员工手册-A7F2"]
+
+    def test_non_key_brackets_untouched(self) -> None:
+        text, dropped = strip_negative_citations("文档未提及【备注】。", self.LEGAL)
+        assert text == "文档未提及【备注】。"
+        assert dropped == 0
 
 
 class TestSanitize:
@@ -164,3 +200,232 @@ class TestSurvivingProjection:
         assert r.text == "真【员工手册-A7F2】假假键-0BAD"
         assert "假键-0BAD" not in r.surviving_keys
         assert "假键-0BAD" not in surviving_markers(r.text)
+
+
+class TestDocLevelAliases:
+    """模型把文档名/标题当引用键时,归一到该文档首个父块键。"""
+
+    HINTS: ClassVar[list[dict[str, str]]] = [
+        {
+            "citation_key": "DCA19CA169-707A",
+            "source_ref": "DCA19CA169.md §1DCA19CA169 — UNITED AIR LINES INC",
+            "content": "# DCA19CA169 — UNITED AIR LINES INC\nPage 1",
+        },
+        {
+            "citation_key": "DCA19CA169-B0C6",
+            "source_ref": "DCA19CA169.md §4DCA19CA169 — UNITED AIR LINES INC",
+            "content": "Owner/Operator Information",
+        },
+    ]
+    LEGAL: ClassVar[list[str]] = ["DCA19CA169-707A", "DCA19CA169-B0C6"]
+
+    def test_doc_title_with_section_suffix_normalized(self) -> None:
+        aliases = build_citation_aliases(self.HINTS)
+        r = sanitize_citations("事故【DCA19CA169 — UNITED】。", self.LEGAL, aliases)
+        assert r.text == "事故【DCA19CA169-707A】。"
+        assert r.surviving_keys == ("DCA19CA169-707A",)
+
+    def test_doc_name_section_token_normalized(self) -> None:
+        aliases = build_citation_aliases(self.HINTS)
+        doc_ref = "DCA19CA169.md §1DCA19CA169 — UNITED"
+        r = sanitize_citations(f"事故【{doc_ref}】。", self.LEGAL, aliases)
+        assert r.surviving_keys == ("DCA19CA169-707A",)
+
+    def test_operator_text_not_mapped(self) -> None:
+        """纯运营商文本不是引用键,不应被映射成来源。"""
+        aliases = build_citation_aliases(self.HINTS)
+        r = sanitize_citations("运营商【UNITED AIR LINES INC】。", self.LEGAL, aliases)
+        assert r.surviving_keys == ()
+        assert r.text == "运营商【UNITED AIR LINES INC】。"
+
+
+class TestCitationDefectRegressions:
+    """评审发现的缺陷回归:分句边界、跨文档别名歧义、内容级负向词、短别名吞文本。"""
+
+    def test_fullwidth_exclamation_splits_clause(self) -> None:
+        """全角！？也是分句边界:同句后半的正向引用必须保留。"""
+        text, dropped = strip_negative_citations(
+            "未提及A【K-AAAA】！但B成立【K-AAAA】！", ["K-AAAA"]
+        )
+        assert dropped == 1
+        assert text == "未提及A！但B成立【K-AAAA】！"
+
+    def test_cross_document_same_alias_not_built(self) -> None:
+        """清洗会剥掉前导数字:不同年份的同名文档不得并成同一个别名。"""
+        hints = [
+            {
+                "citation_key": "2023年度报告-1111",
+                "source_ref": "2023年度报告.pdf §1经营",
+                "content": "正文",
+            },
+            {
+                "citation_key": "2024年度报告-2222",
+                "source_ref": "2024年度报告.pdf §1经营",
+                "content": "正文",
+            },
+        ]
+        aliases = build_citation_aliases(hints)
+        assert "年度报告" not in aliases
+        legal = ["2023年度报告-1111", "2024年度报告-2222"]
+        r = sanitize_citations("见【2024年度报告】。", legal, aliases)
+        assert r.surviving_keys == ()
+        assert r.text == "见【2024年度报告】。"
+
+    def test_same_document_multi_parent_alias_kept(self) -> None:
+        """同一文档多父块仍建文档级别名(取首个命中键)。"""
+        hints = [
+            {"citation_key": "手册-1111", "source_ref": "员工手册.md §1总则", "content": "正文"},
+            {"citation_key": "手册-2222", "source_ref": "员工手册.md §2细则", "content": "正文"},
+        ]
+        aliases = build_citation_aliases(hints)
+        assert aliases["员工手册"] == "手册-1111"
+
+    def test_content_level_negative_keeps_documented_exclusion(self) -> None:
+        """「未包含在保修范围内」是文档写明的排除性事实,引用必须保留。"""
+        text, dropped = strip_negative_citations(
+            "以下情形未包含在保修范围内：人为损坏【K-AAAA】。", ["K-AAAA"]
+        )
+        assert dropped == 0
+        assert "【K-AAAA】" in text
+
+    def test_content_level_negative_with_doc_subject_strips(self) -> None:
+        """主语是文档本身的缺失断言仍按无支撑处理。"""
+        _text, dropped = strip_negative_citations("文档未包含违约责任【K-AAAA】。", ["K-AAAA"])
+        assert dropped == 1
+
+    def test_short_alias_does_not_swallow_plain_text(self) -> None:
+        """短别名(单字母/两字泛称)不得把普通方括号文本改写成引用。"""
+        r = sanitize_citations("选项【A】正确。", ["A-1111"], {"A": "A-1111", "概述": "A-1111"})
+        assert r.surviving_keys == ()
+        assert r.text == "选项【A】正确。"
+
+
+class TestSourceSubjectRegressions:
+    """标题主体解析:只认破折号,避免年份区间/连字符标题造成同主体误判。"""
+
+    def test_year_range_not_treated_as_subject(self) -> None:
+        from kongming_agent.graph.doc_subject import same_subject_docs, source_subject
+
+        assert source_subject("报告.pdf §1 2019–2021 年度经营情况") == ""
+        assert (
+            same_subject_docs(
+                [
+                    {"source_ref": "报告2023.pdf §1 2019–2021 年度经营情况"},
+                    {"source_ref": "报告2024.pdf §1 2020–2021 年度经营情况"},
+                ]
+            )
+            == []
+        )
+
+    def test_hyphen_title_not_treated_as_subject(self) -> None:
+        from kongming_agent.graph.doc_subject import source_subject
+
+        assert source_subject("手册.md §2 附录 - 修订记录") == ""
+
+    def test_em_dash_subject_still_works(self) -> None:
+        from kongming_agent.graph.doc_subject import same_subject_docs, source_subject
+
+        assert source_subject("DCA19CA169.md §4DCA19CA169 — UNITED AIR LINES INC") == (
+            "UNITED AIR LINES INC"
+        )
+        assert same_subject_docs(
+            [
+                {"source_ref": "A.md §1A-1 — ACME AIR"},
+                {"source_ref": "B.md §2B-1 — ACME AIR"},
+            ]
+        ) == ["A.md", "B.md"]
+
+    def test_numeric_tail_rejected(self) -> None:
+        from kongming_agent.graph.doc_subject import source_subject
+
+        assert source_subject("报告.pdf §1 RPT-1 — 2024 年度") == ""
+
+
+class TestNoTextRewriteRegressions:
+    """净化只删标记,不改写正文:不含负向断言的分句逐字原样返回。"""
+
+    def test_positive_sentence_punctuation_kept(self) -> None:
+        """句末标注不得被挪到句读前(挪位会改写终稿标点)。"""
+        text, dropped = strip_negative_citations("2024年共发生3起事故。【K-AAAA】", ["K-AAAA"])
+        assert dropped == 0
+        assert text == "2024年共发生3起事故。【K-AAAA】"
+
+    def test_non_citation_brackets_after_punctuation_kept(self) -> None:
+        """非引用括号文本同样不参与挪位。"""
+        text, dropped = strip_negative_citations("见附录A。【注意】", ["K-AAAA"])
+        assert dropped == 0
+        assert text == "见附录A。【注意】"
+
+    def test_trailing_mark_in_negative_sentence_still_dropped(self) -> None:
+        """句末标注仍随前一分句判定:负向句的句末引用照旧剥离。"""
+        text, dropped = strip_negative_citations("文档未提及该型号。【K-AAAA】", ["K-AAAA"])
+        assert dropped == 1
+        assert text == "文档未提及该型号。"
+
+    def test_mark_after_comma_in_negative_sentence_dropped(self) -> None:
+        """逗号后的标注同属前一分句,负向判定不漏。"""
+        text, dropped = strip_negative_citations(
+            "文档未提及该型号，【K-AAAA】但退货期可查。", ["K-AAAA"]
+        )
+        assert dropped == 1
+        assert text == "文档未提及该型号，但退货期可查。"
+
+
+class TestNumericAliasFallback:
+    """数字别名兜底只认完整名字:前缀命中会把引用标到错误文档。"""
+
+    HINTS: ClassVar[list[dict[str, str]]] = [
+        {
+            "citation_key": "Q3报告-1111",
+            "source_ref": "Q3报告.md §1经营",
+            "content": "正文",
+        }
+    ]
+    LEGAL: ClassVar[list[str]] = ["Q3报告-1111"]
+
+    def test_prefix_of_alias_not_normalized(self) -> None:
+        """未命中的「Q3报告补充说明」不得归一到「Q3报告」。"""
+        aliases = build_citation_aliases(self.HINTS)
+        r = sanitize_citations("结论见【Q3报告补充说明】。", self.LEGAL, aliases)
+        assert r.surviving_keys == ()
+        assert r.text == "结论见【Q3报告补充说明】。"
+
+    def test_full_name_with_extension_still_normalized(self) -> None:
+        """带扩展名的完整文档名仍可归一(分隔符收尾)。"""
+        aliases = build_citation_aliases(self.HINTS)
+        r = sanitize_citations("结论见【Q3报告.md】。", self.LEGAL, aliases)
+        assert r.surviving_keys == ("Q3报告-1111",)
+
+
+class TestBusinessIdNotStripped:
+    """全数字尾段且前缀不是已知文档名:业务编号原样保留,不计入剥离数。"""
+
+    LEGAL: ClassVar[list[str]] = ["员工手册-A7F2"]
+
+    def test_business_serial_kept(self) -> None:
+        r = sanitize_citations("订单【ORD-20260101】已发货。", self.LEGAL)
+        assert r.text == "订单【ORD-20260101】已发货。"
+        assert r.stripped == 0
+        assert r.surviving_keys == ()
+
+    def test_all_digit_key_with_known_prefix_still_stripped(self) -> None:
+        """前缀是已知文档名的全数字键仍按非法键降级(编造引用不放行)。"""
+        hints = [
+            {
+                "citation_key": "员工手册-A7F2",
+                "source_ref": "员工手册.md §1总则",
+                "content": "正文",
+            }
+        ]
+        r = sanitize_citations(
+            "见【员工手册-12345678】。", self.LEGAL, build_citation_aliases(hints)
+        )
+        assert r.stripped == 1
+        assert "【" not in r.text
+
+    def test_all_digit_legal_key_suffix_still_normalized(self) -> None:
+        """合法键尾段全为数字时,改写前缀仍按后缀归一(不因业务编号规则丢匹配)。"""
+        legal = ["员工手册-12345678"]
+        r = sanitize_citations("见【手册-12345678】。", legal)
+        assert r.surviving_keys == ("员工手册-12345678",)
+        assert r.text == "见【员工手册-12345678】。"

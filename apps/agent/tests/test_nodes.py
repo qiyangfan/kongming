@@ -18,6 +18,7 @@ from kongming_agent.apiclient import (
     SqlExecuteOutcome,
 )
 from kongming_agent.graph import nodes
+from kongming_agent.graph.doc_subject import same_subject_docs
 from kongming_agent.graph.state import AgentState, ExecutionResult, ValidationResult
 from kongming_agent.llm import LlmError
 from kongming_agent.schemagraph import GraphColumn, GraphTable, SchemaGraph
@@ -213,9 +214,24 @@ async def test_retrieve_prefers_rag_context(monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert out["schema_hint"] == "tenant_sakila.film(title)"
     assert out["history_sql"] == "SELECT 1"
-    # 召回问句=understand 改写问句(指代消解后),非原始问句(多轮裸指代召回会漏)
-    assert api.rag_calls[0]["question"] == "sakila 有多少部电影"
+    # 单轮召回用原问:改写会丢掉地点等锚点,文档召回对齐原问才不丢命中
+    assert api.rag_calls[0]["question"] == "有多少商品"
     assert api.rag_calls[0]["datasource_key"] == "sakila_ui"
+
+
+async def test_retrieve_multiturn_uses_resolved_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """多轮召回用消解后的改写问句(裸指代必须补全)。"""
+    api = FakeApi(meta=_meta(), rag=RagContext(schema_hint="", history_sql=""))
+    _install(monkeypatch, FakeLlm(), api)
+    await nodes.retrieve(
+        _state(
+            history=["那部电影呢"],
+            resolved_question="sakila 有多少部电影",
+        )
+    )
+    assert api.rag_calls[0]["question"] == "sakila 有多少部电影"
 
 
 async def test_retrieve_rag_empty_falls_back_introspection(
@@ -869,3 +885,15 @@ async def test_summarize_context_no_schema_hint_no_section(
     await nodes.summarize(_state(execution=exe))
     user = fake.calls[0][1]
     assert "所涉表" not in user
+
+
+def test_same_subject_docs_groups_by_title_subject() -> None:
+    """枚举提示只收与首来源同标题主体的文档,单文档不提示。"""
+    hints = [
+        {"citation_key": "A-1111", "source_ref": "A.md §1A — ACME INC", "content": ""},
+        {"citation_key": "A-2222", "source_ref": "A.md §2A — ACME INC", "content": ""},
+        {"citation_key": "B-3333", "source_ref": "B.md §1B — ACME INC", "content": ""},
+        {"citation_key": "C-4444", "source_ref": "C.md §1C — OTHER", "content": ""},
+    ]
+    assert same_subject_docs(hints) == ["A.md", "B.md"]
+    assert same_subject_docs(hints[:1]) == []

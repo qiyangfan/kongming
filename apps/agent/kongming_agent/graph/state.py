@@ -13,8 +13,8 @@ INTENT_FUSED = "fused"
 INTENT_CHITCHAT = "chitchat"
 VALID_INTENTS: tuple[str, ...] = (INTENT_DATA, INTENT_KNOWLEDGE, INTENT_FUSED, INTENT_CHITCHAT)
 
-# 文档父块合并与提示注入上限:召回 top-12;子查询只补未占满的名额
-DOC_HINT_LIMIT = 12
+# 文档父块合并与提示注入上限:召回 top-20;子查询只补未占满的名额
+DOC_HINT_LIMIT = 20
 
 # 兜底轮分类(诊断字段,随 QueryOut 回传、api 落库;CHITCHAT=复语直通或
 # 语义判定闲聊,CLARIFY=歧义澄清早退)

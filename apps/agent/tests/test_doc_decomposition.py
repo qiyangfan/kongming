@@ -1,7 +1,7 @@
 """文档多查询分解:retrieve 并行补检合并、失败降级与提示注入上限。
 
 覆盖 nl2sql-agent 规格「文档多查询分解召回」:原问优先、按引用键去重、
-合并上限 12、无子查询单次调用与既有 doc_hints 逐项一致。
+合并上限 20、无子查询单次调用与既有 doc_hints 逐项一致。
 """
 
 # pyright: reportPrivateUsage=false
@@ -13,8 +13,9 @@ import pytest
 from kongming_agent import deps
 from kongming_agent.apiclient import RagContext, SchemaMeta
 from kongming_agent.graph import nodes
+from kongming_agent.graph.doc_answer_prompt import build_doc_prompt
 from kongming_agent.graph.intent_nodes import _fused_doc_parts
-from kongming_agent.graph.state import AgentState
+from kongming_agent.graph.state import DOC_HINT_LIMIT, AgentState
 
 QUESTION = "退货条件与退款流程分别是什么"
 
@@ -74,7 +75,7 @@ async def test_retrieve_without_subqueries_single_call_verbatim(
 async def test_retrieve_merges_subqueries_original_first_deduped_and_capped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """原问命中在前,子查询按序补检;引用键去重,总量上限 12。"""
+    """原问命中在前,子查询按序补检;引用键去重,总量上限 20。"""
     api = FakeApi(
         {
             QUESTION: RagContext(schema_hint="tenant.x", doc_hints=[_doc(k) for k in "ABCDE"]),
@@ -126,11 +127,42 @@ async def test_retrieve_none_or_empty_subquery_results_keep_original(
     assert out["doc_hints"] == original
 
 
-def test_doc_and_fused_prompts_inject_up_to_twelve_hints() -> None:
-    """合并后最多注入 12 个父块(与召回缺省同源)。"""
-    hints = [_doc(str(i)) for i in range(12)]
-    _, user = nodes._doc_prompt(_state(), hints)
-    for i in range(12):
+def test_doc_and_fused_prompts_inject_up_to_limit_hints() -> None:
+    """合并后最多注入 DOC_HINT_LIMIT 个父块(与召回缺省同源),超出部分不入提示。"""
+    hints = [_doc(str(i)) for i in range(DOC_HINT_LIMIT + 1)]
+    _, user, _ = build_doc_prompt(_state(), hints)
+    for i in range(DOC_HINT_LIMIT):
         assert f"内容-{i}" in user
+    assert f"内容-{DOC_HINT_LIMIT}" not in user
     parts = _fused_doc_parts(hints)
-    assert len(parts) == 12
+    assert len(parts) == DOC_HINT_LIMIT
+
+
+def test_merge_doc_hints_caps_total_and_reserves_for_extras() -> None:
+    """合并硬上限:原问超限不外溢,补检命中拿到预留名额,总量不超 DOC_HINT_LIMIT。"""
+    from kongming_agent.graph.doc_plan import _merge_doc_hints
+
+    base = [_doc(f"B{i}") for i in range(DOC_HINT_LIMIT + 5)]
+    assert len(_merge_doc_hints(base, [])) == DOC_HINT_LIMIT
+
+    merged = _merge_doc_hints(base, [[_doc("X0"), _doc("X1")]])
+    keys = [h["citation_key"] for h in merged]
+    assert len(keys) == DOC_HINT_LIMIT
+    assert "X0" in keys and "X1" in keys
+    # 原问高位命中仍在最前(首位最后裁),溢出部分排在补检之后
+    assert keys[: DOC_HINT_LIMIT - 5] == [f"B{i}" for i in range(DOC_HINT_LIMIT - 5)]
+
+
+def test_merge_doc_hints_backfills_unused_reserve() -> None:
+    """补检只带来少量新命中时,剩余预留名额回填原问溢出部分(不因补检丢高位命中)。"""
+    from kongming_agent.graph.doc_plan import _merge_doc_hints
+
+    base = [_doc(f"B{i}") for i in range(DOC_HINT_LIMIT)]
+    merged = _merge_doc_hints(base, [[_doc("X0")]])
+    keys = [h["citation_key"] for h in merged]
+    # 总量仍受上限约束:补检占 1 个名额,原问让出最末位命中
+    assert len(keys) == DOC_HINT_LIMIT
+    assert keys[0] == "B0"
+    assert "X0" in keys
+    assert {f"B{i}" for i in range(DOC_HINT_LIMIT - 1)} <= set(keys)
+    assert keys[-1] != "B0"

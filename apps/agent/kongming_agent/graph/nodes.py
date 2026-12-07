@@ -14,7 +14,6 @@ from kongming_agent import deps, numeric, sqlattribution, sqlguard, sqltimebasis
 from kongming_agent.apiclient import MetricHit, RagContext, SchemaMeta
 from kongming_agent.graph import slots
 from kongming_agent.graph.budget import Segment, converge
-from kongming_agent.graph.citations import build_citation_aliases, sanitize_citations
 from kongming_agent.graph.dialogue import (
     CHITCHAT_REPLIES,
     is_dialogue_reply,
@@ -22,6 +21,7 @@ from kongming_agent.graph.dialogue import (
     note_dialogue_passthrough,
     reply_family,
 )
+from kongming_agent.graph.doc_answer_prompt import build_doc_prompt, sanitize_doc_sources
 from kongming_agent.graph.doc_plan import (
     doc_plan_clauses,
     recall_doc_hints,
@@ -37,10 +37,10 @@ from kongming_agent.graph.prompts import (
     UNDERSTAND_MULTI_SYSTEM,
     UNDERSTAND_SINGLE_SYSTEM,
 )
+from kongming_agent.graph.question import effective_question
 from kongming_agent.graph.selfheal import selfheal_guidance as _selfheal_guidance
 from kongming_agent.graph.semantic_guard import clarification_graph, semantic_guard
 from kongming_agent.graph.state import (
-    DOC_HINT_LIMIT,
     FALLBACK_CHITCHAT,
     FALLBACK_CLARIFY,
     INTENT_DATA,
@@ -309,13 +309,12 @@ def _schema_hit_payload(
 
 
 # ── 节点2:schema 提示获取(RAG 召回优先,零命中/失败回退实时内省兜底)──
-async def retrieve(state: AgentState) -> dict[str, object]:  # noqa: C901  # 召回/回退分支单点
+async def retrieve(state: AgentState) -> dict[str, object]:  # 召回/回退分支单点
     datasource_key = state.get("datasource_key", "default")
-    # 召回用改写问句(指代消解后语义完整;多轮裸指代「这些影片」召回会漏);
-    # 两处下标:入口 state 恒写入(缺键属编程错误),保留下标求值序
-    question = state.get("resolved_question")
-    if not question:
-        question = state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    # 召回问句:有历史才用消解后的改写问句(裸指代需要补全);单轮直接用
+    # 原问——单轮改写会把地点/限定词改写掉,文档召回对齐原问才不丢锚点。
+    # 入口 state 恒写入 question(缺键属编程错误),保留下标求值序
+    question = effective_question(state)
     # 多轮继承:最近 3 条历史透传(api 侧取末条走继承路补上轮依赖表);
     # 单轮请求省略 history 键，保持请求体兼容。子查询自含,不带历史。
     ctx, doc_hints, doc_plan = await recall_doc_hints(
@@ -454,7 +453,11 @@ def _sql_hints(state: AgentState) -> dict[str, str]:
 
 
 def _question_of(state: AgentState) -> str:
-    """本轮生成与校验用的问句:指代消解产物优先,没有则用原问句。"""
+    """本轮生成与校验用的问句:指代消解产物优先,没有则用原问句。
+
+    SQL/汇总提示里改写问句按「内部意图提示」使用(措辞以用户原始问题为准),
+    与检索侧的单轮原问口径并不冲突,故此处保持既有语义。
+    """
     return state.get("resolved_question") or state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
 
 
@@ -622,10 +625,7 @@ def selfheal(state: AgentState) -> dict[str, object]:
 def route_after_retrieve(state: AgentState) -> str:
     """融合和数据意图走 SQL 生成，知识意图有文档时直接回答；无意图时按词表与附件规则回退。"""
     doc_hints = state.get("doc_hints") or []
-    # 下标:入口 state 恒写入 question(缺键属编程错误),保留下标求值序
-    question = state.get("resolved_question")
-    if not question:
-        question = state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    question = effective_question(state)
     intent = state.get("intent")
     route: str
     if intent == INTENT_FUSED:
@@ -660,81 +660,20 @@ def route_after_retrieve(state: AgentState) -> str:
     return route
 
 
-def _doc_question(state: AgentState) -> str:
-    """文档/图片问答的问句选择(有附件时用原始问句)。"""
-    if state.get("has_attachments"):
-        return state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-    resolved = state.get("resolved_question")
-    return resolved or state["question"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-
-
-def _doc_prompt(state: AgentState, doc_hints: list[dict[str, str]]) -> tuple[str, str]:
-    """装配文档/图片问答的 system 与 user 文本。"""
-    from kongming_agent.graph.doc_prompt import DOC_ANSWER_SYSTEM, IMAGE_ANSWER_SYSTEM
-
-    if doc_hints:
-        parts = [
-            f"来源 {h.get('citation_key') or h['source_ref']}:\n{h['content'][:1500]}"
-            for h in doc_hints[:DOC_HINT_LIMIT]
-        ]
-        user = f"问题:{_doc_question(state)}\n\n文档内容:\n" + "\n\n".join(parts) + "\n\n回答:"
-        return DOC_ANSWER_SYSTEM, user
-    # 纯图片直答必须用原始拼接问题(含附件描述段;入口 state 恒写入)
-    return (
-        IMAGE_ANSWER_SYSTEM,
-        f"问题:{state['question']}\n\n回答:",  # pyright: ignore[reportTypedDictNotRequiredAccess]
-    )
-
-
-def _sanitize_doc_sources(
-    summary: str, doc_hints: list[dict[str, str]]
-) -> tuple[str, list[dict[str, object]]]:
-    """确定性净化回答并投影 sources(合法键集取截断前的完整命中集)。"""
-    if not doc_hints:
-        return summary, []
-    legal_keys = [str(h.get("citation_key") or "") for h in doc_hints]
-    legal_keys = [k for k in legal_keys if k]
-    result = sanitize_citations(summary, legal_keys, build_citation_aliases(doc_hints))
-    sources: list[dict[str, object]] = []
-    by_key = {str(h.get("citation_key") or ""): h for h in doc_hints}
-    for key in result.surviving_keys:
-        hit = by_key.get(key)
-        if hit is None:
-            continue
-        sources.append(
-            {
-                "citation_key": key,
-                "source_ref": str(hit.get("source_ref") or ""),
-                "doc_name": str(hit.get("source_ref") or "").split(" §")[0],
-            }
-        )
-    # 被剥离计数随 trace 下发(可观测;净化在输出护栏前完成)
-    if result.stripped:
-        emit_event(
-            "trace",
-            {
-                "node": "doc_answer",
-                "fields": {
-                    "kind": "citation_sanitize",
-                    "stripped": result.stripped,
-                    "surviving": list(result.surviving_keys),
-                },
-            },
-        )
-    return result.text, sources
-
-
 async def doc_answer(state: AgentState) -> dict[str, object]:
     """根据文档或图片描述回答问题，不执行 SQL。
 
     图片问答使用原始问句，避免指代改写丢失图片描述。
     """
     doc_hints = state.get("doc_hints") or []
-    system, user = _doc_prompt(state, doc_hints)
+    llm = deps.get_llm()
+    budget_fn = getattr(llm, "prompt_budget", None)
+    budget = cast("int | None", budget_fn("DOC_ANSWER")) if callable(budget_fn) else None
+    system, user, injected = build_doc_prompt(state, doc_hints, budget_tokens=budget)
     # LlmError 不在此吞掉:上抛经 _run_graph 统一收敛 llm_unavailable
     # (success=False)——吞掉后以 PASS+「文档中未提及相关内容。」出链,
     # 服务故障被表述为内容缺失,属伪造终态
-    answer = await deps.get_llm().chat(
+    answer = await llm.chat(
         system,
         user,
         temperature=0.1,
@@ -743,7 +682,9 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
         tenant_key=state.get("tenant_key"),
     )
     summary = answer or "文档中未提及相关内容。"
-    summary, sources = _sanitize_doc_sources(summary, doc_hints)
+    summary, sources = sanitize_doc_sources(summary, injected)
+    if doc_hints and not sources:
+        log.warning("doc_answer 无合法引用(下发键数=%d)", len(injected))
     # data 意图原本要求取数;无表结构,或 SQL 生成器已表明没有相关表时,才回退
     # 文档。文档若连一条可引用来源都没有,说明它并未覆盖问题,不能把「未提及」
     # 包装成成功终态——保持数据态 NO_DATA,避免负例/实体错配被文档兜底吞掉。

@@ -15,8 +15,10 @@ from typing import cast
 import pytest
 
 from kongming_agent import deps
+from kongming_agent.graph.budget import estimate_tokens
 from kongming_agent.graph.build import _after_summarize
 from kongming_agent.graph.intent_nodes import (
+    _fused_user,
     fused_answer,
     parse_intent_route,
     route_intent,
@@ -415,3 +417,123 @@ async def test_fused_answer_precondition_guard(monkeypatch: pytest.MonkeyPatch) 
         )
         == {}
     )
+
+
+# ── 融合道预算护栏 ──
+
+
+def _budget_parts() -> list[str]:
+    return ["甲" * 100, "乙" * 100, "丙" * 100]
+
+
+def test_fused_user_under_budget_is_byte_identical() -> None:
+    """预算内不触发收敛:文本与无预算路径逐字一致(锚),零裁剪记录。"""
+    execution = ExecutionResult(verdict="PASS", columns=["rate"], rows=[[0.05]])
+    parts = _budget_parts()
+    plain, cut, _ = _fused_user("问" * 10, execution, {"rows": 1}, parts, "hint")
+    assert cut == {}
+    wide, cut2, estimated = _fused_user(
+        "问" * 10, execution, {"rows": 1}, parts, "hint", budget_tokens=1_000_000
+    )
+    assert wide == plain
+    assert cut2 == {}
+    # 分段估算之和 ≥ 整段估算(保守方向:宁可多裁不可漏裁)
+    assert estimated >= estimate_tokens(plain)
+
+
+def test_fused_user_cuts_tail_docs_first() -> None:
+    """超预算:文档块按命中次序从尾部裁剪,问句与数据结果面不可切。"""
+    execution = ExecutionResult(verdict="PASS", columns=["rate"], rows=[[0.05]])
+    parts = _budget_parts()
+    plain, _, _ = _fused_user("问" * 10, execution, {"rows": 1}, parts)
+    # 预算=全量减去中间一块再留 5 token 余量:尾部两块必被裁,首位命中保留
+    budget = estimate_tokens(plain) - estimate_tokens(parts[1]) - 5
+    text, cut, estimated = _fused_user(
+        "问" * 10, execution, {"rows": 1}, parts, budget_tokens=budget
+    )
+    assert set(cut) == {"doc1", "doc2"}
+    assert parts[0] in text
+    assert parts[1] not in text and parts[2] not in text
+    assert "数据结果:" in text and text.endswith("回答:")
+    assert estimated <= budget
+
+
+async def test_fused_answer_emits_trace_on_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """节点级:裁剪随 trace 下发(可观测,不静默降质),尾部命中不入提示。"""
+    from kongming_agent.graph import intent_nodes as intent_nodes_mod
+
+    events: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        intent_nodes_mod,
+        "emit_event",
+        lambda e, d: events.append((e, d)),  # type: ignore[misc]
+    )
+    tail_doc = {
+        "citation_key": "policy-C3D4",
+        "source_ref": "退货政策.md §3",
+        "content": "运" * 1500,
+    }
+    captured: dict[str, str] = {}
+
+    class _NarrowLlm:
+        def prompt_budget(self, task: str | None = None) -> int:
+            assert task == "FUSED_ANSWER"
+            return 900  # 问句+结果面+首位命中够用,尾部 1500 字块必被裁
+
+        async def chat(self, system: str, user: str, **_kw: object) -> str:
+            captured["user"] = user
+            return "退货率为 {{stats.rate_avg}}。口径:7 天内可退【policy-A1B2】。"
+
+    monkeypatch.setattr(deps, "get_llm", _NarrowLlm)
+    out = await fused_answer(_fused_state(doc_hints=[_DOC, tail_doc]))
+    assert out["summary"]
+    assert "policy-C3D4" not in captured["user"]
+    assert "policy-A1B2" in captured["user"]
+    traces = [d for (e, d) in events if e == "trace"]
+    budget_events = [
+        cast("dict[str, object]", d["fields"])
+        for d in traces
+        if cast("dict[str, object]", d["fields"]).get("kind") == "prompt_budget"
+    ]
+    assert len(budget_events) == 1
+    assert budget_events[0]["budget_tokens"] == 900
+    assert "doc1" in cast("dict[str, int]", budget_events[0]["cut"])
+
+
+async def test_fused_answer_budget_blocked_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """不可切段本身超预算:装配无法收敛 → 回退纯数据答(结果面不丢),零 LLM 调用。"""
+    before = snapshot_intent_route_stats()["fused_answer_fallback_total"]
+
+    class _TinyBudgetLlm:
+        def prompt_budget(self, task: str | None = None) -> int:
+            return 1
+
+        async def chat(self, *a: object, **kw: object) -> str:
+            raise AssertionError("装配不可收敛时不得发起 LLM 调用")
+
+    monkeypatch.setattr(deps, "get_llm", _TinyBudgetLlm)
+    assert await fused_answer(_fused_state()) == {}
+    assert snapshot_intent_route_stats()["fused_answer_fallback_total"] == before + 1
+
+
+async def test_fused_answer_drops_citation_to_cut_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """引用被预算裁掉的块按非法键降级:正文不留标记,sources 不含幽灵来源。"""
+    tail_doc = {
+        "citation_key": "policy-CDEF",
+        "source_ref": "退货政策.md §3",
+        "content": "运" * 1500,
+    }
+
+    class _NarrowLlm:
+        def prompt_budget(self, task: str | None = None) -> int:
+            return 900  # 尾部 1500 字块必被裁
+
+        async def chat(self, system: str, user: str, **_kw: object) -> str:
+            return "退货率为 {{stats.rate_avg}}。口径见【policy-CDEF】。"
+
+    monkeypatch.setattr(deps, "get_llm", _NarrowLlm)
+    out = await fused_answer(_fused_state(doc_hints=[_DOC, tail_doc]))
+    assert out["summary"]
+    assert "【policy-CDEF】" not in str(out["summary"])
+    sources = cast("list[dict[str, object]]", out["sources"])
+    assert all(s["citation_key"] != "policy-CDEF" for s in sources)

@@ -45,23 +45,45 @@ def merge_doc_plans(  # noqa: C901  # 计划合并按子句去重单点
     return {"clauses": clauses, "rewritten_queries": rewritten}
 
 
+# 补检命中在合并时的预留名额上限(实际取 min(本值, 上限的 1/4),至少 1)
+_EXTRA_RESERVE = 5
+
+
+def _append_unique(merged: list[dict[str, str]], seen: set[str], hit: dict[str, str]) -> None:
+    """按引用键去重追加;引用键缺失时以 source_ref+正文兜底,避免空键互相误合并。"""
+    key = str(hit.get("citation_key") or "")
+    dedupe = key or f"{hit.get('source_ref', '')}\n{hit.get('content', '')}"
+    if dedupe in seen:
+        return
+    seen.add(dedupe)
+    merged.append(hit)
+
+
 def _merge_doc_hints(
     base: list[dict[str, str]], extras: Sequence[list[dict[str, str]]]
 ) -> list[dict[str, str]]:
-    """原问命中在前,按引用键去重追加子查询命中;总量上限 DOC_HINT_LIMIT(12)。
+    """原问命中在前,按引用键去重追加子查询命中;总量上限 DOC_HINT_LIMIT(20)。
 
-    引用键缺失时以 source_ref+正文兜底去重,避免空键互相误合并。"""
+    有补检时为补检预留 reserve 个名额:原问只占 DOC_HINT_LIMIT - reserve,
+    补检没用满的名额回填原问溢出部分——既不让补检命中被整批丢弃,也不因
+    补检而丢掉原问高位命中;总量任何情况下都不超过 DOC_HINT_LIMIT。"""
+    reserve = min(_EXTRA_RESERVE, max(DOC_HINT_LIMIT // 4, 1)) if extras else 0
     merged: list[dict[str, str]] = []
     seen: set[str] = set()
-    for hit in [*base, *(h for group in extras for h in group)]:
-        key = str(hit.get("citation_key") or "")
-        dedupe = key or f"{hit.get('source_ref', '')}\n{hit.get('content', '')}"
-        if dedupe in seen:
-            continue
-        seen.add(dedupe)
-        merged.append(hit)
+    overflow: list[dict[str, str]] = []
+    for hit in base:
+        if len(merged) < DOC_HINT_LIMIT - reserve:
+            _append_unique(merged, seen, hit)
+        else:
+            overflow.append(hit)
+    for hit in (item for group in extras for item in group):
         if len(merged) >= DOC_HINT_LIMIT:
             break
+        _append_unique(merged, seen, hit)
+    for hit in overflow:
+        if len(merged) >= DOC_HINT_LIMIT:
+            break
+        _append_unique(merged, seen, hit)
     return merged
 
 

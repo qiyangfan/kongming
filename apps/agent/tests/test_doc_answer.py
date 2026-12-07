@@ -1,7 +1,13 @@
 """知识分流 agent 侧测试(nodes 直调)。"""
 
+# pyright: reportPrivateUsage=false
+
 from typing import cast
 
+import pytest
+
+from kongming_agent.graph import doc_answer_prompt
+from kongming_agent.graph.doc_answer_prompt import build_doc_prompt
 from kongming_agent.graph.state import AgentState, ExecutionResult
 
 
@@ -120,6 +126,80 @@ async def test_doc_answer_data_fallback_without_source_is_no_data() -> None:
     assert "execution" not in out
 
 
+async def test_doc_answer_negative_sentence_drops_citation() -> None:
+    """负向断言句不携带来源:「未提及」同时挂引用会让负例看似引用了证据。"""
+    from kongming_agent import deps
+    from kongming_agent.graph import nodes
+
+    class _Llm:
+        async def chat(self, system, user, **kw):  # type: ignore[no-untyped-def]
+            return "文档中未提及会员积分兑换话费充值卡的内容【会员规则-ABCD】。"
+
+    class _Api:
+        pass
+
+    old_llm, old_api = deps.get_llm, deps.get_api
+    deps.get_llm = _Llm  # type: ignore[assignment]
+    deps.get_api = _Api  # type: ignore[assignment]
+    try:
+        out = await nodes.doc_answer(
+            {
+                "trace_id": "t",
+                "tenant_key": "default",
+                "question": "会员积分能否兑换话费充值卡",
+                "doc_hints": [
+                    {
+                        "source_ref": "会员规则.md §2",
+                        "citation_key": "会员规则-ABCD",
+                        "content": "积分可抵扣年费",
+                    }
+                ],
+            }
+        )
+    finally:
+        deps.get_llm, deps.get_api = old_llm, old_api  # type: ignore[assignment]
+    assert out["sources"] == []
+    assert "【" not in cast("str", out["summary"])
+
+
+async def test_doc_answer_mixed_answer_keeps_positive_citation() -> None:
+    """同一回答里正向句的引用仍保留,负向句的标记只删该句。"""
+    from kongming_agent import deps
+    from kongming_agent.graph import nodes
+
+    class _Llm:
+        async def chat(self, system, user, **kw):  # type: ignore[no-untyped-def]
+            return "文档中未提及兑换话费卡【会员规则-ABCD】。积分可抵扣年费【会员规则-ABCD】。"
+
+    class _Api:
+        pass
+
+    old_llm, old_api = deps.get_llm, deps.get_api
+    deps.get_llm = _Llm  # type: ignore[assignment]
+    deps.get_api = _Api  # type: ignore[assignment]
+    try:
+        out = await nodes.doc_answer(
+            {
+                "trace_id": "t",
+                "tenant_key": "default",
+                "question": "会员积分能做什么",
+                "doc_hints": [
+                    {
+                        "source_ref": "会员规则.md §2",
+                        "citation_key": "会员规则-ABCD",
+                        "content": "积分可抵扣年费",
+                    }
+                ],
+            }
+        )
+    finally:
+        deps.get_llm, deps.get_api = old_llm, old_api  # type: ignore[assignment]
+    assert [s["citation_key"] for s in cast("list[dict[str, object]]", out["sources"])] == [
+        "会员规则-ABCD"
+    ]
+    assert cast("str", out["summary"]).count("【会员规则-ABCD】") == 1
+
+
 async def test_doc_answer_attachments_use_raw_question() -> None:
     """混合路径(附件+文档命中)必须用原始拼接问题——
     resolved_question 经指代消解改写会压掉图片描述段关键数据。"""
@@ -191,3 +271,95 @@ async def test_doc_answer_llm_error_propagates() -> None:
             )
     finally:
         deps.get_llm, deps.get_api = old_llm, old_api  # type: ignore[assignment]
+
+
+def _budget_state() -> AgentState:
+    return cast(
+        "AgentState",
+        {
+            "trace_id": "t",
+            "tenant_key": "default",
+            "question": "这些文档分别怎么写",
+            "history": [],
+            "schema_hint": "",
+        },
+    )
+
+
+def _subject_hints(count: int, *, content: str) -> list[dict[str, str]]:
+    """同主体多份文档命中(章节标题含「编号 — 主体」,触发同主体候选行)。"""
+    return [
+        {
+            "citation_key": f"K-{i:04d}",
+            "source_ref": f"doc{i}.md §N{i} — 主体甲",
+            "content": content,
+        }
+        for i in range(count)
+    ]
+
+
+def test_doc_prompt_budget_cut_drops_candidate_line_and_traces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算裁剪:候选行先于文档块被裁(否则要求标注已裁来源),裁剪随 trace 下发。"""
+    events: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        doc_answer_prompt,
+        "emit_event",
+        lambda e, d: events.append((e, d)),  # type: ignore[misc]
+    )
+    hints = _subject_hints(6, content="内容" * 400)
+    _, user, _ = build_doc_prompt(_budget_state(), hints, budget_tokens=1500)
+    assert "同主体候选文档" not in user
+    assert "K-0000" in user  # 首位命中最后裁
+    traces = [d for (e, d) in events if e == "trace"]
+    assert len(traces) == 1
+    fields = cast("dict[str, object]", traces[0]["fields"])
+    assert fields["kind"] == "prompt_budget"
+    assert fields["budget_tokens"] == 1500
+    cut = cast("dict[str, int]", fields["cut"])
+    assert "candidates" in cut
+    assert "doc0" not in cut
+
+
+def test_doc_prompt_under_budget_keeps_candidate_line() -> None:
+    """预算内:候选行与全部命中保留(锚),不裁剪。"""
+    hints = _subject_hints(3, content="短内容")
+    _, user, _ = build_doc_prompt(_budget_state(), hints, budget_tokens=1_000_000)
+    assert "同主体候选文档" in user
+    for i in range(3):
+        assert f"K-{i:04d}" in user
+
+
+def test_doc_prompt_budget_path_byte_identical_to_plain() -> None:
+    """预算内不裁剪时,预算路径与无预算路径逐字一致(锚),下发集等于全部命中。"""
+    hints = _subject_hints(3, content="短内容")
+    _, plain, plain_injected = build_doc_prompt(_budget_state(), hints, budget_tokens=None)
+    _, wide, wide_injected = build_doc_prompt(_budget_state(), hints, budget_tokens=1_000_000)
+    assert wide == plain
+    assert [h["citation_key"] for h in wide_injected] == [h["citation_key"] for h in hints]
+    assert [h["citation_key"] for h in plain_injected] == [h["citation_key"] for h in hints]
+
+
+def test_doc_prompt_returns_only_injected_hints() -> None:
+    """裁剪后回传的下发集不含被裁块:净化合法键集不得含模型没见过的块。"""
+    hints = _subject_hints(6, content="内容" * 400)
+    _, user, injected = build_doc_prompt(_budget_state(), hints, budget_tokens=1500)
+    keys = {h["citation_key"] for h in injected}
+    assert "K-0000" in keys
+    assert len(keys) < len(hints)
+    for key in keys:
+        assert key in user
+    for hint in hints:
+        if hint["citation_key"] not in keys:
+            assert hint["citation_key"] not in user
+
+
+def test_sanitize_drops_citation_to_block_not_injected() -> None:
+    """引用未下发块的键按非法键降级:正文不留标记,sources 不出幽灵条目。"""
+    from kongming_agent.graph.doc_answer_prompt import sanitize_doc_sources
+
+    hints = _subject_hints(2, content="内容")
+    text, sources = sanitize_doc_sources("结论见【K-0001】。", hints[:1])
+    assert sources == []
+    assert "【K-0001】" not in text
