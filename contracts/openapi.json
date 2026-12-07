@@ -3015,6 +3015,29 @@
             }
           },
           {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 1000,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
             "name": "x-tenant-id",
             "in": "header",
             "required": false,
@@ -3176,7 +3199,7 @@
           "document"
         ],
         "summary": "Enrich Doc",
-        "description": "既有文档实体覆盖式补抽(先清后抽;免重传文件)。\n\n部署未启用实体抽取时 400 DOC_ENTITY_DISABLED(与能力未开启不可区分\n的显式拒绝);抽取失败降级无实体(200 entities=0),不报错。",
+        "description": "既有文档实体覆盖式补抽(先清后抽;免重传文件)。\n\n部署未启用实体抽取时 400 DOC_ENTITY_DISABLED(与能力未开启不可区分\n的显式拒绝);抽取失败 502 DOC_ENTITY_FAILED、本地落库失败 500\nDOC_ENTITY_PERSIST_FAILED,两者都保留排队作业——失败若也报 200 entities=0,\n既与「文档确实没有实体」同形,又会清掉排队作业让该文档再无抽取机会。",
         "operationId": "enrich_doc_system_document_documents__doc_id__enrich_post",
         "parameters": [
           {
@@ -3268,7 +3291,7 @@
               "type": "integer",
               "maximum": 20,
               "minimum": 1,
-              "default": 12,
+              "default": 20,
               "title": "Parent Top K"
             }
           },
@@ -3328,6 +3351,29 @@
             "schema": {
               "type": "string",
               "title": "Doc Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 2000,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           },
           {
@@ -3439,7 +3485,7 @@
           "document"
         ],
         "summary": "List Imports",
-        "description": "按数据源列作业(管理台轮询列表)。",
+        "description": "按数据源列作业(管理台轮询列表);越界分页参数按 422 拒绝,不静默钳制。",
         "operationId": "list_imports_system_document_imports_get",
         "parameters": [
           {
@@ -3458,6 +3504,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
               "default": 50,
               "title": "Limit"
             }
@@ -3468,6 +3516,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "Offset"
             }
@@ -21137,10 +21186,6 @@
       },
       "RetrievalProbeEntityGraphOut": {
         "properties": {
-          "switch": {
-            "type": "boolean",
-            "title": "Switch"
-          },
           "active": {
             "type": "boolean",
             "title": "Active"
@@ -21182,17 +21227,32 @@
             "type": "boolean",
             "title": "Truncated",
             "default": false
+          },
+          "seed_entity_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Seed Entity Names",
+            "default": []
+          },
+          "bridge_docs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Bridge Docs",
+            "default": []
           }
         },
         "type": "object",
         "required": [
-          "switch",
           "active",
           "reason",
           "coverage"
         ],
         "title": "RetrievalProbeEntityGraphOut",
-        "description": "实体图门禁/邻居观测;neighbor 路命中分=共享实体数。"
+        "description": "实体图门禁/邻居观测;neighbor 路命中分=共享实体数。\n\nseed_entity_names=种子文档锚点实体(规范形),bridge_docs=邻居候选涉及的文档名;\n两者有界(至多 20 条),用于排查「为什么这份文档被桥接进来」。"
       },
       "RetrievalProbeFusedOut": {
         "properties": {

@@ -54,6 +54,13 @@ def test_gold_empty_snippets_raises() -> None:
         gold_parent_keys(_chunks(), "会员手册.md", [])
 
 
+def test_gold_ambiguous_snippet_raises() -> None:
+    """同一片段落在两个父块时映射不唯一,必须拒绝启动而不是静默取首个。"""
+    doc = "# 甲\n\n逾期按日计费。\n\n# 乙\n\n逾期按日计费。\n"
+    with pytest.raises(ValueError, match="命中 2 个父块"):
+        gold_parent_keys(chunk_document("会员手册.md", doc), "会员手册.md", ["逾期按日计费"])
+
+
 def test_gold_mapping_stable_across_rechunk() -> None:
     # 同名覆盖重传(同内容)后 seq 不变;前缀标题变化不影响映射
     before = gold_parent_keys(_chunks(), "会员手册.md", ["金卡、银卡、铜卡"])

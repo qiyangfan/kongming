@@ -1,0 +1,289 @@
+# 跨文档桥接评测集(NTSB 公开事故报告 38 篇,公共领域,归属见 corpus_ntsb/NOTICE.txt)。
+# 19 题=单跳 1 + 同文档多跳 1 + 跨文档多跳 17;同一运营商/注册号跨报告分散事实,用于验证
+# 实体角色索引与跨文档桥接召回。题面按原文事实编写,未经人工领域评审。
+# 跑法:KM_EVAL_RETRIEVAL_DATASET=ntsb_eval.yaml pytest evals/retrieval -m retrieval;
+# 用专用数据源 ntsb(需在 public.sys_datasource 登记为 ACTIVE 且归属 default 租户),
+# 与既有评测语料隔离——写进 default 会因干扰文档拉低召回,并污染其他题集的语料。
+# 实体图需配置 KM_DOC_ENTITY_* 并等后台抽取作业清空。
+dataset:
+  tenant: default
+  datasource_key: ntsb
+  corpus_dir: corpus_ntsb
+  top_k: 20
+  min_questions: 17
+  min_multihop: 16
+questions:
+  - id: ntsb_s_ANC22LA025
+    question: 在 Kekaha 发生事故的飞机，注册号是什么？
+    category: single_hop
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Registration: N98763
+
+            Aircraft: Cess'
+  - id: ntsb_m_ANC22LA025
+    question: 在 Kekaha 发生的事故（ANC22LA025）中，飞机的损伤程度和可能原因分别是什么？
+    category: multi_hop_doc
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Aircraft Damage: Destroyed
+
+            Defi'
+          - Probable Cause and Findings
+  - id: ntsb_x_ANC22LA025
+    question: 在 Kekaha（Hawaii）发生事故的飞机（注册号 N98763），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ANC23LA027.md
+        snippets:
+          - 'Operator: CIVIL AIR PATROL INC Operating Certificate(s)'
+      - doc: CEN22LA279.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power:'
+      - doc: ERA22LA197.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 230 Horsepower'
+      - doc: ERA23LA030.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 260 Horsepower'
+      - doc: GAA17CA533.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 235 Horsepower'
+      - doc: WPR23LA362.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power:'
+  - id: ntsb_x_ANC23LA027
+    question: 在 Minto（Alaska）发生事故的飞机（注册号 N6266E），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 180 Horsepower'
+      - doc: CEN22LA279.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power:'
+      - doc: ERA22LA197.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 230 Horsepower'
+      - doc: ERA23LA030.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 260 Horsepower'
+      - doc: GAA17CA533.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 235 Horsepower'
+      - doc: WPR23LA362.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power:'
+  - id: ntsb_x_DCA18CA055
+    question: 在 Fort Lauderdale（Florida）发生事故的飞机（注册号 N670NK），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: DCA19CA213.md
+        snippets:
+          - 'Registered Owner: Spirit Airlines Inc Rated Power: 9895 Horsepower'
+      - doc: DCA23LA060.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 24480 Lbs thrust'
+      - doc: DCA23LA175.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 24798 Lbs thrust'
+  - id: ntsb_x_DCA19CA213
+    question: 在 Fort Myers（Florida）发生事故的飞机（注册号 N515NK），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: DCA18CA055.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 11990 Horsepower'
+      - doc: DCA23LA060.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 24480 Lbs thrust'
+      - doc: DCA23LA175.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 24798 Lbs thrust'
+  - id: ntsb_x_CEN18LA115
+    question: 在 Sheboygan（Wisconsin）发生事故的飞机（注册号 N1174U），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ERA16LA098.md
+        snippets:
+          - 'Operator: Air Methods Corporation Operating Certificate(s)'
+      - doc: GAA19CA405.md
+        snippets:
+          - 'Operator: Air Methods Corporation Operating Certificate(s)'
+  - id: ntsb_x_ERA16LA098
+    question: 在 Shoals（West Virginia）发生事故的飞机（注册号 N133HN），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: CEN18LA115.md
+        snippets:
+          - 'Operator: Air Methods Corporation Operating Certificate(s)'
+      - doc: GAA19CA405.md
+        snippets:
+          - 'Operator: Air Methods Corporation Operating Certificate(s)'
+  - id: ntsb_x_GAA18CA193
+    question: 在 Phoenix（Arizona）发生事故的飞机（注册号 N297PA），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: GAA18CA274.md
+        snippets:
+          - 'Operator: AeroGuard Flight Training'
+      - doc: GAA19CA212.md
+        snippets:
+          - 'Operator: AeroGuard Flight Training'
+      - doc: WPR20CA052.md
+        snippets:
+          - 'Operator: AeroGuard Flight Training'
+  - id: ntsb_x_ERA17LA209
+    question: 在 Dennis（West Virginia）发生事故的飞机（注册号 N765KV），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ERA23LA326.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: GAA16CA168.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: GAA18CA249.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+  - id: ntsb_x_ERA23LA326
+    question: 在 Elberon（Virginia）发生事故的飞机（注册号 N353AH），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ERA17LA209.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: GAA16CA168.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: GAA18CA249.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+  - id: ntsb_x_ERA23LA030
+    question: 在 Factoryville（Pennsylvania）发生事故的飞机（注册号 N658CP），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 180 Horsepower'
+      - doc: ANC23LA027.md
+        snippets:
+          - 'Operator: CIVIL AIR PATROL INC Operating Certificate(s)'
+      - doc: CEN22LA279.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power:'
+      - doc: ERA22LA197.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 230 Horsepower'
+      - doc: GAA17CA533.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 235 Horsepower'
+      - doc: WPR23LA362.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power:'
+  - id: ntsb_x_ERA22LA342
+    question: 在 Daytona Beach（Florida）发生事故的飞机（注册号 N160TH），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: GAA16CA488.md
+        snippets:
+          - 'Operator: SOUTHERN UTAH UNIVERSITY Operating Certificate(s)'
+      - doc: WPR22LA267.md
+        snippets:
+          - 'Registered Owner: SOUTHERN UTAH UNIVERSITY Rated Power:'
+  - id: ntsb_x_DCA23LA060
+    question: 在 New Orleans（Louisiana）发生事故的飞机（注册号 N519NK），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: DCA18CA055.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 11990 Horsepower'
+      - doc: DCA19CA213.md
+        snippets:
+          - 'Registered Owner: Spirit Airlines Inc Rated Power: 9895 Horsepower'
+      - doc: DCA23LA175.md
+        snippets:
+          - 'Registered Owner: SPIRIT AIRLINES INC Rated Power: 24798 Lbs thrust'
+  - id: ntsb_x_GAA16CA168
+    question: 在 Jamestown（North Dakota）发生事故的飞机（注册号 N721RP），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ERA17LA209.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: ERA23LA326.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+      - doc: GAA18CA249.md
+        snippets:
+          - 'Operator: HAVERFIELD INTERNATIONAL'
+  - id: ntsb_x_GAA18CA274
+    question: 在 Wickenburg（Arizona）发生事故的飞机（注册号 N430PA），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      # 该文档的 Operator 行被切到两个父块(前缀在上一块),取跨块后仍唯一的一段
+      - doc: GAA18CA193.md
+        snippets:
+          - "AeroGuard Flight Training \nCenter\nOperating Certificate(s) \nHeld:\nPilot school (141)"
+      - doc: GAA19CA212.md
+        snippets:
+          - 'Operator: AeroGuard Flight Training'
+      - doc: WPR20CA052.md
+        snippets:
+          - 'Operator: AeroGuard Flight Training'
+  - id: ntsb_x_GAA16CA488
+    question: 在 Cedar City（Utah）发生事故的飞机（注册号 N46HF），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ERA22LA342.md
+        snippets:
+          - 'Registered Owner: SOUTHERN UTAH UNIVERSITY Rated Power: 420'
+      - doc: WPR22LA267.md
+        snippets:
+          - 'Registered Owner: SOUTHERN UTAH UNIVERSITY Rated Power:'
+  - id: ntsb_x_CEN22LA279
+    question: 在 Yoder（Kansas）发生事故的飞机（注册号 N364BA），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 180 Horsepower'
+      - doc: ANC23LA027.md
+        snippets:
+          - 'Operator: CIVIL AIR PATROL INC Operating Certificate(s)'
+      - doc: ERA22LA197.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 230 Horsepower'
+      - doc: ERA23LA030.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 260 Horsepower'
+      - doc: GAA17CA533.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 235 Horsepower'
+      - doc: WPR23LA362.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power:'
+  - id: ntsb_x_GAA17CA533
+    question: 在 Silver Springs（Nevada）发生事故的飞机（注册号 N946CA），其运营商还发生过哪些事故？
+    category: multi_hop_cross
+    gold:
+      - doc: ANC22LA025.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 180 Horsepower'
+      - doc: ANC23LA027.md
+        snippets:
+          - 'Operator: CIVIL AIR PATROL INC Operating Certificate(s)'
+      - doc: CEN22LA279.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power:'
+      - doc: ERA22LA197.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL INC Rated Power: 230 Horsepower'
+      - doc: ERA23LA030.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power: 260 Horsepower'
+      - doc: WPR23LA362.md
+        snippets:
+          - 'Registered Owner: CIVIL AIR PATROL Rated Power:'

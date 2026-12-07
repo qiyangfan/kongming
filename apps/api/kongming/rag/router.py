@@ -2,13 +2,13 @@
 
 import asyncio
 import logging
-import re
 import uuid as uuidlib
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
@@ -19,6 +19,7 @@ from kongming.db import get_session
 if TYPE_CHECKING:
     from kongming.semantic.models import MetricHit
 
+from kongming.rag import doc_paging
 from kongming.rag.admin_service import RagAdminService
 from kongming.rag.agent_callback import get_agent_rag_client
 from kongming.rag.chunker import EmptyDocument as DocEmpty
@@ -26,7 +27,7 @@ from kongming.rag.chunker import TooManyChunks
 from kongming.rag.dependencies import get_rag_admin_service_dep, get_rag_service_dep
 from kongming.rag.doc_scope import assert_doc_datasource as _assert_doc_datasource
 from kongming.rag.doc_scope import doc_tenant as _doc_tenant
-from kongming.rag.doc_scope import entity_graph_limits as _entity_graph_limits
+from kongming.rag.doc_upload import read_doc_upload
 from kongming.rag.docparse import parse_to_text, supported_extension
 from kongming.rag.models import (
     DatasourceInvalid,
@@ -575,24 +576,22 @@ async def _doc_hints(
     try:
         from kongming.rag.documents_factory import build_document_repo
         from kongming.rag.documents_service import retrieve_docs_with_plan
-        from kongming.rag.entity_extract import build_doc_entity_extractor
+        from kongming.rag.entity_extract import doc_entity_extractor_scope
         from kongming.rag.rerank import build_doc_reranker
 
         tid2 = await _tenant_id_by_key(session, req.tenant_key)
         if tid2:
-            settings = get_settings()
-            result = await retrieve_docs_with_plan(
-                build_document_repo(session),
-                get_agent_rag_client(get_redis()),
-                tenant_id=tid2,
-                datasource_key=req.datasource_key,
-                question=req.question,
-                # 未配置时为 None(无精排),精排失败在内部降级
-                reranker=build_doc_reranker(),
-                entity_extractor=build_doc_entity_extractor(),
-                entity_quota=settings.doc_entity_query_max,
-                entity_graph=_entity_graph_limits(settings),
-            )
+            # 抽取器作用域:用完即关复用连接(未配置时为 None=无精排同款降级)
+            async with doc_entity_extractor_scope() as extractor:
+                result = await retrieve_docs_with_plan(
+                    build_document_repo(session),
+                    get_agent_rag_client(get_redis()),
+                    tenant_id=tid2,
+                    datasource_key=req.datasource_key,
+                    question=req.question,
+                    reranker=build_doc_reranker(),
+                    entity_extractor=extractor,
+                )
             doc_hints = result.doc_hints
             plan = result.plan
     except Exception:
@@ -724,31 +723,16 @@ async def recall_probe(
 doc_router = APIRouter(prefix="/system/document", tags=["document"])
 
 
-def _doc_name_sensitive(name: str) -> bool:
-    """上传文件名敏感信息检测(纯检测,不脱敏):复用护栏 pii_*/cred_ 规则
-    的正则,命中即拒——文件名原样入库/回显/进 LLM 提示词,须在入口拦下;
-    bankcard 规则既有 19/20 前缀排除(时间戳防误伤)对文件名同样生效。"""
-    from kongming.guardrail.rules import REGISTRY
-
-    for rule in REGISTRY:
-        if (
-            rule.guardrail_type == "input"
-            and rule.name.startswith(("pii_", "cred_", "inj_"))
-            # inj_ 一并拦:文件名经 source_ref 进召回文本→LLM 提示词,
-            # 注入短语与 PII 同为入口防线
-            and rule.pattern
-            and re.search(rule.pattern, name)
-        ):
-            return True
-    return False
-
-
 @doc_router.get("/documents", response_model=list[DocumentItemOut])
 async def list_documents(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     datasource_key: str = "default",
+    limit: Annotated[
+        int, Query(ge=1, le=doc_paging.DOC_LIST_MAX_LIMIT)
+    ] = doc_paging.DOC_LIST_MAX_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[DocumentItemOut]:
     from kongming.rag.documents_repo import SqlDocumentRepo
@@ -758,7 +742,8 @@ async def list_documents(
     await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
     rows = await SqlDocumentRepo(
         session, ts_config=get_settings().rag_fulltext_ts_config
-    ).list_documents(tenant_id=tid, datasource_key=datasource_key)
+    ).list_documents(tenant_id=tid, datasource_key=datasource_key, limit=limit + 1, offset=offset)
+    rows = doc_paging.trim_page(rows, limit, what="文档列表")
     return [
         DocumentItemOut(
             id=str(r["id"]),
@@ -770,38 +755,6 @@ async def list_documents(
         )
         for r in rows
     ]
-
-
-async def _read_doc_upload(file: UploadFile, *, max_bytes: int | None = None) -> tuple[str, bytes]:
-    """校验文件名(非空/长度/敏感信息)并读取正文;返回 (文档名, 内容)。
-
-    max_bytes 显式传入时覆盖旧上传分档上限(异步导入独立字节预算)。
-    """
-    settings = get_settings()
-    ext = supported_extension(file.filename or "")
-    if ext is None:
-        raise HTTPException(status_code=400, detail="不支持的文件类型(md/txt/pdf/docx)") from None
-    limit = (
-        max_bytes
-        if max_bytes is not None
-        else (
-            settings.rag_binary_upload_max_bytes
-            if ext in (".pdf", ".docx")
-            else settings.rag_text_upload_max_bytes
-        )
-    )
-    content = await file.read(limit + 1)
-    if len(content) > limit:
-        raise HTTPException(status_code=400, detail="文件超大小上限") from None
-    doc_name = file.filename or "unnamed"
-    if len(doc_name) > 150:
-        raise HTTPException(status_code=400, detail="文件名过长(≤150)") from None
-    if _doc_name_sensitive(doc_name):
-        # 拒绝优于脱敏:脱敏后名可能撞文档唯一键(uq_documents_tdq)
-        raise HTTPException(
-            status_code=400, detail="文件名含敏感信息(手机号/证件号等),请重命名后上传"
-        ) from None
-    return doc_name, content
 
 
 async def _ingest_doc_upload(
@@ -820,7 +773,7 @@ async def _ingest_doc_upload(
             datasource_key=datasource_key,
             doc_name=doc_name,
             text=text,
-            entity_extractor=build_doc_entity_extractor(),
+            enqueue_entities=build_doc_entity_extractor() is not None,
             sentence_boundary=get_settings().doc_chunk_sentence_boundary,
         )
     except DocEmpty:
@@ -844,7 +797,7 @@ async def upload_doc(
     svc = get_rag_service_dep(session)
     tenant_id = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
     await _assert_doc_datasource(session, tenant_id=tenant_id, datasource_key=datasource_key)
-    doc_name, content = await _read_doc_upload(file)
+    doc_name, content = await read_doc_upload(file)
     try:
         text_content = await asyncio.to_thread(parse_to_text, content, file.filename or "")
     except UnsupportedFileType as e:
@@ -892,26 +845,42 @@ async def enrich_doc(
     """既有文档实体覆盖式补抽(先清后抽;免重传文件)。
 
     部署未启用实体抽取时 400 DOC_ENTITY_DISABLED(与能力未开启不可区分
-    的显式拒绝);抽取失败降级无实体(200 entities=0),不报错。"""
+    的显式拒绝);抽取失败 502 DOC_ENTITY_FAILED、本地落库失败 500
+    DOC_ENTITY_PERSIST_FAILED,两者都保留排队作业——失败若也报 200 entities=0,
+    既与「文档确实没有实体」同形,又会清掉排队作业让该文档再无抽取机会。"""
     from kongming.rag.documents_repo import SqlDocumentRepo
     from kongming.rag.documents_service import DocNotFound, enrich_document
-    from kongming.rag.entity_extract import build_doc_entity_extractor
+    from kongming.rag.entity_extract import doc_entity_extractor_scope
 
-    extractor = build_doc_entity_extractor()
-    if extractor is None:
-        raise HTTPException(status_code=400, detail="DOC_ENTITY_DISABLED") from None
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
-    try:
-        n = await enrich_document(
-            SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config),
-            extractor,
-            tenant_id=tid,
-            doc_id=doc_id,
-        )
-    except DocNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    return DocEnrichOut(doc_id=doc_id, entities=n)
+    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+    async with doc_entity_extractor_scope() as extractor:
+        if extractor is None:
+            raise HTTPException(status_code=400, detail="DOC_ENTITY_DISABLED") from None
+        try:
+            # strict=True:抽取/落库失败上抛,由下面统一转 502(不静默降级成 0)
+            n = await enrich_document(
+                repo,
+                extractor,
+                tenant_id=tid,
+                doc_id=doc_id,
+                strict=True,
+            )
+        except DocNotFound:
+            raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+        except SQLAlchemyError:
+            # 本地落库失败不是网关错误:与上游抽取失败区分,便于定位(同样不清作业)
+            log.warning("手动补抽落库失败(保留排队作业,doc=%s)", doc_id, exc_info=True)
+            raise HTTPException(status_code=500, detail="DOC_ENTITY_PERSIST_FAILED") from None
+        except Exception:
+            # 抽取失败不能清作业:清掉后该文档再无抽取机会(门禁却会因别的文档放行)
+            log.warning("手动补抽失败(保留排队作业,doc=%s)", doc_id, exc_info=True)
+            raise HTTPException(status_code=502, detail="DOC_ENTITY_FAILED") from None
+        # 手动补抽已完成:清掉未执行的排队作业,避免 worker 重复出站
+        await repo.clear_entity_job(document_id=doc_id)
+        await session.commit()
+        return DocEnrichOut(doc_id=doc_id, entities=n)
 
 
 @doc_router.get("/retrieval-probe", response_model=RetrievalProbeOut)
@@ -921,31 +890,29 @@ async def retrieval_probe(
     session: Annotated[AsyncSession, Depends(get_session)],
     question: Annotated[str, Query(min_length=1, max_length=2000)],
     datasource_key: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")] = "default",
-    parent_top_k: Annotated[int, Query(ge=1, le=20)] = 12,  # 与召回缺省同源
+    parent_top_k: Annotated[int, Query(ge=1, le=20)] = 20,  # 与召回缺省同源
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> RetrievalProbeOut:
     """文档检索试跑(只读零副作用):逐路命中/融合名次/父块回填,与主检索同源。"""
     from kongming.rag.documents_factory import build_document_repo
     from kongming.rag.documents_service import probe_docs
-    from kongming.rag.entity_extract import build_doc_entity_extractor
+    from kongming.rag.entity_extract import doc_entity_extractor_scope
     from kongming.rag.rerank import build_doc_reranker
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
     await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
-    settings = get_settings()
-    out = await probe_docs(
-        build_document_repo(session),
-        get_agent_rag_client(get_redis()),
-        tenant_id=tid,
-        datasource_key=datasource_key,
-        question=question,
-        reranker=build_doc_reranker(),
-        parent_top_k=parent_top_k,
-        entity_extractor=build_doc_entity_extractor(),
-        entity_quota=settings.doc_entity_query_max,
-        entity_graph=_entity_graph_limits(settings),
-    )
+    async with doc_entity_extractor_scope() as extractor:
+        out = await probe_docs(
+            build_document_repo(session),
+            get_agent_rag_client(get_redis()),
+            tenant_id=tid,
+            datasource_key=datasource_key,
+            question=question,
+            reranker=build_doc_reranker(),
+            parent_top_k=parent_top_k,
+            entity_extractor=extractor,
+        )
     return RetrievalProbeOut(**out)
 
 
@@ -955,6 +922,10 @@ async def list_doc_chunks(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    limit: Annotated[
+        int, Query(ge=1, le=doc_paging.DOC_CHUNK_LIST_MAX_LIMIT)
+    ] = doc_paging.DOC_CHUNK_LIST_MAX_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[DocumentChunkOut]:
     from kongming.rag.documents_repo import SqlDocumentRepo
@@ -963,7 +934,8 @@ async def list_doc_chunks(
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
     rows = await SqlDocumentRepo(
         session, ts_config=get_settings().rag_fulltext_ts_config
-    ).list_chunks(doc_id=doc_id, tenant_id=tid)
+    ).list_chunks(doc_id=doc_id, tenant_id=tid, limit=limit + 1, offset=offset)
+    rows = doc_paging.trim_page(rows, limit, what="文档分块列表")
     return [
         DocumentChunkOut(
             id=str(r["id"]),

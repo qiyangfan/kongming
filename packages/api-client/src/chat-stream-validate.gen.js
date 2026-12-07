@@ -3889,7 +3889,6 @@ const schema31 = {
     },
     RetrievalProbeEntityGraphOut: {
       properties: {
-        switch: { type: "boolean", title: "Switch" },
         active: { type: "boolean", title: "Active" },
         reason: { type: "string", title: "Reason" },
         coverage: {
@@ -3903,11 +3902,24 @@ const schema31 = {
         seed_entities: { type: "integer", title: "Seed Entities", default: 0 },
         candidates: { type: "integer", title: "Candidates", default: 0 },
         truncated: { type: "boolean", title: "Truncated", default: false },
+        seed_entity_names: {
+          items: { type: "string" },
+          type: "array",
+          title: "Seed Entity Names",
+          default: [],
+        },
+        bridge_docs: {
+          items: { type: "string" },
+          type: "array",
+          title: "Bridge Docs",
+          default: [],
+        },
       },
       type: "object",
-      required: ["switch", "active", "reason", "coverage"],
+      required: ["active", "reason", "coverage"],
       title: "RetrievalProbeEntityGraphOut",
-      description: "实体图门禁/邻居观测;neighbor 路命中分=共享实体数。",
+      description:
+        "实体图门禁/邻居观测;neighbor 路命中分=共享实体数。\n\nseed_entity_names=种子文档锚点实体(规范形),bridge_docs=邻居候选涉及的文档名;\n两者有界(至多 20 条),用于排查「为什么这份文档被桥接进来」。",
     },
     RetrievalProbeFusedOut: {
       properties: {

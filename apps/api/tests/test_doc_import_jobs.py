@@ -26,7 +26,7 @@ from kongming.rag.document_imports import (
 )
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.documents_service import upload_document
-from tests.test_doc_entity_recall import _FakeEmbedder, _tid_default
+from tests.doc_helpers import FakeEmbedder, tid_default
 
 
 def _job_args(tenant_id: str, *, doc_name: str = "import.md", **overrides: Any) -> dict[str, Any]:
@@ -58,7 +58,7 @@ async def _job(
 
 async def test_create_scope_conflict_and_cancel(session: AsyncSession) -> None:
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     job = await _job(repo, tid)
     assert job["status"] == QUEUED
@@ -91,11 +91,11 @@ async def test_create_scope_conflict_and_cancel(session: AsyncSession) -> None:
 
 async def test_claim_progress_transitions_and_recovery(session: AsyncSession) -> None:
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     doc_id, _, _ = await upload_document(
         SqlDocumentRepo(session),
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tid,
         datasource_key="default",
         doc_name="success.md",
@@ -130,7 +130,7 @@ async def test_claim_progress_transitions_and_recovery(session: AsyncSession) ->
 async def test_queued_without_source_not_claimable(session: AsyncSession) -> None:
     """创建作业与源文件落盘之间 worker 不得领取;启动收敛空路径 QUEUED。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     job = await _job(repo, tid, doc_name="empty-source.md", source_path="")
     assert await repo.claim_next() is None
@@ -144,7 +144,7 @@ async def test_queued_without_source_not_claimable(session: AsyncSession) -> Non
 async def test_reserve_pages_serializes_daily_budget(session: AsyncSession) -> None:
     """并发 worker 的日页预算检查+预占原子化,第二个作业不得越过上限。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     first = await _job(repo, tid, doc_name="budget-a.md")
     second = await _job(repo, tid, doc_name="budget-b.md")
@@ -160,7 +160,7 @@ async def test_reserve_pages_serializes_daily_budget(session: AsyncSession) -> N
 async def test_pages_used_today_includes_cancelled(session: AsyncSession) -> None:
     """取消作业已消耗的页仍计入租户日预算,防取消绕过成本上限。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     job = await _job(repo, tid, doc_name="budget.md")
     assert await repo.claim_next() is not None
@@ -172,7 +172,7 @@ async def test_pages_used_today_includes_cancelled(session: AsyncSession) -> Non
 async def test_delete_datasource_cancels_active_import(session: AsyncSession) -> None:
     """数据源删除把活动作业收敛为 CANCELLED,保留作业行供源文件保留期清理。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     job = await _job(repo, tid, doc_name="ds.md")
     assert await repo.claim_next() is not None
@@ -185,7 +185,7 @@ async def test_delete_datasource_cancels_active_import(session: AsyncSession) ->
 
 async def test_storage_paths_and_cleanup(session: AsyncSession, tmp_path: Path) -> None:
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = DocumentImportRepo(session)
     storage = DocumentImportStorage(tmp_path)
     job = await _job(repo, tid, doc_name="storage.md")
@@ -211,9 +211,9 @@ async def test_storage_paths_and_cleanup(session: AsyncSession, tmp_path: Path) 
 
 async def test_atomic_replace_keeps_old_on_failure(session: AsyncSession) -> None:
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
-    embedder = _FakeEmbedder()
+    embedder = FakeEmbedder()
     old_id, _, _ = await upload_document(
         repo,
         embedder,
@@ -343,3 +343,48 @@ async def test_atomic_replace_keeps_old_on_failure(session: AsyncSession) -> Non
         tenant_id=tid, datasource_key="default", job_id=job["id"]
     )
     assert job_row is not None and job_row["document_id"] is None
+
+
+async def test_reclaim_stale_running_skips_live_and_fresh(session: AsyncSession) -> None:
+    """停滞回收:长时间无进展的 RUNNING 收敛为 FAILED/INTERRUPTED;进程内活跃
+    作业与近期有进展的作业不受影响;回收后同名可重新导入(活动唯一索引释放)。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    repo = DocumentImportRepo(session)
+    stale = await _job(repo, tid, doc_name="stale.md")
+    live = await _job(repo, tid, doc_name="live.md")
+    fresh = await _job(repo, tid, doc_name="fresh.md")
+    for job in (stale, live, fresh):
+        assert await repo.claim_job(str(job["id"])) is not None
+    await session.execute(
+        text(
+            "UPDATE rag.document_import_jobs SET updated_at = now() - interval '90 minutes'"
+            " WHERE id = ANY(:ids)"
+        ),
+        {"ids": [stale["id"], live["id"]]},
+    )
+    await session.commit()
+
+    reclaimed = await repo.reclaim_stale_running(stale_minutes=60, live_ids={str(live["id"])})
+    assert reclaimed == [str(stale["id"])]
+    row = await repo.get_job(tenant_id=tid, datasource_key="default", job_id=stale["id"])
+    assert row is not None and row["status"] == FAILED
+    assert row["error_code"] == "INTERRUPTED"
+    assert row["finished_at"] is not None
+    assert await repo.status(live["id"]) == RUNNING
+    assert await repo.status(fresh["id"]) == RUNNING
+
+    # 回收后同名不再占活动唯一索引
+    again = await _job(repo, tid, doc_name="stale.md")
+    assert again["id"] != stale["id"]
+
+
+async def test_reclaim_stale_running_no_target_is_noop(session: AsyncSession) -> None:
+    """无陈旧作业时零回收、零写入(正常轮次无副作用)。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    repo = DocumentImportRepo(session)
+    job = await _job(repo, tid, doc_name="recent.md")
+    assert await repo.claim_job(str(job["id"])) is not None
+    assert await repo.reclaim_stale_running(stale_minutes=60) == []
+    assert await repo.status(job["id"]) == RUNNING

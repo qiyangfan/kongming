@@ -15,7 +15,7 @@ from kongming.config import get_settings
 from kongming.rag import document_import_router
 from kongming.rag import router as rag_router_module
 from tests.conftest import MakeUser
-from tests.test_doc_entity_recall import _admin_login
+from tests.doc_helpers import admin_login
 from tests.test_toolcall import _bind, _login
 
 
@@ -35,7 +35,7 @@ async def test_create_get_list_cancel(
     await seed_all(session, get_settings())
     settings = _enabled_settings(tmp_path)
     monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     r = await client.post(
         "/system/document/imports",
@@ -63,7 +63,7 @@ async def test_disabled_and_conflict_and_bad_profile(
     await seed_all(session, get_settings())
     disabled = get_settings().model_copy(update={"doc_import_enabled": False})
     monkeypatch.setattr(document_import_router, "get_settings", lambda: disabled)
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     r = await client.post(
         "/system/document/imports",
@@ -104,7 +104,7 @@ async def test_size_limit(
     await seed_all(session, get_settings())
     settings = _enabled_settings(tmp_path, doc_import_max_bytes=1)
     monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     r = await client.post(
         "/system/document/imports",
         headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"},
@@ -126,7 +126,7 @@ async def test_import_permission_forged_ds_and_cross_tenant(
     await seed_all(session, get_settings())
     settings = _enabled_settings(tmp_path)
     monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
-    adm = await _admin_login(session, client)
+    adm = await admin_login(session, client)
     admin_headers = {"Authorization": f"Bearer {adm}", "X-Tenant-Id": "default"}
     plain = await make_user("import_plain")
     r = await client.post(
@@ -174,7 +174,7 @@ async def test_get_missing_job(
     client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await seed_all(session, get_settings())
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     r = await client.get(
         "/system/document/imports/00000000-0000-7000-8000-000000000000",
         headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"},
@@ -193,7 +193,7 @@ async def test_import_uses_own_size_limit(
     )
     monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
     monkeypatch.setattr(rag_router_module, "get_settings", lambda: legacy)
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     r = await client.post(
         "/system/document/imports",
         headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"},
@@ -208,9 +208,173 @@ async def test_invalid_job_id_is_404(
 ) -> None:
     await seed_all(session, get_settings())
     monkeypatch.setattr(document_import_router, "get_settings", lambda: _enabled_settings(tmp_path))
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     bad = "/system/document/imports/not-a-uuid"
     assert (await client.get(bad, headers=headers)).status_code == 404
     assert (await client.post(f"{bad}/cancel", headers=headers)).status_code == 404
     assert (await client.post(f"{bad}/retry", headers=headers)).status_code == 404
+
+
+async def test_retry_reuses_source_and_creates_new_job(
+    client: AsyncClient, session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消后重试:复用保留源文件创建新 QUEUED 作业,原作业保持终态。"""
+    await seed_all(session, get_settings())
+    settings = _enabled_settings(tmp_path)
+    monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    payload = b"hello world\n\nsecond paragraph"
+    created = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("retry.txt", payload, "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    assert created.status_code == 202
+    old_id = created.json()["job_id"]
+    assert (
+        await client.post(f"/system/document/imports/{old_id}/cancel", headers=headers)
+    ).status_code == 200
+
+    retried = await client.post(f"/system/document/imports/{old_id}/retry", headers=headers)
+    assert retried.status_code == 202, retried.text
+    new_id = retried.json()["job_id"]
+    assert new_id != old_id
+
+    new_job = await client.get(f"/system/document/imports/{new_id}", headers=headers)
+    assert new_job.status_code == 200
+    body = new_job.json()
+    assert body["status"] == "QUEUED"
+    assert body["doc_name"] == "retry.txt"
+    old_job = await client.get(f"/system/document/imports/{old_id}", headers=headers)
+    assert old_job.json()["status"] == "CANCELLED"
+
+    # 源文件按新作业 id 重新落盘,内容与原始上传一致
+    from kongming.rag.document_imports import DocumentImportStorage
+
+    row = (
+        await session.execute(
+            text("SELECT source_path FROM rag.document_import_jobs WHERE id=:i"), {"i": new_id}
+        )
+    ).scalar_one()
+    assert row
+    assert await DocumentImportStorage(tmp_path).read_source(str(row)) == payload
+
+
+async def test_retry_rejects_non_terminal_missing_source_and_conflict(
+    client: AsyncClient, session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重试前置:活动作业 409、源文件缺失 400、同名活动作业 409。"""
+    await seed_all(session, get_settings())
+    settings = _enabled_settings(tmp_path)
+    monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+
+    active = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("a.txt", b"hello", "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    active_id = active.json()["job_id"]
+    not_terminal = await client.post(f"/system/document/imports/{active_id}/retry", headers=headers)
+    assert not_terminal.status_code == 409
+    assert not_terminal.json()["detail"] == "IMPORT_NOT_TERMINAL"
+
+    # 取消后源文件被人为删除 → 400 SOURCE_MISSING(不建新作业)
+    await client.post(f"/system/document/imports/{active_id}/cancel", headers=headers)
+    row = (
+        await session.execute(
+            text("SELECT source_path FROM rag.document_import_jobs WHERE id=:i"),
+            {"i": active_id},
+        )
+    ).scalar_one()
+    (tmp_path / str(row)).unlink()
+    missing = await client.post(f"/system/document/imports/{active_id}/retry", headers=headers)
+    assert missing.status_code == 400
+    assert missing.json()["detail"] == "SOURCE_MISSING"
+
+    # 同名活动作业占位 → 409(活动唯一索引冲突),不产生新作业;源文件仍在才走到建作业
+    keep = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("keep.txt", b"hello", "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    keep_id = keep.json()["job_id"]
+    await client.post(f"/system/document/imports/{keep_id}/cancel", headers=headers)
+    occupied = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("keep.txt", b"hello", "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    assert occupied.status_code == 202
+    conflict = await client.post(f"/system/document/imports/{keep_id}/retry", headers=headers)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "同一文档已有导入作业"
+
+
+async def test_retry_disabled_and_cross_tenant(
+    client: AsyncClient, session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重试开关与租户边界:未启用 400,另一租户 404 同形。"""
+    await seed_all(session, get_settings())
+    settings = _enabled_settings(tmp_path)
+    monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    created = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("b.txt", b"hello", "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    job_id = created.json()["job_id"]
+    await client.post(f"/system/document/imports/{job_id}/cancel", headers=headers)
+
+    other_tid = str(uuid.uuid4())
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_tenant (id, tenant_key, tenant_name)"
+            " VALUES (:i, 'other', '其他租户')"
+        ),
+        {"i": other_tid},
+    )
+    await session.commit()
+    admin_uid = get_settings().admin_subject
+    assert admin_uid
+    await _bind(session, "sys_user_tenant", admin_uid, other_tid)
+    denied = await client.post(
+        f"/system/document/imports/{job_id}/retry",
+        headers={"Authorization": f"Bearer {token}", "X-Tenant-Id": "other"},
+    )
+    assert denied.status_code == 404
+
+    disabled = get_settings().model_copy(update={"doc_import_enabled": False})
+    monkeypatch.setattr(document_import_router, "get_settings", lambda: disabled)
+    off = await client.post(f"/system/document/imports/{job_id}/retry", headers=headers)
+    assert off.status_code == 400
+    assert off.json()["detail"] == "DOC_IMPORT_DISABLED"
+
+
+async def test_import_rejects_section_separator_in_name(
+    client: AsyncClient, session: AsyncSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """异步导入同样拒含「 §」的文档名(与同步上传同口径)。"""
+    await seed_all(session, get_settings())
+    settings = _enabled_settings(tmp_path)
+    monkeypatch.setattr(document_import_router, "get_settings", lambda: settings)
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    r = await client.post(
+        "/system/document/imports",
+        headers=headers,
+        files={"file": ("A § B.txt", b"hello", "text/plain")},
+        data={"datasource_key": "default"},
+    )
+    assert r.status_code == 400
+    assert "§" in r.json()["detail"]

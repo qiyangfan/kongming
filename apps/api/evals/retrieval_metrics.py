@@ -20,10 +20,13 @@ def gold_parent_keys(doc_chunks: list[Chunk], doc_name: str, snippets: list[str]
     parents = [c for c in doc_chunks if c.get("level") == "PARENT"]
     keys: set[GoldKey] = set()
     for s in snippets:
-        hit = next((p for p in parents if s in str(p.get("content", ""))), None)
-        if hit is None:
+        hits = [p for p in parents if s in str(p.get("content", ""))]
+        if not hits:
             raise ValueError(f"{doc_name}: 片段未落入任何父块: {s[:30]!r}")
-        keys.add((doc_name, int(cast("int", hit["seq"]))))
+        if len(hits) > 1:
+            # 命中多个父块时映射不唯一,静默取首个会让 gold 指向任意一块
+            raise ValueError(f"{doc_name}: 片段命中 {len(hits)} 个父块: {s[:30]!r}")
+        keys.add((doc_name, int(cast("int", hits[0]["seq"]))))
     return keys
 
 

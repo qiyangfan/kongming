@@ -99,14 +99,14 @@ async def test_upload_and_idempotent(client: AsyncClient, session: AsyncSession)
 
 async def test_document_upload_uses_binary_limit_for_pdf() -> None:
     """PDF/DOCX 走二进制分档;不能因扩展名比较漏点号退回文本 1MB 上限。"""
-    from kongming.rag.router import _read_doc_upload
+    from kongming.rag.doc_upload import read_doc_upload
 
     settings = get_settings()
     if settings.rag_binary_upload_max_bytes <= settings.rag_text_upload_max_bytes:
         pytest.skip("当前配置未把二进制上限设得高于文本上限")
     payload = b"%PDF-1.4" + b"0" * (settings.rag_text_upload_max_bytes + 1)
     upload = UploadFile(file=io.BytesIO(payload), filename="large.pdf")
-    doc_name, content = await _read_doc_upload(upload)
+    doc_name, content = await read_doc_upload(upload)
     assert doc_name == "large.pdf"
     assert len(content) == len(payload)
 
@@ -167,3 +167,18 @@ async def test_retrieve_doc_hints_isolated(client: AsyncClient, session: AsyncSe
     assert body["doc_hints"], "全文路应确定性命中 return/policy"
     assert body["doc_hints"][0]["source_ref"].startswith("policy.md §")
     assert "schema_hint" in body  # schema 通道独立(可为空)
+
+
+async def test_upload_rejects_section_separator_in_name(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """文档名含「 §」会被 source_ref 反解截断,入口直接拒(400)。"""
+    token = await _admin(client, session)
+    r = await client.post(
+        "/system/document/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("A § B.md", b"# x\n\nbody", "text/markdown")},
+        data={"datasource_key": "default"},
+    )
+    assert r.status_code == 400
+    assert "§" in r.json()["detail"]

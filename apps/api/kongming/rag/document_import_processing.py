@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import httpx
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.config import get_settings
@@ -37,6 +38,14 @@ log = logging.getLogger(__name__)
 
 _PAGE_DPI = 150
 _EMBED_BATCH = 64
+
+# 进程内正在处理的作业 id:停滞回收据此排除,避免误杀长时间无进展更新的正常作业
+_live_job_ids: set[str] = set()
+
+
+def live_import_job_ids() -> frozenset[str]:
+    """进程内正在处理的导入作业 id(停滞回收的排除集)。"""
+    return frozenset(_live_job_ids)
 
 
 class ImportProcessingError(Exception):
@@ -332,7 +341,10 @@ async def _on_page_progress(repo: DocumentImportRepo, job_id: str, total: int, d
     """进度回调:取消/删除后返回 False,触发 worker 中止。"""
     if not await repo.update_progress(job_id=job_id, pages_total=total, pages_done=done):
         return False
-    return await repo.status(job_id) != CANCELLED
+    status = await repo.status(job_id)
+    # 读事务到此结束:后续视觉抽取/向量化是长出站,不能整段占住池连接
+    await repo.rollback()
+    return status != CANCELLED
 
 
 async def _preflight_budget(
@@ -346,13 +358,22 @@ async def _preflight_budget(
 
 
 async def _is_running(repo: DocumentImportRepo, job_id: str) -> bool:
-    return await repo.status(job_id) == "RUNNING"
+    """作业是否仍在 RUNNING;读后结束事务,后续长出站不占池连接。"""
+    status = await repo.status(job_id)
+    await repo.rollback()
+    return status == "RUNNING"
 
 
 async def _find_imported_document(
     session: AsyncSession, *, ts_config: str, job: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """同名文档已是本次内容/解析档/版本时返回该行,否则 None。"""
+    """同名文档已是本次内容/解析档/版本时返回该行(幂等跳过),否则 None。
+
+    只认异步导入写出的文档:同步上传的 content_hash 取解析后文本且不写
+    parser_version,两种入库方式的 hash 口径不同,跨方式比较必然不相等。这里用
+    parser_version 对齐把「不跨方式比较」写成显式条件,避免日后统一 hash
+    口径时误把同步文档当同内容而跳过处理(那样会丢掉页级数据)。
+    """
     existing = await SqlDocumentRepo(session, ts_config=ts_config).find_by_name(
         tenant_id=str(job["tenant_id"]),
         datasource_key=str(job["datasource_key"]),
@@ -380,6 +401,31 @@ def _page_rows(pages: list[dict[str, Any]], job_id: str) -> list[dict[str, objec
         }
         for p in pages
     ]
+
+
+async def _ensure_entity_job(
+    session: AsyncSession,
+    *,
+    ts_config: str,
+    tenant_id: str,
+    datasource_key: str,
+    document_id: str,
+) -> None:
+    """抽取端点已配置时补登记缺失的作业行(失败不阻断导入)。
+
+    用于幂等跳过的重复导入:已有实体行的文档不会被重排,只补从未抽过的文档。"""
+    from kongming.rag.entity_extract import build_doc_entity_extractor
+
+    if build_doc_entity_extractor() is None:
+        return
+    try:
+        await SqlDocumentRepo(session, ts_config=ts_config).ensure_entity_job(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            document_id=document_id,
+        )
+    except Exception:
+        log.warning("实体抽取作业补登记失败(导入不阻断)", exc_info=True)
 
 
 async def _finalize_import(  # pylint: disable=too-many-arguments
@@ -412,6 +458,18 @@ async def _finalize_import(  # pylint: disable=too-many-arguments
         parser_version=PAGE_PARSER_VERSION,
         commit=False,
     )
+    # 实体抽取转后台:作业与文档同事务登记,导入成功即返回
+    from kongming.rag.entity_extract import build_doc_entity_extractor
+
+    if build_doc_entity_extractor() is not None:
+        try:
+            await SqlDocumentRepo(session, ts_config=ts_config).enqueue_entity_job(
+                tenant_id=str(job["tenant_id"]),
+                datasource_key=str(job["datasource_key"]),
+                document_id=document_id,
+            )
+        except Exception:
+            log.warning("实体抽取作业登记失败(导入不阻断)", exc_info=True)
     if await repo.mark_succeeded(job_id=job_id, document_id=document_id, commit=False):
         await session.commit()
         return document_id
@@ -425,6 +483,20 @@ async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态�
     job: dict[str, Any],
 ) -> None:
     """处理已领取作业:逐页→embedding→原子替换→终态;失败 rollback 后落错误码。"""
+    job_id = str(job["id"])
+    _live_job_ids.add(job_id)
+    try:
+        await _process_claimed_body(session, repo, job)
+    finally:
+        _live_job_ids.discard(job_id)
+
+
+async def _process_claimed_body(  # pylint: disable=too-many-locals  # 作业终态编排
+    session: AsyncSession,
+    repo: DocumentImportRepo,
+    job: dict[str, Any],
+) -> None:
+    """已领取作业的处理主体(登记/注销活跃集合由 _process_claimed 收口)。"""
     job_id = str(job["id"])
     settings = get_settings()
     storage = DocumentImportStorage(Path(settings.doc_import_storage_dir))
@@ -458,6 +530,15 @@ async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态�
                 provider="agent",
                 model=model or "text",
                 parser_version=PAGE_PARSER_VERSION,
+            )
+            # 幂等跳过同样要补登记抽取作业:抽取端点晚于首次导入开启时,该文档
+            # 否则永远没有作业行(只补缺失行,已有状态不重排)
+            await _ensure_entity_job(
+                session,
+                ts_config=settings.rag_fulltext_ts_config,
+                tenant_id=tenant_id,
+                datasource_key=str(job["datasource_key"]),
+                document_id=str(existing["id"]),
             )
             await repo.mark_succeeded(job_id=job_id, document_id=str(existing["id"]))
             return
@@ -497,6 +578,12 @@ async def _process_claimed(  # pylint: disable=too-many-locals  # 作业终态�
     except ImportProcessingError as e:
         await session.rollback()
         await repo.mark_failed(job_id=job_id, error_code=e.code, error_message=e.message)
+    except IntegrityError:
+        # 同名文档并发冲突(与同步上传 409 同语义):给可识别错误码,便于管理台提示重试
+        await session.rollback()
+        await repo.mark_failed(
+            job_id=job_id, error_code="DOC_NAME_CONFLICT", error_message="同名文档并发冲突,请重试"
+        )
     except Exception:
         await session.rollback()
         log.exception("文档导入作业失败 job=%s", job_id)

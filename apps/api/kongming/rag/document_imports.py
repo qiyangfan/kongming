@@ -8,7 +8,7 @@ INTERRUPTED)只在本模块收口。源文件路径由 tenant/job UUID 派生,�
 import asyncio
 import contextlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +41,10 @@ class DocumentImportRepo:
 
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
+
+    async def rollback(self) -> None:
+        """结束当前读事务(长出站前调用,避免整段占住池连接)。"""
+        await self._s.rollback()
 
     async def create_job(
         self,
@@ -106,20 +110,6 @@ class DocumentImportRepo:
                         " WHERE id=:i AND tenant_id=:t AND datasource_key=:d"
                     ),
                     {"i": job_id, "t": tenant_id, "d": datasource_key},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        return None if row is None else dict(row)
-
-    async def get_job_unscoped(self, job_id: str) -> dict[str, Any] | None:
-        """worker 按 job_id 读取(不对外;租户字段随行返回供后续校验)。"""
-        row = (
-            (
-                await self._s.execute(
-                    text("SELECT * FROM rag.document_import_jobs WHERE id=:i"),
-                    {"i": job_id},
                 )
             )
             .mappings()
@@ -316,6 +306,53 @@ class DocumentImportRepo:
         )
         await self._s.commit()
         return len(rows)
+
+    async def reclaim_stale_running(
+        self, *, stale_minutes: int, live_ids: Collection[str] = ()
+    ) -> list[str]:
+        """回收长时间无进展的 RUNNING 作业,返回被回收的作业 id。
+
+        导入按页刷新 updated_at,超过阈值即判定无人认领(worker 任务被取消或异常
+        退出后,行会一直停在 RUNNING 直到下次重启,并占住同名活动作业唯一索引)。
+        调用方传入进程内仍在处理的作业 id 排除,避免误杀长时间 embedding 的正常作业。
+        """
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id FROM rag.document_import_jobs"
+                        " WHERE status='RUNNING'"
+                        "   AND updated_at < now() - (:m * interval '1 minute')"
+                    ),
+                    {"m": stale_minutes},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        live = {str(job_id) for job_id in live_ids}
+        targets = [row for row in rows if str(row) not in live]
+        if not targets:
+            return []
+        reclaimed = (
+            (
+                await self._s.execute(
+                    text(
+                        "UPDATE rag.document_import_jobs"
+                        " SET status='FAILED', error_code='INTERRUPTED',"
+                        "     error_message='长时间无进展,已回收,可重试',"
+                        "     finished_at=now(), updated_at=now()"
+                        " WHERE status='RUNNING' AND id = ANY(:ids)"
+                        " RETURNING id"
+                    ),
+                    {"ids": targets},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        await self._s.commit()
+        return [str(job_id) for job_id in reclaimed]
 
     async def fail_queued_without_source(self, *, older_than_sec: int = 0) -> int:
         """收敛源文件路径未写入的 QUEUED 作业;older_than_sec=0 表示启动全量清理。"""

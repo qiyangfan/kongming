@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,13 +16,13 @@ from kongming.config import get_settings
 from kongming.db import get_session
 from kongming.rag.dependencies import get_rag_service_dep
 from kongming.rag.doc_scope import assert_doc_datasource, doc_tenant
+from kongming.rag.doc_upload import read_doc_upload
 from kongming.rag.document_imports import (
     PARSER_PROFILES,
     DocumentImportRepo,
     DocumentImportStorage,
     ImportConflict,
 )
-from kongming.rag.router import _read_doc_upload
 
 router = APIRouter(prefix="/system/document", tags=["document"])
 
@@ -99,10 +99,11 @@ async def create_import(  # pylint: disable=too-many-locals  # 请求字段与�
         raise HTTPException(status_code=400, detail="DOC_IMPORT_DISABLED") from None
     if parse_profile not in PARSER_PROFILES:
         raise HTTPException(status_code=400, detail="INVALID_PARSE_PROFILE") from None
-    doc_name, content = await _read_doc_upload(file, max_bytes=settings.doc_import_max_bytes)
+    # 先复核租户绑定与数据源,再读满文件(与同步上传同序;避免未授权先吃内存)
     svc = get_rag_service_dep(session)
     tid = await doc_tenant(session, svc, user.user_id, x_tenant_id)
     await assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
+    doc_name, content = await read_doc_upload(file, max_bytes=settings.doc_import_max_bytes)
     repo = DocumentImportRepo(session)
     try:
         job = await repo.create_job(
@@ -141,19 +142,19 @@ async def list_imports(
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     datasource_key: str = "default",
-    limit: int = 50,
-    offset: int = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[ImportJobOut]:
-    """按数据源列作业(管理台轮询列表)。"""
+    """按数据源列作业(管理台轮询列表);越界分页参数按 422 拒绝,不静默钳制。"""
     svc = get_rag_service_dep(session)
     tid = await doc_tenant(session, svc, user.user_id, x_tenant_id)
     await assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
     rows = await DocumentImportRepo(session).list_jobs(
         tenant_id=tid,
         datasource_key=datasource_key,
-        limit=min(max(limit, 1), 200),
-        offset=max(offset, 0),
+        limit=limit,
+        offset=offset,
     )
     return [_job_out(r) for r in rows]
 

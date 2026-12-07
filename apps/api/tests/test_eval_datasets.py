@@ -11,6 +11,13 @@ from typing import Any, cast
 import pytest
 import yaml
 
+from evals.retrieval_dataset import (
+    DEFAULT_CATEGORIES,
+    DatasetInvalid,
+    check_dataset,
+    expected_categories,
+    min_macro_recall,
+)
 from kongming.feedback.models import extract_table_names
 from kongming.rag.chunker import chunk_document
 
@@ -50,6 +57,10 @@ def _parents(text: str, doc: str) -> list[dict[str, Any]]:
         "retrieval_scale.yaml",
         "retrieval_scale_v1.yaml",
         "k8s_eval.yaml",
+        "ntsb_eval.yaml",
+        "retrieval_linkage.yaml",
+        "retrieval_linkage_answer.yaml",
+        "retrieval_linkage_calibration.yaml",
     ],
 )
 def test_gold_snippets_hit_exactly_one_parent(name: str) -> None:
@@ -66,14 +77,32 @@ def test_gold_snippets_hit_exactly_one_parent(name: str) -> None:
 
 
 def test_retrieval_eval_dataset_gates() -> None:
-    """跳型覆盖、题量与多跳下限(与评测运行时自检同值)。"""
+    """跳型覆盖、题量与多跳下限(与评测运行时自检同源)。"""
     cfg = _dataset(_RETRIEVAL / "retrieval_eval.yaml")
     questions = _questions(_RETRIEVAL / "retrieval_eval.yaml")
-    categories = {str(q["category"]) for q in questions}
-    assert {"single_hop", "multi_hop_doc", "multi_hop_cross"} <= categories
-    assert len(questions) >= int(cfg["min_questions"])
-    multihop = [q for q in questions if str(q["category"]).startswith("multi_hop")]
-    assert len(multihop) >= int(cfg["min_multihop"])
+    check_dataset(cfg, questions)
+    assert expected_categories(cfg) == DEFAULT_CATEGORIES
+
+
+def test_declared_categories_allow_subset() -> None:
+    """外部基准声明其实际覆盖的跳型子集时,自检按声明校验。"""
+    cfg = {"expect_categories": ["multi_hop_cross"], "min_questions": 2, "min_multihop": 2}
+    check_dataset(cfg, [{"category": "multi_hop_cross"}, {"category": "multi_hop_cross"}])
+
+
+def test_undeclared_categories_still_require_three() -> None:
+    with pytest.raises(DatasetInvalid, match="缺跳型"):
+        check_dataset({"min_questions": 1, "min_multihop": 1}, [{"category": "multi_hop_cross"}])
+
+
+def test_empty_declared_categories_rejected() -> None:
+    with pytest.raises(DatasetInvalid, match="非空字符串列表"):
+        check_dataset({"expect_categories": []}, [{"category": "single_hop"}])
+
+
+def test_min_macro_recall_defaults_and_override() -> None:
+    assert min_macro_recall({}) == 0.5
+    assert min_macro_recall({"min_macro_recall": 0.2}) == 0.2
 
 
 def test_bm25_dataset_gates_and_subtypes() -> None:
@@ -98,17 +127,11 @@ def test_bm25_dataset_gates_and_subtypes() -> None:
 def _scale_gate_problems(name: str) -> list[str]:
     cfg = _dataset(_RETRIEVAL / name)
     questions = _questions(_RETRIEVAL / name)
-    problems: list[str] = []
-    categories = {str(q["category"]) for q in questions}
-    missing = {"single_hop", "multi_hop_doc", "multi_hop_cross"} - categories
-    if missing:
-        problems.append(f"缺跳型 {missing}")
-    if len(questions) < int(cfg["min_questions"]):
-        problems.append(f"题量 {len(questions)} < {cfg['min_questions']}")
-    multihop = [q for q in questions if str(q["category"]).startswith("multi_hop")]
-    if len(multihop) < int(cfg["min_multihop"]):
-        problems.append(f"多跳 {len(multihop)} < {cfg['min_multihop']}")
-    return problems
+    try:
+        check_dataset(cfg, questions)
+    except DatasetInvalid as e:
+        return [str(e)]
+    return []
 
 
 @pytest.mark.parametrize("name", ["retrieval_scale.yaml", "retrieval_scale_v1.yaml"])

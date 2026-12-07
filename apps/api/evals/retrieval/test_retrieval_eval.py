@@ -6,6 +6,8 @@ pytest evals/retrieval -m retrieval(评估环境显式触发;缺凭证由父 con
 基线口径:RETRIEVAL_EVAL 行进 README 基线表,红线=macro Recall@5 劣化 ≥5pp。
 `KM_EVAL_RETRIEVAL_DATASET` 可指定题集文件(真实语料按同形态指向自有 dataset);
 逐题输出附 `paths=` 逐路父块级 Recall@k,用于归因哪一路贡献/丢失。
+题集可用 expect_categories / min_questions / min_multihop / min_macro_recall 声明
+期望(缺省三类跳型与 0.5 坏档闸),外部基准按其实际覆盖的跳型声明。
 """
 # pyright: reportPrivateUsage=false
 
@@ -18,6 +20,14 @@ import pytest
 import yaml
 from conftest import API_BASE, _login
 
+from evals.retrieval_dataset import (
+    DatasetInvalid,
+    check_dataset,
+    min_macro_recall,
+)
+from evals.retrieval_dataset import (
+    top_k as _declared_top_k,
+)
 from evals.retrieval_metrics import (
     full_hop_coverage,
     gold_parent_keys,
@@ -29,7 +39,10 @@ from kongming.rag.chunker import chunk_document
 pytestmark = [pytest.mark.retrieval]
 
 RETR_DIR = Path(__file__).parent
-_REQUIRED_CATEGORIES = {"single_hop", "multi_hop_doc", "multi_hop_cross"}
+# 抽取作业未清空时图路径停用(部分索引不做跨文档桥接):此时的召回与基线不可比,
+# 显式失败而非记一个降质数字;no_anchor(该数据源无锚点角色实体)属稳定形态,
+# entity_disabled 属消融形态,两者照常记录
+_INDEX_NOT_READY_STATE = "off:jobs_pending"
 
 
 def _load_dataset() -> dict[str, Any]:
@@ -42,15 +55,11 @@ def _load_dataset() -> dict[str, Any]:
 
 
 def _check_dataset(cfg: dict[str, Any], questions: list[dict[str, Any]]) -> None:
-    """评测集自检:题量/多跳下限 + 跳型覆盖(retrieval-eval spec)。"""
-    categories = {str(q["category"]) for q in questions}
-    if not _REQUIRED_CATEGORIES.issubset(categories):
-        raise pytest.UsageError(f"评测集缺跳型: {_REQUIRED_CATEGORIES - categories}")
-    multihop = [q for q in questions if str(q["category"]).startswith("multi_hop")]
-    if len(questions) < int(cfg.get("min_questions", 12)):
-        raise pytest.UsageError(f"题量低于下限({cfg.get('min_questions')})")
-    if len(multihop) < int(cfg.get("min_multihop", 5)):
-        raise pytest.UsageError(f"多跳题数低于下限({cfg.get('min_multihop')})")
+    """评测集自检:题量/多跳下限 + 跳型覆盖(retrieval-eval spec);不满足即拒启动。"""
+    try:
+        check_dataset(cfg, questions)
+    except DatasetInvalid as e:
+        raise pytest.UsageError(str(e)) from e
 
 
 def _map_gold(
@@ -65,7 +74,12 @@ def _map_gold(
             if doc_name not in texts:
                 raise pytest.UsageError(f"{q['id']}: gold 文档不在语料: {doc_name}")
             snippets = [str(s) for s in cast("list[Any]", g["snippets"])]
-            gold |= gold_parent_keys(chunk_document(doc_name, texts[doc_name]), doc_name, snippets)
+            try:
+                gold |= gold_parent_keys(
+                    chunk_document(doc_name, texts[doc_name]), doc_name, snippets
+                )
+            except ValueError as e:
+                raise pytest.UsageError(f"{q['id']}: {e}") from e
         gold_by_id[str(q["id"])] = gold
     return gold_by_id
 
@@ -85,23 +99,6 @@ async def _upload_corpus(
         assert r.status_code == 200, f"{name}: 语料上传失败 {r.status_code} {r.text[:200]}"
         doc_ids.append(str(r.json()["doc_id"]))
     return doc_ids
-
-
-async def _enrich_corpus(c: httpx.AsyncClient, doc_ids: list[str], headers: dict[str, str]) -> bool:
-    """实体形态自发现:服务端启用实体抽取时对语料补抽(覆盖式);
-    400 DOC_ENTITY_DISABLED=实体关形态,静默跳过(开关态进输出行)。"""
-    if os.environ.get("KM_EVAL_SKIP_ENRICH") == "1":
-        # 消融组复用同一份已回填索引;仍按实体开启形态报告
-        print("[retrieval] enrich skipped (KM_EVAL_SKIP_ENRICH=1)", flush=True)
-        return True
-    entity_mode = False
-    for doc_id in doc_ids:
-        er = await c.post(f"/system/document/documents/{doc_id}/enrich", headers=headers)
-        if er.status_code == 200:
-            entity_mode = True
-        elif er.status_code != 400 or er.json().get("detail") != "DOC_ENTITY_DISABLED":
-            raise AssertionError(f"enrich 非预期失败 {er.status_code} {er.text[:150]}")
-    return entity_mode
 
 
 async def _parent_keys(
@@ -136,7 +133,7 @@ async def _probe_question(
     top_k: int,
     gold_by_id: dict[str, set[tuple[str, int]]],
     parent_keys: dict[str, tuple[str, int]],
-) -> tuple[str, str, float, bool, list[str], str | None, dict[str, float]]:
+) -> tuple[str, str, float, bool, list[str], str | None, dict[str, float], str]:
     """单题检索试跑评分;环境异常/非 200 记入该行错误列,不抛出。
 
     末位为逐路父块级 Recall@k(路名→值;实体路未启用时无该键)。"""
@@ -152,8 +149,10 @@ async def _probe_question(
             },
         )
         if r.status_code != 200:
-            return (qid, str(q["category"]), 0.0, False, [], f"HTTP {r.status_code}", {})
+            return (qid, str(q["category"]), 0.0, False, [], f"HTTP {r.status_code}", {}, "")
         body = cast("dict[str, Any]", r.json())
+        graph = cast("dict[str, Any]", body.get("entity_graph") or {})
+        graph_state = f"{'on' if graph.get('active') else 'off'}:{graph.get('reason', '')}"
         ranked = [(str(p["doc_name"]), int(p["seq"])) for p in body["parents"]]
         gold = gold_by_id[qid]
         rec = recall_at_k(gold, ranked, top_k)
@@ -168,9 +167,9 @@ async def _probe_question(
                 if key is not None and key not in ordered:
                     ordered.append(key)
             route_rec[name] = recall_at_k(gold, ordered, top_k)
-        return (qid, str(q["category"]), rec, fh, missing, None, route_rec)
+        return (qid, str(q["category"]), rec, fh, missing, None, route_rec, graph_state)
     except Exception as e:  # noqa: BLE001  # 单题环境异常不中断整层
-        return (qid, str(q["category"]), 0.0, False, [], repr(e)[:120], {})
+        return (qid, str(q["category"]), 0.0, False, [], repr(e)[:120], {}, "")
 
 
 async def test_retrieval_quality_report() -> None:
@@ -179,7 +178,7 @@ async def test_retrieval_quality_report() -> None:
     questions = cast("list[dict[str, Any]]", ds["questions"])
     tenant = str(cfg["tenant"])
     dsk = str(cfg["datasource_key"])
-    top_k = int(cfg.get("top_k", 5))
+    top_k = _declared_top_k(cfg)
 
     _check_dataset(cfg, questions)
 
@@ -193,8 +192,7 @@ async def test_retrieval_quality_report() -> None:
     if tenant != "default":
         headers["X-Tenant-Id"] = tenant
     async with httpx.AsyncClient(base_url=API_BASE, timeout=120.0) as c:
-        doc_ids = await _upload_corpus(c, texts, headers, dsk)
-        entity_mode = await _enrich_corpus(c, doc_ids, headers)
+        await _upload_corpus(c, texts, headers, dsk)
         parent_keys = await _parent_keys(c, headers, dsk)
 
         # 逐题试跑评分(单题失败不中断:先记异常,末尾统一报告)
@@ -205,7 +203,7 @@ async def test_retrieval_quality_report() -> None:
 
     macro_rec = macro([r[2] for r in rows])
     hop_rate = (sum(1 for r in rows if r[3]) / len(rows)) if rows else 0.0
-    for qid, cat, rec, fh, missing, err, route_rec in rows:
+    for qid, cat, rec, fh, missing, err, route_rec, _graph in rows:
         mark = err or f"missing={missing}" if (missing or err) else "hit-all"
         routes = "/".join(f"{name}:{value:.2f}" for name, value in sorted(route_rec.items()))
         print(
@@ -226,12 +224,20 @@ async def test_retrieval_quality_report() -> None:
     )
     print(
         f"RETRIEVAL_EVAL macro_recall@{top_k}={macro_rec:.3f} "
-        f"full_hop_rate={hop_rate:.3f} n={len(rows)} entity={'on' if entity_mode else 'off'}"
+        f"full_hop_rate={hop_rate:.3f} n={len(rows)}"
     )
     if route_line:
         print(f"RETRIEVAL_EVAL_ROUTES {route_line}")
     # 回归闸:macro Recall@k 下限(链路坏档如向量路死亡/语料失配必破;
-    # 语料扩容后单题零命中属合法基线形态,闸门只拦系统性坏档)
+    # 语料扩容后单题零命中属合法基线形态,闸门只拦系统性坏档;下限可由题集声明)
+    graph_states = sorted({r[7] for r in rows if r[7]})
+    if graph_states:
+        print(f"RETRIEVAL_EVAL_GRAPH {' '.join(graph_states)}")
     env_errs = [r[0] for r in rows if r[5] is not None]
     assert not env_errs, f"试跑环境异常题: {env_errs}"
-    assert macro_rec >= 0.5, f"macro Recall@{top_k}={macro_rec:.3f} 低于坏档闸 0.5,检索链路异常"
+    pending = sorted({r[7] for r in rows if r[7] == _INDEX_NOT_READY_STATE})
+    assert not pending, "实体抽取作业未清空,图路径停用;等 worker 抽完再跑(否则与基线不可比)"
+    floor = min_macro_recall(cfg)
+    assert macro_rec >= floor, (
+        f"macro Recall@{top_k}={macro_rec:.3f} 低于坏档闸 {floor},检索链路异常"
+    )

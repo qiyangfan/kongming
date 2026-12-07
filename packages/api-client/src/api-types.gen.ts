@@ -991,7 +991,9 @@ export interface paths {
          * @description 既有文档实体覆盖式补抽(先清后抽;免重传文件)。
          *
          *     部署未启用实体抽取时 400 DOC_ENTITY_DISABLED(与能力未开启不可区分
-         *     的显式拒绝);抽取失败降级无实体(200 entities=0),不报错。
+         *     的显式拒绝);抽取失败 502 DOC_ENTITY_FAILED、本地落库失败 500
+         *     DOC_ENTITY_PERSIST_FAILED,两者都保留排队作业——失败若也报 200 entities=0,
+         *     既与「文档确实没有实体」同形,又会清掉排队作业让该文档再无抽取机会。
          */
         post: operations["enrich_doc_system_document_documents__doc_id__enrich_post"];
         delete?: never;
@@ -1046,7 +1048,7 @@ export interface paths {
         };
         /**
          * List Imports
-         * @description 按数据源列作业(管理台轮询列表)。
+         * @description 按数据源列作业(管理台轮询列表);越界分页参数按 422 拒绝,不静默钳制。
          */
         get: operations["list_imports_system_document_imports_get"];
         put?: never;
@@ -6446,10 +6448,11 @@ export interface components {
         /**
          * RetrievalProbeEntityGraphOut
          * @description 实体图门禁/邻居观测;neighbor 路命中分=共享实体数。
+         *
+         *     seed_entity_names=种子文档锚点实体(规范形),bridge_docs=邻居候选涉及的文档名;
+         *     两者有界(至多 20 条),用于排查「为什么这份文档被桥接进来」。
          */
         RetrievalProbeEntityGraphOut: {
-            /** Switch */
-            switch: boolean;
             /** Active */
             active: boolean;
             /** Reason */
@@ -6478,6 +6481,16 @@ export interface components {
              * @default false
              */
             truncated: boolean;
+            /**
+             * Seed Entity Names
+             * @default []
+             */
+            seed_entity_names: string[];
+            /**
+             * Bridge Docs
+             * @default []
+             */
+            bridge_docs: string[];
         };
         /** RetrievalProbeFusedOut */
         RetrievalProbeFusedOut: {
@@ -10406,6 +10419,8 @@ export interface operations {
         parameters: {
             query?: {
                 datasource_key?: string;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 "x-tenant-id"?: string | null;
@@ -10571,7 +10586,10 @@ export interface operations {
     };
     list_doc_chunks_system_document_documents__doc_id__chunks_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
             header?: {
                 "x-tenant-id"?: string | null;
             };
