@@ -50,7 +50,7 @@ jobs:
           fi
           FILES=$(git diff --name-only "${BASE}...HEAD")
           echo "$FILES"
-          match() { echo "$FILES" | grep -Eq "$1" && echo true || echo false; }
+          match() { grep -Eq "$1" <<< "$FILES" && echo true || echo false; }
           {
             echo "api=$(match '(^apps/api/|^packages/liannu/|^contracts/|^infra/|^scripts/|^Makefile$|^\.env\.example$|^\.github/workflows/ci\.yml$)')"
             echo "agent=$(match '(^apps/agent/|^packages/liannu/|^\.github/workflows/ci\.yml$)')"

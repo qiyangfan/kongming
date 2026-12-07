@@ -58,7 +58,7 @@ jobs:
           docker compose -f infra/docker-compose.yml up -d postgres redis
           # 等健康
           for _ in $(seq 1 30); do
-            docker compose -f infra/docker-compose.yml ps postgres | grep -q healthy && break
+            grep -q healthy < <(docker compose -f infra/docker-compose.yml ps postgres) && break
             sleep 2
           done
 
