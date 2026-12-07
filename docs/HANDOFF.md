@@ -8,7 +8,7 @@
 
 ### 门禁与工具
 
-- API 全量 2161 passed / 10 skipped(覆盖率 78.25%)、agent 全量 878 passed
+- API 全量 2161 passed / 10 skipped(覆盖率 78.26%)、agent 全量 878 passed
   (覆盖率 88.16%);ruff/pyright/mypy/pylint/import-linter/deptry 全绿;
   `openspec validate --all --strict` 63/63(CLI 未全局安装,用
   `npx --yes @fission-ai/openspec@latest`)。契约产物由 `make contracts` 产出并入库,
