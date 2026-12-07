@@ -404,9 +404,12 @@ class RetrievalProbeParentOut(BaseModel):
 
 
 class RetrievalProbeEntityGraphOut(BaseModel):
-    """实体图门禁/邻居观测;neighbor 路命中分=共享实体数。"""
+    """实体图门禁/邻居观测;neighbor 路命中分=共享实体数。
 
-    switch: bool
+    seed_entity_names=种子文档锚点实体(规范形),bridge_docs=邻居候选涉及的文档名;
+    两者有界(至多 20 条),用于排查「为什么这份文档被桥接进来」。
+    """
+
     active: bool
     reason: str
     coverage: dict[str, int | float]
@@ -414,6 +417,8 @@ class RetrievalProbeEntityGraphOut(BaseModel):
     seed_entities: int = 0
     candidates: int = 0
     truncated: bool = False
+    seed_entity_names: list[str] = []
+    bridge_docs: list[str] = []
 
 
 class RetrievalProbeOut(BaseModel):

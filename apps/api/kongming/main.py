@@ -265,6 +265,63 @@ async def _recover_doc_imports() -> None:
         log.info("启动扫描:%d 个无源文件的 QUEUED 文档导入作业标记 FAILED", m)
 
 
+async def _recover_entity_jobs() -> None:
+    """启动扫描:上个进程中断的 RUNNING 实体抽取作业回到 QUEUED 重领。
+
+    单进程前提:多副本或滚动重启窗口内并存的新旧进程会把对方在跑的作业回队
+    重抽;部署形态为单 uvicorn 进程(见 infra/api.Dockerfile)。"""
+    from kongming.rag.documents_repo import SqlDocumentRepo
+
+    async with get_sessionmaker()() as s:
+        repo = SqlDocumentRepo(s, ts_config=get_settings().rag_fulltext_ts_config)
+        n = await repo.recover_running_entity_jobs()
+        await s.commit()
+    if n:
+        log.info("启动扫描:%d 个滞留 RUNNING 的文档实体抽取作业回队", n)
+
+
+# 陈旧 RUNNING 作业回收:间隔与阈值(作业不心跳,阈值取保守值)
+_STALE_RECLAIM_INTERVAL = 300
+_STALE_RUNNING_MINUTES = 60
+# 导入作业按页刷新 updated_at,阈值同实体作业;进程内活跃作业由回收方排除
+_IMPORT_STALE_RUNNING_MINUTES = 60
+
+
+async def _doc_entity_worker() -> None:
+    """实体抽取 worker 循环:领取 QUEUED 作业;空闲轮询,异常不退出。
+
+    每隔 _STALE_RECLAIM_INTERVAL 秒回收一次长时间停在 RUNNING 的作业(进程内任务
+    被取消/连接失效会留下无人认领的行,门禁会因此长期停用该数据源的图路径)。"""
+    import time
+
+    from kongming.db import get_sessionmaker
+    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.entity_jobs import live_entity_job_ids, process_next_entity_job
+
+    last_reclaim = time.monotonic()
+    while True:
+        try:
+            if time.monotonic() - last_reclaim >= _STALE_RECLAIM_INTERVAL:
+                last_reclaim = time.monotonic()
+                async with get_sessionmaker()() as session:
+                    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+                    reclaimed = await repo.reclaim_stale_entity_jobs(
+                        stale_minutes=_STALE_RUNNING_MINUTES,
+                        live_ids=live_entity_job_ids(),
+                    )
+                    await session.commit()
+                if reclaimed:
+                    log.warning("回收 %d 个陈旧 RUNNING 实体作业", reclaimed)
+            processed = await process_next_entity_job()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("文档实体抽取 worker 异常(下轮重试)")
+            processed = False
+        if not processed:
+            await asyncio.sleep(2)
+
+
 async def _doc_import_worker() -> None:
     """有界 worker 循环:领取 QUEUED 作业处理;空闲轮询,异常不退出。"""
     from kongming.rag.document_import_processing import process_next_import
@@ -283,6 +340,7 @@ async def _doc_import_worker() -> None:
 
 async def _doc_import_cleanup_loop() -> None:
     """源文件保留期清理循环;独立短会话,失败下轮重试。"""
+    from kongming.rag.document_import_processing import live_import_job_ids
     from kongming.rag.document_imports import (
         DocumentImportRepo,
         DocumentImportStorage,
@@ -301,10 +359,16 @@ async def _doc_import_cleanup_loop() -> None:
                     retention_sec=settings.doc_import_retention_sec,
                 )
                 stale = await repo.fail_queued_without_source(older_than_sec=300)
+                reclaimed = await repo.reclaim_stale_running(
+                    stale_minutes=_IMPORT_STALE_RUNNING_MINUTES,
+                    live_ids=live_import_job_ids(),
+                )
             if n:
                 log.info("文档导入源文件清理:%d 件", n)
             if stale:
                 log.info("文档导入无源文件 QUEUED 作业收敛:%d 件", stale)
+            if reclaimed:
+                log.warning("文档导入陈旧 RUNNING 作业回收:%d 件 %s", len(reclaimed), reclaimed)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -335,6 +399,7 @@ async def _startup(session: AsyncSession) -> None:
     await _mark_stale_tasks_interrupted()
     await _mark_stale_reports_failed()
     await _recover_doc_imports()
+    await _recover_entity_jobs()
     _warn_websearch_misconfiguration()  # 开发环境告警；生产环境配置检查会拒绝启动。
     _warn_rerank_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
     _warn_doc_entity_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
@@ -368,6 +433,18 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
             for _ in range(get_settings().doc_import_concurrency)
         ]
         if get_settings().doc_import_enabled
+        else []
+    )
+    # 实体抽取转后台:上传/导入只登记作业,worker 逐份补齐;未配置抽取不建循环
+    from kongming.rag.entity_extract import build_doc_entity_extractor
+
+    # 多 worker 并行领取(SKIP LOCKED 保证不重复领取);并发上限见 doc_entity_workers
+    entity_workers = (
+        [
+            asyncio.create_task(_doc_entity_worker())
+            for _ in range(get_settings().doc_entity_workers)
+        ]
+        if build_doc_entity_extractor() is not None
         else []
     )
     # 看门狗开关关闭则不创建循环(停用即回到既有收口链行为)
@@ -407,6 +484,8 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         doc_import_cleanup_task.cancel()
         for worker in doc_import_workers:
             worker.cancel()
+        for worker in entity_workers:
+            worker.cancel()
         if watchdog_task is not None:
             watchdog_task.cancel()
         # 收割防 pending 残留
@@ -415,6 +494,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
             attach_task,
             doc_import_cleanup_task,
             *doc_import_workers,
+            *entity_workers,
             return_exceptions=True,
         )
         await stop_trigger_scheduler()

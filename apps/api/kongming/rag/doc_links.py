@@ -32,6 +32,9 @@ def extract_document_links(text: str) -> list[dict[str, str]]:
         url = match.group(2).strip()
         if not url or url.startswith("#"):
             continue
+        # 带 scheme 的是站外链接:末段 slug 不能当文档键,否则会误桥接到同名本地文档
+        if re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
+            continue
         path = url.split("#", 1)[0].split("?", 1)[0].rstrip("/")
         slug = path.rsplit("/", 1)[-1] if path else ""
         key = normalize_link_key(slug) or normalize_link_key(title)

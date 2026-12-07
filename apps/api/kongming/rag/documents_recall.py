@@ -16,9 +16,8 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class EntityGraphState:
-    """单次检索的实体图门禁/观测状态(试跑与覆盖端点共用)。"""
+    """单次检索的实体图门禁/观测状态(试跑观测消费)。"""
 
-    switch: bool
     active: bool
     reason: str
     coverage: dict[str, int | float]
@@ -26,11 +25,12 @@ class EntityGraphState:
     seed_entities: int = 0
     candidates: int = 0
     truncated: bool = False
+    seed_entity_names: tuple[str, ...] = ()
+    bridge_docs: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        """响应模型形态(键集固定,计数与比率并列)。"""
+        """响应模型形态(键集固定,计数与比率并列;名字列表有界防响应膨胀)。"""
         return {
-            "switch": self.switch,
             "active": self.active,
             "reason": self.reason,
             "coverage": dict(self.coverage),
@@ -38,6 +38,8 @@ class EntityGraphState:
             "seed_entities": self.seed_entities,
             "candidates": self.candidates,
             "truncated": self.truncated,
+            "seed_entity_names": list(self.seed_entity_names),
+            "bridge_docs": list(self.bridge_docs),
         }
 
 
@@ -47,7 +49,6 @@ class RecallPaths:
 
     vector_hits: list[dict[str, Any]]
     fulltext_hits: list[dict[str, Any]]
-    entity_hits: list[dict[str, Any]]
     neighbor_hits: list[dict[str, Any]]
     graph_state: EntityGraphState | None
     query_vector: list[float] | None = None
@@ -69,24 +70,22 @@ def rrf_parent_ids(fused: list[str], id_to_parent: Mapping[str, str], *, top_k: 
 def fuse_paths(
     paths: RecallPaths, *, fused_top: int, parent_top_k: int
 ) -> tuple[list[str], dict[str, str], list[str]]:
-    """逐路子块 id → RRF 融合序 → 父块首现序(纯函数,无 IO)。"""
+    """逐路子块 id → RRF 融合序 → 父块首现序(纯函数,无 IO)。
+
+    邻居路与向量/全文等权并入:是否参与由就绪门禁与触发条件决定,融合处不再
+    二次降权(邻居路为空时结果与两路融合逐字一致)。
+    """
     fused = rrf_fuse_ids(
         [
             [str(h["id"]) for h in paths.vector_hits],
             [str(h["id"]) for h in paths.fulltext_hits],
-            [str(h["id"]) for h in paths.entity_hits],
             [str(h["id"]) for h in paths.neighbor_hits],
         ],
         top=fused_top,
     )
     id_to_parent = {
         str(h["id"]): str(h["parent_id"])
-        for h in [
-            *paths.vector_hits,
-            *paths.fulltext_hits,
-            *paths.entity_hits,
-            *paths.neighbor_hits,
-        ]
+        for h in [*paths.vector_hits, *paths.fulltext_hits, *paths.neighbor_hits]
     }
     return fused, id_to_parent, rrf_parent_ids(fused, id_to_parent, top_k=parent_top_k)
 
@@ -145,7 +144,7 @@ async def recall_simple_parent_ids(
         question=question,
         top_k=child_top_k,
     )
-    paths = RecallPaths(vector_hits, fulltext_hits, [], [], None, query_vector=vector)
+    paths = RecallPaths(vector_hits, fulltext_hits, [], None, query_vector=vector)
     _, _, parent_ids = fuse_paths(
         paths,
         fused_top=parent_top_k * 2,
@@ -390,8 +389,8 @@ async def finalize_evidence_parents(
     )
 
 
-def probe_paths(stage: dict[str, Any], entity_extractor: Any) -> dict[str, list[dict[str, Any]]]:
-    """试跑逐路命中(原生分);实体路仅在注入抽取器时出现。"""
+def probe_paths(stage: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """试跑逐路命中(原生分);邻居路仅在实体图门禁通过时出现。"""
 
     def _hits(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -407,19 +406,9 @@ def probe_paths(stage: dict[str, Any], entity_extractor: Any) -> dict[str, list[
         "vector": _hits(stage["vector_hits"]),
         "fulltext": _hits(stage["fulltext_hits"]),
     }
-    if entity_extractor is not None:
-        # 实体路原生分=共享实体数(match_count;量纲独立,仅逐路展示)
-        paths["entity"] = [
-            {
-                "child_id": str(h["id"]),
-                "parent_id": str(h["parent_id"]),
-                "score": float(h["match_count"]),
-            }
-            for h in stage["entity_hits"]
-        ]
     graph = stage.get("entity_graph")
     if isinstance(graph, dict) and cast("dict[str, Any]", graph).get("active"):
-        # 邻居路原生分=共享实体数;开关/覆盖不满足时该路不出现
+        # 邻居路原生分=共享实体数;门禁未通过时该路不出现
         paths["neighbor"] = [
             {
                 "child_id": str(h["id"]),
@@ -469,7 +458,8 @@ def merge_expanded_parent_ids(parent_ids: list[str], extras: list[str], *, top_k
     """扩展父块替换尾部原有父块;原序与父块去重保持。"""
     if not extras:
         return parent_ids[:top_k]
-    keep = parent_ids[: max(top_k - len(extras), 0)]
+    # 至少保留主路首位:扩展块不能把主路 top-1 顶掉
+    keep = parent_ids[: max(top_k - len(extras), min(len(parent_ids), 1))]
     merged: list[str] = []
     for pid in [*keep, *extras]:
         if pid not in merged:

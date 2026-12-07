@@ -152,16 +152,17 @@ def lexical_parent_scores(
     query = _phrase_pairs(clause)
     if not query or not parents:
         return []
+    # 词对只切一次:df 与打分共用(每个父块正文切两遍是纯浪费)
+    pairs_by_parent = [(parent_id, _phrase_pairs(content)) for parent_id, content in parents]
     df: dict[tuple[str, str], int] = {}
-    for _, content in parents:
-        for pair in _phrase_pairs(content):
+    for _, pairs in pairs_by_parent:
+        for pair in pairs:
             df[pair] = df.get(pair, 0) + 1
     n = len(parents)
     weights = {pair: math.log((n + 1) / (df.get(pair, 0) + 1)) + 1 for pair in query}
     denom = sum(weights.values()) or 1.0
     out: list[tuple[str, float]] = []
-    for parent_id, content in parents:
-        pairs = _phrase_pairs(content)
+    for parent_id, pairs in pairs_by_parent:
         score = sum(weight for pair, weight in weights.items() if pair in pairs) / denom
         if score > 0:
             out.append((parent_id, score))
@@ -388,7 +389,8 @@ def merge_link_parent_ids(
     top_k: int,
 ) -> list[str]:
     """原序优先保留前 top_k-len(link) 个,链接父块补尾,再用原序补足。"""
-    keep = max(top_k - len(link_parents), 0)
+    # 至少保留主路首位:链接块不能把主路 top-1 顶掉
+    keep = max(top_k - len(link_parents), min(len(parent_ids), 1))
     merged: list[str] = []
     for pid in [*parent_ids[:keep], *link_parents, *parent_ids[keep:]]:
         if pid not in merged:

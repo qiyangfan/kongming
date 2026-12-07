@@ -6,7 +6,7 @@ schema。父块按标题/表格边界分组,子块复用文档分块器滑窗口
 
 from typing import Any, cast
 
-from kongming.rag.chunker import split_children
+from kongming.rag.chunker import MAX_PARENT_BLOCKS, TooManyChunks, split_children
 
 
 def _block_text(block: dict[str, Any]) -> str:
@@ -101,4 +101,7 @@ def build_page_chunks(  # pylint: disable=too-many-locals  # 页/块/引用分�
                     }
                 )
                 seq += 1
+    parents = sum(1 for c in out if c["level"] == "PARENT")
+    if parents > MAX_PARENT_BLOCKS:
+        raise TooManyChunks(f"父块数超上限({MAX_PARENT_BLOCKS})")
     return out

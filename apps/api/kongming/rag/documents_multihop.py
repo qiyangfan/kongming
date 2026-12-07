@@ -22,6 +22,8 @@ def split_compound_queries(question: str) -> list[str]:
         for part in re.split(r"[?？]", question)
         if part.strip(" \t\r\n，,。;；")
     ]
+    # 去重后再截断:重复子问会占掉名额,把后面真正不同的子问挤出去
+    parts = list(dict.fromkeys(parts))
     if len(parts) < 2:
         return []
     return parts[:MAX_DOC_SUBQUERIES]

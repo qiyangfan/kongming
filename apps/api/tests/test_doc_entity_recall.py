@@ -1,4 +1,5 @@
-"""文档实体抽取与检索扩展测试:伴表级联/词法兜底/实体 join/租户过滤/降级零回归/出站留痕/句界校准。"""
+"""文档实体抽取与索引测试:角色/法律后缀规范键/词法兜底/双过滤/降级零回归/出站留痕/补抽端点/句界校准。"""
+
 # pyright: reportPrivateUsage=false
 
 from collections.abc import Callable
@@ -7,6 +8,7 @@ from typing import Any, Literal
 import pytest
 from httpx import AsyncClient, MockTransport, Request, Response
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
@@ -18,10 +20,10 @@ from kongming.rag.entity_extract import (
     DocEntityExtractor,
     EntityExtractError,
     build_doc_entity_extractor,
+    canonical_entity_name,
     normalize_entity_name,
 )
-from tests.conftest import MakeUser
-from tests.test_toolcall import _bind, _login
+from tests.doc_helpers import FakeEmbedder, admin_login, tid_default
 
 
 class _FakeExtractor:
@@ -32,7 +34,7 @@ class _FakeExtractor:
     def __init__(
         self,
         *,
-        extract_plan: Callable[[str, list[str]], list[list[str]]] | None = None,
+        extract_plan: Callable[[str, list[str]], list[list[Any]]] | None = None,
         query_plan: Callable[[str], list[str]] | None = None,
         error: bool = False,
     ) -> None:
@@ -41,7 +43,7 @@ class _FakeExtractor:
         self.error = error
         self.calls = 0
 
-    async def extract(self, parent_text: str, child_texts: list[str]) -> list[list[str]]:
+    async def extract(self, parent_text: str, child_texts: list[str]) -> list[list[Any]]:
         self.calls += 1
         if self.error:
             raise EntityExtractError("unavailable", "boom")
@@ -58,30 +60,8 @@ class _FakeExtractor:
         return []
 
 
-class _FakeEmbedder:
-    """定维假向量(embedding 出站替换;列迁移 0058 后为 halfvec(2560) 定长)。"""
-
-    async def embed(self, texts: list[str]) -> list[list[float]]:
-        return [[0.1] * 2560 for _ in texts]
-
-
 def _doc_text(name: str) -> str:
     return f"# {name}\n\nVIP 会员享专属通道,逾期费率 0.5 元每日每部。\n"
-
-
-async def _tid_default(session: AsyncSession) -> str:
-    return str(
-        (
-            await session.execute(
-                text("SELECT id FROM public.sys_tenant WHERE tenant_key='default'")
-            )
-        ).scalar_one()
-    )
-
-
-async def _admin_login(session: AsyncSession, client: AsyncClient) -> str:
-    await seed_all(session, get_settings())
-    return _login(get_settings().admin_subject)
 
 
 async def _upload_doc(
@@ -90,7 +70,7 @@ async def _upload_doc(
     repo = SqlDocumentRepo(session)
     doc_id, _, _ = await upload_document(
         repo,
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tenant_id,
         datasource_key=datasource_key,
         doc_name=doc_name,
@@ -115,19 +95,25 @@ async def _first_child_id(session: AsyncSession, doc_id: str) -> str:
 
 
 async def _seed_entity(
-    session: AsyncSession, *, chunk_id: str, tenant_id: str, datasource_key: str, name: str
+    session: AsyncSession,
+    *,
+    chunk_id: str,
+    tenant_id: str,
+    datasource_key: str,
+    name: str,
+    role: str = "OTHER",
 ) -> None:
     norm = normalize_entity_name(name)
     await session.execute(
         text(
             "INSERT INTO rag.document_chunk_entities"
             " (id, document_id, chunk_id, tenant_id, datasource_key, name, name_normalized,"
-            "  name_tsv)"
+            "  role, name_tsv)"
             " VALUES (gen_random_uuid(),"
             "  (SELECT document_id FROM rag.document_chunks WHERE id=:c),"
-            "  :c, :t, :d, :n, :nn, to_tsvector('simple', CAST(:nn AS varchar)))"
+            "  :c, :t, :d, :n, :nn, :r, to_tsvector('simple', CAST(:nn AS varchar)))"
         ),
-        {"c": chunk_id, "t": tenant_id, "d": datasource_key, "n": name, "nn": norm},
+        {"c": chunk_id, "t": tenant_id, "d": datasource_key, "n": name, "nn": norm, "r": role},
     )
     await session.commit()
 
@@ -159,6 +145,17 @@ def test_normalize_entity_name_nfkc_casefold_space() -> None:
     assert normalize_entity_name("  VIP　会员 ") == "vip 会员"
     assert normalize_entity_name("Gold-Card") == "gold-card"
     assert normalize_entity_name("ＡＢＣ") == "abc"
+
+
+def test_canonical_entity_name_strips_legal_suffixes() -> None:
+    """法律后缀只在词尾且前有空白/逗号时剥离;普通词尾不误伤。"""
+    assert canonical_entity_name("CIVIL AIR PATROL INC") == "civil air patrol"
+    assert canonical_entity_name("Civil Air Patrol, Inc.") == "civil air patrol"
+    assert canonical_entity_name("ACME CO., LTD.") == "acme"
+    assert canonical_entity_name("Haverfield International LLC") == "haverfield international"
+    assert canonical_entity_name("United Air Lines Inc") == "united air lines"
+    assert canonical_entity_name("Tobacco") == "tobacco"
+    assert canonical_entity_name("Incident Report") == "incident report"
 
 
 def test_build_extractor_disabled_returns_none() -> None:
@@ -195,11 +192,11 @@ def test_build_extractor_public_http_rejected_even_with_exemption() -> None:
     )
 
 
-# ============ 存储与级联(真 PG;迁移 0063 经 conftest upgrade head) ============
+# ============ 存储与级联(真 PG;迁移 0085 经 conftest upgrade head) ============
 
 
 async def test_entity_rows_and_cascade(client: AsyncClient, session: AsyncSession) -> None:
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     r: Response = await client.post(
         "/system/document/upload",
@@ -213,7 +210,7 @@ async def test_entity_rows_and_cascade(client: AsyncClient, session: AsyncSessio
     await _seed_entity(
         session,
         chunk_id=chunk_id,
-        tenant_id=await _tid_default(session),
+        tenant_id=await tid_default(session),
         datasource_key="default",
         name="VIP",
     )
@@ -235,52 +232,35 @@ async def test_entity_rows_and_cascade(client: AsyncClient, session: AsyncSessio
     assert n_after == 0
 
 
-async def test_entity_join_tenant_and_datasource_filtered(
-    session: AsyncSession, make_user: MakeUser
-) -> None:
-    """他租户/他数据源实体行 SHALL NOT 进 join 结果(与两路同口径双过滤)。"""
+async def test_entity_lookup_tenant_and_datasource_filtered(session: AsyncSession) -> None:
+    """他数据源实体行 SHALL NOT 进词法兜底(与两路同口径双过滤);就绪门禁按数据源隔离。"""
     await seed_all(session, get_settings())
-    uid = await make_user("ent_probe")
-    tid = await _tid_default(session)
-    await _bind(session, "sys_user_tenant", uid, tid)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
     doc_id = await _upload_doc(
         session, tenant_id=tid, datasource_key="default", doc_name="join域.md"
     )
     chunk_id = await _first_child_id(session, doc_id)
     await _seed_entity(
-        session, chunk_id=chunk_id, tenant_id=tid, datasource_key="default", name="VIP"
+        session,
+        chunk_id=chunk_id,
+        tenant_id=tid,
+        datasource_key="default",
+        name="VIP",
+        role="OPERATOR",
     )
     # 他数据源实体(同租户同块不同名,绕开块+名唯一键)——双过滤不得互窜
     await _seed_entity(
-        session, chunk_id=chunk_id, tenant_id=tid, datasource_key="other", name="OTHERTAG"
+        session,
+        chunk_id=chunk_id,
+        tenant_id=tid,
+        datasource_key="other",
+        name="OTHERTAG",
+        role="OTHER",
     )
-    hits = await repo.recall_children_by_entities(
-        tenant_id=tid, datasource_key="default", names=["vip"], limit=8
-    )
-    assert len(hits) == 1
-    assert str(hits[0]["id"]) == chunk_id
-    assert hits[0]["match_count"] == 1
-    # 入池门槛:查询实体含未播种的第二个名,子块仅命中 vip(共享数 1<2)→ 不入池
-    assert (
-        await repo.recall_children_by_entities(
-            tenant_id=tid, datasource_key="default", names=["vip", "逾期费"], limit=8, min_shared=2
-        )
-        == []
-    )
-    # 播种第二个实体后共享数达标 → 入池且原生分=2
-    await _seed_entity(
-        session, chunk_id=chunk_id, tenant_id=tid, datasource_key="default", name="逾期费"
-    )
-    hits2 = await repo.recall_children_by_entities(
-        tenant_id=tid, datasource_key="default", names=["vip", "逾期费"], limit=8, min_shared=2
-    )
-    assert len(hits2) == 1 and hits2[0]["match_count"] == 2
-    # 词法兜底同样双过滤:default 查不到 other 的实体,反之亦然
-    names = await repo.match_entity_names(
+    assert await repo.match_entity_names(
         tenant_id=tid, datasource_key="default", question="VIP 有什么权益", limit=20
-    )
-    assert names == ["vip"]
+    ) == ["vip"]
     assert (
         await repo.match_entity_names(
             tenant_id=tid, datasource_key="default", question="OTHERTAG 在哪", limit=20
@@ -293,11 +273,17 @@ async def test_entity_join_tenant_and_datasource_filtered(
         )
         == []
     )
+    # 就绪门禁按数据源判定:default 有锚点实体、other 只有非锚点角色
+    assert await repo.entity_index_ready(tenant_id=tid, datasource_key="default") is True
+    assert await repo.entity_index_ready(tenant_id=tid, datasource_key="other") is False
 
 
-async def test_entity_query_path_adds_hits(client: AsyncClient, session: AsyncSession) -> None:
-    """注入抽取器:双实体共享子块入池(门槛语义);单实体/未注入均无实体路命中。"""
-    token = await _admin_login(session, client)
+async def test_query_entity_path_not_in_recall(client: AsyncClient, session: AsyncSession) -> None:
+    """问句实体只作触发判定,不进候选池:注入抽取器也不出现实体路,父块结果不变。
+
+    查询侧实体无角色;图路径只从种子父块的角色锚点出发(邻居路由它承担),
+    见 test_doc_entity_graph。"""
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     r = await client.post(
         "/system/document/upload",
@@ -308,7 +294,7 @@ async def test_entity_query_path_adds_hits(client: AsyncClient, session: AsyncSe
     assert r.status_code == 200
     doc_id = r.json()["doc_id"]
     chunk_id = await _first_child_id(session, doc_id)
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     await _seed_entity(
         session, chunk_id=chunk_id, tenant_id=tid, datasource_key="default", name="VIP"
     )
@@ -317,48 +303,45 @@ async def test_entity_query_path_adds_hits(client: AsyncClient, session: AsyncSe
     )
     probe = "/system/document/retrieval-probe"
     params = {"datasource_key": "default", "question": "VIP 专属通道是什么"}
-    # 未注入抽取器(部署缺省):无实体路痕迹
     r1 = await client.get(probe, headers=headers, params=params)
     assert r1.status_code == 200
     body1 = r1.json()
     assert set(body1["paths"].keys()) == {"vector", "fulltext"}
-    # 注入脚本抽取器:实体路出现,双实体共享命中(原生分=共享实体数 2)
+    # 未配置抽取:图路径显式标注未启用
+    assert body1["entity_graph"]["reason"] == "entity_disabled"
     import kongming.rag.entity_extract as ee
 
     orig = ee.build_doc_entity_extractor
     r2: Response | None = None
-    r3: Response | None = None
     try:
         ee.build_doc_entity_extractor = lambda settings=None: _FakeExtractor(  # type: ignore[assignment]
             query_plan=lambda q: ["vip", "逾期费"]
         )
         r2 = await client.get(probe, headers=headers, params=params)
-        # 单查询实体:合并集不足门槛,整路短路为空(不入池挤占融合池)
-        ee.build_doc_entity_extractor = lambda settings=None: _FakeExtractor(  # type: ignore[assignment]
-            query_plan=lambda q: ["vip"]
-        )
-        r3 = await client.get(probe, headers=headers, params=params)
     finally:
         ee.build_doc_entity_extractor = orig
     assert r2 is not None and r2.status_code == 200
     body2 = r2.json()
-    assert set(body2["paths"].keys()) == {"vector", "fulltext", "entity"}
-    assert body2["paths"]["entity"], "双实体共享应命中 VIP 子块"
-    assert body2["paths"]["entity"][0]["score"] == 2
-    assert r3 is not None and r3.status_code == 200
-    assert r3.json()["paths"]["entity"] == []
+    assert set(body2["paths"].keys()) == {"vector", "fulltext"}
+    # 实体行只有非锚点角色:无锚点稳定态,图路径不启动
+    assert body2["entity_graph"]["reason"] == "no_anchor"
+    assert [p["source_ref"] for p in body2["parents"]] == [
+        p["source_ref"] for p in body1["parents"]
+    ]
 
 
 async def test_upload_with_extractor_persists_entities(session: AsyncSession) -> None:
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
     fake = _FakeExtractor(
-        extract_plan=lambda parent, children: [["VIP", "逾期费率"] for _ in children]
+        extract_plan=lambda parent, children: [
+            [("VIP", "OPERATOR"), ("逾期费率", "OTHER")] for _ in children
+        ]
     )
     doc_id, _, _ = await upload_document(
         repo,
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tid,
         datasource_key="default",
         doc_name="抽取落库.md",
@@ -371,26 +354,30 @@ async def test_upload_with_extractor_persists_entities(session: AsyncSession) ->
         (
             await session.execute(
                 text(
-                    "SELECT name_normalized FROM rag.document_chunk_entities WHERE document_id=:d"
+                    "SELECT name_normalized, role FROM rag.document_chunk_entities"
+                    " WHERE document_id=:d"
                 ),
                 {"d": doc_id},
             )
         )
-        .scalars()
+        .mappings()
         .all()
     )
-    assert set(rows) == {"vip", "逾期费率"}
+    assert {(str(r["name_normalized"]), str(r["role"])) for r in rows} == {
+        ("vip", "OPERATOR"),
+        ("逾期费率", "OTHER"),
+    }
 
 
 async def test_upload_extract_failure_degrades(session: AsyncSession) -> None:
     """抽取失败降级:上传成功完成、零实体行、无异常逃逸。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
     fake = _FakeExtractor(error=True)
     doc_id, blocks, _ = await upload_document(
         repo,
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tid,
         datasource_key="default",
         doc_name="抽取失败.md",
@@ -413,7 +400,7 @@ async def test_upload_enrich_db_error_non_blocking(
 ) -> None:
     """enrich 编排的 DB 异常不逃逸上传(文档已落库成功,抽取只降级)。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
 
     async def _boom(self: SqlDocumentRepo, *, tenant_id: str, doc_id: str) -> dict[str, Any] | None:
@@ -423,7 +410,7 @@ async def test_upload_enrich_db_error_non_blocking(
     fake = _FakeExtractor(extract_plan=lambda parent, children: [["VIP"] for _ in children])
     doc_id, blocks, _ = await upload_document(
         repo,
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tid,
         datasource_key="default",
         doc_name="补抽库错.md",
@@ -444,7 +431,7 @@ async def test_upload_enrich_db_error_non_blocking(
 async def test_upload_overlong_entity_name_skipped(session: AsyncSession) -> None:
     """超列宽实体名跳过(单条不毒化整批落库),其余实体照常入库。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     repo = SqlDocumentRepo(session)
     long_name = "超" * 300
     fake = _FakeExtractor(
@@ -452,7 +439,7 @@ async def test_upload_overlong_entity_name_skipped(session: AsyncSession) -> Non
     )
     doc_id, _, _ = await upload_document(
         repo,
-        _FakeEmbedder(),
+        FakeEmbedder(),
         tenant_id=tid,
         datasource_key="default",
         doc_name="超长名.md",
@@ -516,7 +503,7 @@ async def _doc_entity_usage_statuses(session: AsyncSession) -> list[str]:
 async def test_extract_success_records_usage(session: AsyncSession) -> None:
     extractor = _extractor_with_transport(_llm_handler(b'{"entities": [["vip"]]}'))
     out = await extractor.extract("父块文本", ["子块一"])
-    assert out == [["vip"]]
+    assert out == [[("vip", "OTHER")]]
     assert await _doc_entity_usage_statuses(session) == ["SUCCESS"]
 
 
@@ -542,7 +529,7 @@ async def test_extract_success_persists_usage_tokens(session: AsyncSession) -> N
         ),
         via="direct",
     )
-    assert await extractor.extract("父块文本", ["子块一"]) == [["vip"]]
+    assert await extractor.extract("父块文本", ["子块一"]) == [[("vip", "OTHER")]]
     row = (
         await session.execute(
             text(
@@ -554,6 +541,20 @@ async def test_extract_success_persists_usage_tokens(session: AsyncSession) -> N
         )
     ).one()
     assert tuple(row) == (5, 3, 8, "direct", "SUCCESS")
+
+
+async def test_extract_parses_typed_entities(session: AsyncSession) -> None:
+    """抽取输出带角色:对象形态解析为 (名, 角色),未知角色收敛为 OTHER。"""
+    extractor = _extractor_with_transport(
+        _llm_handler(
+            (
+                '{"entities": [[{"name":"ACME AIR INC","type":"operator"},'
+                '{"name":"N12345","type":"REGISTRATION"},{"name":"杂项","type":"未知"}]]}'
+            ).encode()
+        )
+    )
+    out = await extractor.extract("父块文本", ["子块一"])
+    assert out == [[("ACME AIR INC", "OPERATOR"), ("N12345", "REGISTRATION"), ("杂项", "OTHER")]]
 
 
 class _EntityEventReporter:
@@ -613,7 +614,7 @@ async def test_enrich_endpoint_disabled_and_enabled_forms(
     client: AsyncClient, session: AsyncSession
 ) -> None:
     await seed_all(session, get_settings())
-    token = await _admin_login(session, client)
+    token = await admin_login(session, client)
     headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
     r = await client.post(
         "/system/document/upload",
@@ -695,3 +696,141 @@ def test_chunker_sentence_mode_oversized_sentence_falls_back() -> None:
     children = [str(c["content"]) for c in chunks if c["level"] == "CHILD"]
     assert len(children) >= 2
     assert all(len(c) <= 200 for c in children)
+
+
+async def test_enrich_failure_preserves_queued_job(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """手动补抽失败:502 且保留排队作业(失败若报 200/0 并清作业,该文档再无抽取机会)。"""
+    await seed_all(session, get_settings())
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    r = await client.post(
+        "/system/document/upload",
+        headers=headers,
+        files={"file": ("补抽失败.md", _doc_text("补抽失败").encode(), "text/markdown")},
+        data={"datasource_key": "default"},
+    )
+    assert r.status_code == 200
+    doc_id = str(r.json()["doc_id"])
+    tid = await tid_default(session)
+    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+    await repo.enqueue_entity_job(tenant_id=tid, datasource_key="default", document_id=doc_id)
+    await session.commit()
+
+    import kongming.rag.entity_extract as ee
+
+    fake = _FakeExtractor(error=True)
+    orig = ee.build_doc_entity_extractor
+    ee.build_doc_entity_extractor = lambda settings=None: fake  # type: ignore[assignment]
+    try:
+        failed = await client.post(f"/system/document/documents/{doc_id}/enrich", headers=headers)
+        assert failed.status_code == 502
+        assert failed.json()["detail"] == "DOC_ENTITY_FAILED"
+    finally:
+        ee.build_doc_entity_extractor = orig  # type: ignore[assignment]
+
+    statuses = (
+        (
+            await session.execute(
+                text("SELECT status FROM rag.document_entity_jobs WHERE document_id=:i"),
+                {"i": doc_id},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert statuses == ["QUEUED"]
+
+
+async def test_enrich_persist_failure_returns_500(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本地落库失败与上游抽取失败区分:500 DOC_ENTITY_PERSIST_FAILED,同样保留排队作业。"""
+    await seed_all(session, get_settings())
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    r = await client.post(
+        "/system/document/upload",
+        headers=headers,
+        files={"file": ("补抽落库失败.md", _doc_text("补抽落库失败").encode(), "text/markdown")},
+        data={"datasource_key": "default"},
+    )
+    assert r.status_code == 200
+    doc_id = str(r.json()["doc_id"])
+    tid = await tid_default(session)
+    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+    await repo.enqueue_entity_job(tenant_id=tid, datasource_key="default", document_id=doc_id)
+    await session.commit()
+
+    import kongming.rag.entity_extract as ee
+
+    fake = _FakeExtractor(
+        extract_plan=lambda _parent, children: [[("VIP 会员", "ORG")] for _ in children]
+    )
+    orig = ee.build_doc_entity_extractor
+    ee.build_doc_entity_extractor = lambda settings=None: fake  # type: ignore[assignment]
+
+    async def _boom(*_a: object, **_kw: object) -> int:
+        raise SQLAlchemyError("boom")
+
+    monkeypatch.setattr(SqlDocumentRepo, "replace_entities", _boom)
+    try:
+        failed = await client.post(f"/system/document/documents/{doc_id}/enrich", headers=headers)
+        assert failed.status_code == 500
+        assert failed.json()["detail"] == "DOC_ENTITY_PERSIST_FAILED"
+    finally:
+        ee.build_doc_entity_extractor = orig  # type: ignore[assignment]
+
+    statuses = (
+        (
+            await session.execute(
+                text("SELECT status FROM rag.document_entity_jobs WHERE document_id=:i"),
+                {"i": doc_id},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert statuses == ["QUEUED"]
+
+
+async def test_enrich_success_clears_queued_job(client: AsyncClient, session: AsyncSession) -> None:
+    """手动补抽成功:实体落库并清掉排队作业,避免 worker 重复出站。"""
+    await seed_all(session, get_settings())
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    r = await client.post(
+        "/system/document/upload",
+        headers=headers,
+        files={"file": ("补抽成功.md", _doc_text("补抽成功").encode(), "text/markdown")},
+        data={"datasource_key": "default"},
+    )
+    assert r.status_code == 200
+    doc_id = str(r.json()["doc_id"])
+    tid = await tid_default(session)
+    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+    await repo.enqueue_entity_job(tenant_id=tid, datasource_key="default", document_id=doc_id)
+    await session.commit()
+
+    import kongming.rag.entity_extract as ee
+
+    fake = _FakeExtractor(
+        extract_plan=lambda _parent, children: [[("VIP 会员", "ORG")] for _ in children]
+    )
+    orig = ee.build_doc_entity_extractor
+    ee.build_doc_entity_extractor = lambda settings=None: fake  # type: ignore[assignment]
+    try:
+        ok = await client.post(f"/system/document/documents/{doc_id}/enrich", headers=headers)
+        assert ok.status_code == 200
+        assert int(ok.json()["entities"]) > 0
+    finally:
+        ee.build_doc_entity_extractor = orig  # type: ignore[assignment]
+
+    remaining = (
+        await session.execute(
+            text("SELECT count(*) FROM rag.document_entity_jobs WHERE document_id=:i"),
+            {"i": doc_id},
+        )
+    ).scalar_one()
+    assert remaining == 0

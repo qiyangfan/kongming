@@ -6,6 +6,7 @@
 
 # pylint: disable=too-many-lines  # 上传/召回/多跳/画像编排单点;拆分随能力域重构
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -16,6 +17,7 @@ from typing import Any, cast
 
 from sqlalchemy.exc import IntegrityError
 
+from kongming.config import get_settings
 from kongming.rag.chunker import chunk_document, index_text
 from kongming.rag.doc_links import normalize_link_key
 from kongming.rag.documents_linker import (
@@ -47,8 +49,11 @@ from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.entity_extract import (
     EntityExtractError,
     EntityExtractorPort,
+    canonical_entity_name,
     normalize_entity_name,
+    normalize_entity_role,
 )
+from kongming.rag.entity_roles import ROLE_WEIGHTS, is_bridgeable_anchor
 from kongming.rag.ports import EmbeddingPort, EntityGraphPort
 from kongming.rag.rerank import RerankError, RerankPort, record_rerank_usage
 
@@ -57,7 +62,7 @@ log = logging.getLogger(__name__)
 # 召回级参数按代码版本固化(质量口径与索引文本/嵌入模型绑定):改值须过
 # 检索评测矩阵并更新基线,不做运行时配置——线上行为必须与评测基线同源。
 _CHILD_TOP_K = 8
-_PARENT_TOP_K = 12  # 12=召回/上下文拐点:15/20 仅 +1.6pp 全跳,不再加上下文
+_PARENT_TOP_K = 20  # 跨文档枚举题需要更多父块上下文;改值须过检索评测矩阵
 
 
 @dataclass(frozen=True)
@@ -66,7 +71,6 @@ class RecallLimits:
 
     child_top_k: int = _CHILD_TOP_K
     parent_top_k: int = _PARENT_TOP_K
-    entity_quota: int = 8
 
 
 @dataclass(frozen=True)
@@ -79,15 +83,18 @@ class DocRetrieval:
 
 @dataclass(frozen=True)
 class EntityGraphLimits:
-    """实体图邻居路的部署级上限(开关外的数值部分)。"""
+    """实体图邻居路的上限(随代码固化,不做运行时配置)。"""
 
     seed_limit: int = 5
-    entity_seed_max: int = 20
-    neighbor_quota: int = 20
+    entity_seed_max: int = 8
+    # 邻居候选上限:200 与 40 在 NTSB/K8s/默认/multihop 四套题集(1,410 题)上逐字
+    # 相同,取 40 降低主路被挤占与邻居查询成本;若某语料出现召回回落,回退到 200
+    neighbor_quota: int = 40
     min_coverage: float = 0.3
 
 
 _DEFAULT_LIMITS = RecallLimits()
+_ENTITY_GRAPH_LIMITS = EntityGraphLimits()
 _EMBED_BATCH = 64  # agent /internal/embedding 单批上限(超限 422 静默死)
 _PROFILE_CHARS = 800  # 画像只取文档名+首父块,控制一次额外 embedding 的输入体量
 _PROFILE_TOP_K = 3  # 每子句画像候选数;目标选择只取最高分
@@ -175,7 +182,10 @@ async def build_document_profile_from_repo(
 
 _ENTITY_LEXICAL_LIMIT = 20  # 词法兜底实体名上限(防高频词刷爆 join 键集)
 _ENTITY_NAME_MAX = 200  # 伴表 name/name_normalized 列宽;超限名跳过防整批落库失败
-_ENTITY_MIN_SHARED = 2  # 入池门槛:仅共享 ≥2 个查询实体的子块并入(单一实体共现非桥接)
+_ENTITY_MIN_SHARED = 1  # 单个稀有锚点实体(运营商/注册号)即可构成跨文档桥接
+_PROBE_NAME_LIMIT = 20  # 试跑观测里的锚点名/桥接文档条数上限(有界,防响应膨胀)
+# 同一子块内归并键重复时保留角色更明确的一行(权重与邻居路 SQL 同源)
+_ROLE_PRIORITY = ROLE_WEIGHTS
 
 
 def _coverage_with_ratios(counts: Mapping[str, int]) -> dict[str, int | float]:
@@ -190,29 +200,22 @@ def _coverage_with_ratios(counts: Mapping[str, int]) -> dict[str, int | float]:
 
 def build_entity_graph_state(
     *,
-    switch: bool,
-    extractor_present: bool,
     coverage: Mapping[str, int],
     min_coverage: float,
 ) -> EntityGraphState:
-    """实体图门禁判定:开关/抽取器/索引非空/子块覆盖四关。
+    """实体图覆盖门禁判定:索引非空 + 子块覆盖达标两关。
 
-    关闭、抽取未启用、索引为空、覆盖低于门槛时邻居路不生效并给出原因;
-    原因进入试跑与覆盖观测,避免把空索引包装成已启用能力。
+    未配置抽取、索引未就绪与未触发由调用方直接给出状态;这里只判覆盖,
+    原因进入试跑观测,避免把空索引包装成已启用能力。
     """
     merged = _coverage_with_ratios(coverage)
-    if not switch:
-        reason = "graph_disabled"
-    elif not extractor_present:
-        reason = "entity_disabled"
-    elif int(coverage.get("entity_rows", 0)) == 0:
+    if int(coverage.get("entity_rows", 0)) == 0:
         reason = "empty_index"
     elif float(merged.get("children_coverage", 0.0)) < min_coverage:
         reason = "coverage_low"
     else:
         reason = "ok"
     return EntityGraphState(
-        switch=switch,
         active=reason == "ok",
         reason=reason,
         coverage=merged,
@@ -226,17 +229,24 @@ def _alias_keys(value: object) -> tuple[str, ...]:
     return tuple(str(item) for item in cast("list[object]", value))
 
 
-def _unique_child_ids(*groups: list[dict[str, Any]]) -> list[str]:
-    """多路命中按首现去重为子块 id 序(种子选择只读首轮向量/全文命中)。"""
-    seen: set[str] = set()
-    out: list[str] = []
-    for group in groups:
-        for hit in group:
-            cid = str(hit["id"])
-            if cid not in seen:
-                seen.add(cid)
-                out.append(cid)
-    return out
+def _title_subject_seed(content: str | None) -> str:
+    """父块标题行的主体名(标题形如「# 编号 — 主体」;无分隔返回空)。
+
+    标题主体常是运营商/机构;作为额外种子可补齐高频部件词挤掉的桥接锚点。
+    只处理确定性分隔符,不猜测自由文本。"""
+    if not content:
+        return ""
+    first = content.splitlines()[0].lstrip("# \t").strip()
+    for sep in ("—", "–", " - "):
+        # 只认恰有一个分隔符的标题行:多分隔符时取末段会落到日期/尾注上
+        if first.count(sep) != 1:
+            continue
+        tail = first.split(sep, 1)[1].strip(" \t.,;:，。；：、")
+        if 1 < len(tail) <= _ENTITY_NAME_MAX:
+            canonical = canonical_entity_name(tail)
+            # 与实体种子同一具体性约束:日期/泛机构词不当桥接键
+            return canonical if is_bridgeable_anchor(canonical) else ""
+    return ""
 
 
 async def _graph_neighbor_hits(
@@ -253,15 +263,21 @@ async def _graph_neighbor_hits(
     只取种子块自身实体(不递归);邻居要求共享 ≥_ENTITY_MIN_SHARED 个实体
     且排除种子块自身;配额按部署上限截断并记录是否发生截断。
     """
-    state = build_entity_graph_state(
-        switch=True,
-        extractor_present=True,
-        coverage=coverage,
-        min_coverage=limits.min_coverage,
-    )
+    state = build_entity_graph_state(coverage=coverage, min_coverage=limits.min_coverage)
     if not state.active or not seed_ids:
         return [], state
     try:
+        title_subject = ""
+        try:
+            title_subject = _title_subject_seed(
+                await repo.seed_parent_content(
+                    tenant_id=tenant_id,
+                    datasource_key=datasource_key,
+                    seed_ids=seed_ids,
+                )
+            )
+        except Exception:
+            log.warning("种子父块标题读取失败(不补标题主体)", exc_info=True)
         names, rows = await repo.neighbor_children(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
@@ -269,15 +285,47 @@ async def _graph_neighbor_hits(
             entity_seed_max=limits.entity_seed_max,
             limit=limits.neighbor_quota + 1,
             min_shared=_ENTITY_MIN_SHARED,
+            extra_names=(title_subject,) if title_subject else (),
         )
-        state = replace(state, seed_children=len(seed_ids), seed_entities=len(names))
+        state = replace(
+            state,
+            seed_children=len(seed_ids),
+            seed_entities=len(names),
+            seed_entity_names=tuple(names[:_PROBE_NAME_LIMIT]),
+        )
         if len(names) < _ENTITY_MIN_SHARED:
             return [], state
+        if title_subject:
+            try:
+                bridge = await repo.title_bridge_children(
+                    tenant_id=tenant_id,
+                    datasource_key=datasource_key,
+                    seed_ids=seed_ids,
+                    name=title_subject,
+                    limit=min(10, limits.neighbor_quota),
+                )
+            except Exception:
+                log.warning("标题主体桥接失败(保留普通邻居路)", exc_info=True)
+                bridge = []
+            if bridge:
+                seen_ids = {str(r.get("id") or "") for r in bridge}
+                rows = [
+                    *bridge,
+                    *(r for r in rows if str(r.get("id") or "") not in seen_ids),
+                ]
         truncated = len(rows) > limits.neighbor_quota
+        bridge_docs = tuple(
+            dict.fromkeys(
+                str(row.get("source_ref") or "").split(" §")[0]
+                for row in rows
+                if row.get("source_ref")
+            )
+        )[:_PROBE_NAME_LIMIT]
         state = replace(
             state,
             candidates=len(rows),
             truncated=truncated,
+            bridge_docs=bridge_docs,
         )
         return rows[: limits.neighbor_quota], state
     except Exception:
@@ -336,20 +384,37 @@ async def upload_document(
     doc_name: str,
     text: str,
     entity_extractor: EntityExtractorPort | None = None,
+    enqueue_entities: bool = False,
     sentence_boundary: bool = False,
 ) -> tuple[str, int, bool]:
-    """上传编排:分块→embedding(子块索引文本)→覆盖式落库(→实体抽取,可选)。
+    """上传编排:分块→embedding(子块索引文本)→覆盖式落库(→实体抽取/登记)。
 
     返回 (doc_id, 块数, skipped);content_hash 相同 → skipped=True(幂等)。
     embedding 输入为 index_text(文档名+块正文),与全文 tsv 同源;content 列
-    保持原文。embedding 失败降级:子块无向量落库(仅全文路可召回)。实体抽取
-    为部署级可选档:失败降级该文档无实体,不阻断上传。
+    保持原文。embedding 失败降级:子块无向量落库(仅全文路可召回)。
+    enqueue_entities=True 时与文档写入同事务登记后台作业(生产路径,上传
+    不等抽取);entity_extractor 非空且未登记作业时同步抽取(测试/存量
+    调用)。两者失败均降级该文档无实体,不阻断上传。
     """
     digest = hashlib.sha256(text.encode()).hexdigest()
+    # 内容未变直接返回:不重排实体作业(失败终态的文档需走管理端补抽或回填脚本)
     existing = await repo.find_by_name(
         tenant_id=tenant_id, datasource_key=datasource_key, doc_name=doc_name
     )
     if existing is not None and existing["content_hash"] == digest:
+        if enqueue_entities:
+            try:
+                # 只补缺失的作业行(已有 DONE/FAILED/RUNNING 不重排):抽取端点晚于
+                # 首次上传开启时,这些文档否则永远不会被后台抽取
+                await repo.ensure_entity_job(
+                    tenant_id=tenant_id,
+                    datasource_key=datasource_key,
+                    document_id=str(existing["id"]),
+                )
+                await repo.commit()
+            except Exception:
+                log.warning("文档实体抽取作业补登记失败(该文档无后台抽取)", exc_info=True)
+                await repo.rollback()
         return str(existing["id"]), 0, True
     chunks = chunk_document(doc_name, text, sentence_boundary=sentence_boundary)
     child_texts = [index_text(doc_name, str(c["content"])) for c in chunks if c["level"] == "CHILD"]
@@ -362,7 +427,23 @@ async def upload_document(
             content_hash=digest,
             chunks=chunks,
             vectors=vectors,
+            # 同步上传只有解析后文本、没有页级数据:显式清空页元数据,覆盖异步
+            # 导入写出的页/解析档/版本(旧页随旧文档行 CASCADE 删除)
+            pages=[],
+            parse_profile=None,
+            parser_version=None,
+            page_count=0,
         )
+        if enqueue_entities:
+            try:
+                # 与文档写入同事务:登记成功前索引就绪判定不会放行图路径
+                await repo.enqueue_entity_job(
+                    tenant_id=tenant_id,
+                    datasource_key=datasource_key,
+                    document_id=doc_id,
+                )
+            except Exception:
+                log.warning("文档实体抽取作业登记失败(该文档无后台抽取)", exc_info=True)
         await repo.commit()
     except IntegrityError:
         await repo.rollback()  # 并发兜底
@@ -376,7 +457,7 @@ async def upload_document(
         doc_name=doc_name,
         chunks=chunks,
     )
-    if entity_extractor is not None:
+    if not enqueue_entities and entity_extractor is not None:
         await _enrich_after_save(repo, entity_extractor, tenant_id=tenant_id, doc_id=doc_id)
     return doc_id, len(chunks), False
 
@@ -404,21 +485,73 @@ def _group_parent_children(
     return groups
 
 
+def _dedupe_entity_rows(
+    rows: list[tuple[str, str, str, str]],
+) -> list[tuple[str, str, str, str]]:
+    """同一 (子块, 规范名) 只保留角色更明确的一行(与邻居路角色权重同优先级)。"""
+    deduped: dict[tuple[str, str], tuple[str, str, str, str]] = {}
+    for row in rows:
+        key = (row[0], row[2])
+        kept = deduped.get(key)
+        if kept is None or _ROLE_PRIORITY.get(row[3], 1) > _ROLE_PRIORITY.get(kept[3], 1):
+            deduped[key] = row
+    return list(deduped.values())
+
+
 async def _collect_entity_rows(
     extractor: EntityExtractorPort, parent_content: str, children: list[dict[str, Any]]
-) -> list[tuple[str, str, str]]:
-    """单个父块的子块抽取并转为 (子块 id, 实体名, 规范化名) 行;超长名跳过。"""
+) -> list[tuple[str, str, str, str]]:
+    """单个父块的子块抽取并转为 (子块 id, 实体名, 规范化名, 角色) 行。
+
+    兼容旧抽取器返回纯字符串(角色落 OTHER);超长名跳过。"""
     child_ids = [str(c["id"]) for c in children]
     child_texts = [str(c["content"]) for c in children]
+    # 端口返回 (名, 角色) 元组或旧抽取器的纯字符串,按形态分流
     per_child = await extractor.extract(parent_content, child_texts)
-    rows: list[tuple[str, str, str]] = []
-    for cid, names in zip(child_ids, per_child, strict=True):
-        for name in names:
-            # 规范化收敛在服务层(抽取器已规范化,此处防御性兜底)
-            normalized = normalize_entity_name(name)
+    rows: list[tuple[str, str, str, str]] = []
+    for cid, items in zip(child_ids, per_child, strict=True):
+        for item in items:
+            if isinstance(item, tuple):
+                name, role = str(item[0]), normalize_entity_role(item[1])
+            else:
+                name, role = str(item), "OTHER"
+            # 规范化收敛在服务层(抽取器已规范化,此处防御性兜底);
+            # 法律后缀在此收敛,保证写入键与问句/种子键同一形态
+            normalized = canonical_entity_name(name)
             if normalized and len(name) <= _ENTITY_NAME_MAX and len(normalized) <= _ENTITY_NAME_MAX:
-                rows.append((cid, name, normalized))
-    return rows
+                rows.append((cid, name, normalized, role))
+    return _dedupe_entity_rows(rows)
+
+
+async def _collect_all_entity_rows(
+    extractor: EntityExtractorPort, chunks: list[dict[str, Any]]
+) -> list[tuple[str, str, str, str]]:
+    """按父块并发抽取并按父块顺序汇总行。
+
+    并发上限取 doc_entity_parent_concurrency;任一父块失败即取消其余任务并抛出
+    原异常(不留半抽取形态)。汇总按父块序号排序,保证落库行序确定。
+    """
+    groups = list(_group_parent_children(chunks))
+    semaphore = asyncio.Semaphore(get_settings().doc_entity_parent_concurrency)
+
+    async def _one(
+        index: int, parent: dict[str, Any], children: list[dict[str, Any]]
+    ) -> tuple[int, list[tuple[str, str, str, str]]]:
+        async with semaphore:
+            return index, await _collect_entity_rows(extractor, str(parent["content"]), children)
+
+    tasks = [
+        asyncio.create_task(_one(index, parent, children))
+        for index, (parent, children) in enumerate(groups)
+    ]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return [row for _, rows in sorted(results, key=lambda item: item[0]) for row in rows]
 
 
 async def _extract_doc_entities(
@@ -429,24 +562,29 @@ async def _extract_doc_entities(
     datasource_key: str,
     doc_id: str,
     chunks: list[dict[str, Any]],
+    strict: bool = False,
 ) -> int:
     """父块批量抽取→子块粒度落库(覆盖式);失败降级该文档无实体。
 
     先全量抽取进内存、失败即中止,再单次落库——不会出现半抽取形态;
-    每次出站留痕由抽取器承担(任务 doc_entity)。返回实体行数。"""
-    rows: list[tuple[str, str, str]] = []
+    每次出站留痕由抽取器承担(任务 doc_entity)。strict=True 时异常向上
+    抛出(后台作业据此重试),false 时返回 0 由调用方按无实体降级。
+    返回实体行数。"""
     try:
-        for parent, children in _group_parent_children(chunks):
-            rows.extend(await _collect_entity_rows(extractor, str(parent["content"]), children))
+        rows = await _collect_all_entity_rows(extractor, chunks)
     except EntityExtractError as e:
         log.warning("文档实体抽取失败(降级无实体,reason=%s)", e.reason)
+        if strict:
+            raise
         return 0
     except Exception:
         log.warning("文档实体抽取失败(降级无实体)", exc_info=True)
-        return 0
-    if not rows:
+        if strict:
+            raise
         return 0
     try:
+        # rows 为空也要走 replace_entities:它先 DELETE 再插入,否则「抽取成功但
+        # 无实体」会留下旧索引并被就绪门禁放行,继续用过期锚点桥接。
         n = await repo.replace_entities(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
@@ -457,6 +595,8 @@ async def _extract_doc_entities(
     except Exception:
         log.warning("文档实体落库失败(降级无实体)", exc_info=True)
         await repo.rollback()
+        if strict:
+            raise
         return 0
     else:
         return n
@@ -468,15 +608,19 @@ async def enrich_document(
     *,
     tenant_id: str,
     doc_id: str,
+    strict: bool = False,
 ) -> int:
     """既有文档实体覆盖式补抽(先清后抽);文档不存在抛 DocNotFound。
 
-    数据源取自文档行(与上传同源);抽取失败降级返回 0(可观测留痕)。"""
+    数据源取自文档行(与上传同源);抽取失败降级返回 0(可观测留痕),
+    strict=True 时异常上抛(后台作业重试)。"""
     data = await repo.fetch_doc_for_enrich(tenant_id=tenant_id, doc_id=doc_id)
     if data is None:
         raise DocNotFound(doc_id)
     doc = data["doc"]
     chunks = data["chunks"]
+    # 读事务到此结束:抽取是分钟级出站,不能整段占住池连接(并发后可达池上限)
+    await repo.commit()
     return await _extract_doc_entities(
         repo,
         extractor,
@@ -484,6 +628,7 @@ async def enrich_document(
         datasource_key=str(doc["datasource_key"]),
         doc_id=str(doc["id"]),
         chunks=chunks,
+        strict=strict,
     )
 
 
@@ -491,10 +636,12 @@ def derive_citation_key(*, parent_id: str, doc_name: str) -> str:
     """稳定引用键(确定性派生;纯函数)。
 
     形态=可读前缀(文档名去扩展名)+ `-` + 定长哈希后缀(父块主键 SHA-256
-    前 4 位十六进制)。同一父块任何一次召回派生结果恒定(与命中名次/路数/
+    前 8 位十六进制)。同一父块任何一次召回派生结果恒定(与命中名次/路数/
     请求次序无关);由主键派生故改名/重切块不改变键(历史引用不腐坏)。
+    后缀取 8 位(32bit):4 位(16bit)在 200 父块的文档上碰撞概率约 25%,
+    碰撞会让下游按引用键建字典时静默丢证据。
     """
-    hasher = hashlib.sha256(parent_id.encode("utf-8")).hexdigest()[:4].upper()
+    hasher = hashlib.sha256(parent_id.encode("utf-8")).hexdigest()[:8].upper()
     prefix = re.sub(r"\.[^.]+$", "", doc_name).strip() or "文档"
     return f"{prefix}-{hasher}"
 
@@ -574,21 +721,16 @@ async def _rerank_parent_ids(
     )
 
 
-async def _entity_child_hits(
+async def _query_entity_names(
     repo: SqlDocumentRepo,
     extractor: EntityExtractorPort,
     *,
     tenant_id: str,
     datasource_key: str,
     question: str,
-    quota: int,
     lexical_limit: int = _ENTITY_LEXICAL_LIMIT,
-) -> list[dict[str, Any]]:
-    """实体扩展路:问句实体识别(LLM)+词法兜底 → 共享实体 join 子块。
-
-    识别失败降级词法兜底(可观测留痕由抽取器承担);合并实体集不足门槛
-    时整路短路为空(单一实体共现非桥接,join 注定被门槛滤空);命中行按
-    共享实体数排序,配额截断。"""
+) -> set[str]:
+    """问句实体识别(LLM)+词法兜底,统一为轻量规范形。"""
     names: set[str] = set()
     try:
         names.update(await extractor.query_entities(question))
@@ -607,19 +749,105 @@ async def _entity_child_hits(
         )
     except Exception:
         log.warning("实体词法兜底失败", exc_info=True)
-    if len(names) < _ENTITY_MIN_SHARED:
-        return []
+    return {c for c in (canonical_entity_name(name) for name in names) if c}
+
+
+def _contains_entity(blob: str, name: str) -> bool:
+    """规范文本是否已包含某实体(ASCII 用词边界,中文用子串)。"""
+    if not name:
+        return True
+    if name.isascii():
+        return re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", blob) is not None
+    return name in blob
+
+
+async def _bridge_needed(
+    repo: SqlDocumentRepo,
+    names: set[str],
+    hits: list[dict[str, Any]],
+    *,
+    tenant_id: str,
+    datasource_key: str,
+) -> bool:
+    """首轮命中是否缺少问句实体:全被覆盖则不触发图路径(触发门控之一)。"""
+    if not hits:
+        return True
     try:
-        return await repo.recall_children_by_entities(
+        texts = await repo.fetch_child_texts(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
-            names=sorted(names),
-            limit=quota,
-            min_shared=_ENTITY_MIN_SHARED,
+            child_ids=[str(hit["id"]) for hit in hits],
         )
     except Exception:
-        log.warning("实体 join 失败(降级两路)", exc_info=True)
+        log.warning("实体覆盖检查失败(按需要桥接处理)", exc_info=True)
+        return True
+    blob = normalize_entity_name("\n".join(texts.values()))
+    return any(not _contains_entity(blob, name) for name in names)
+
+
+def _promote_neighbor_parents(
+    parent_ids: list[str],
+    neighbor_hits: list[dict[str, Any]],
+    *,
+    top_k: int,
+    keep_original: int = 6,
+    per_doc: int = 2,
+) -> list[str]:
+    """多跳问句给跨文档邻居证据保留名额:原序前 keep + 每文档至多 per_doc 个。"""
+    seen_docs: dict[str, int] = {}
+    promoted: list[str] = []
+    for hit in neighbor_hits:
+        doc = str(hit.get("source_ref") or "").split(" §")[0]
+        if doc and seen_docs.get(doc, 0) >= per_doc:
+            continue
+        pid = str(hit.get("parent_id") or "")
+        if not pid or pid in parent_ids or pid in promoted:
+            continue
+        if doc:
+            seen_docs[doc] = seen_docs.get(doc, 0) + 1
+        promoted.append(pid)
+    if not promoted:
+        return parent_ids
+    # 提升总量封顶:邻居路最多拿走 top_k 的一半名额,其余留给主路
+    promoted = promoted[: max(top_k // 2, 1)]
+    # 原序保留量须给提升项让出位置:top_k ≤ keep_original 时原实现会把提升项
+    # 整批截掉(等于没提升),故按 top_k - 提升数收窄
+    keep = max(min(keep_original, top_k - len(promoted)), 0)
+    merged = [*parent_ids[:keep], *promoted]
+    merged.extend(pid for pid in parent_ids[keep:] if pid not in merged)
+    return list(dict.fromkeys(merged))[:top_k]
+
+
+def _seed_child_ids(
+    vector_hits: list[dict[str, Any]],
+    fulltext_hits: list[dict[str, Any]],
+    limit: int,
+) -> list[str]:
+    """种子只取首轮首个父块的子块,避免多文档噪声实体污染桥接目标。"""
+    hits = [*vector_hits, *fulltext_hits]
+    if not hits:
         return []
+    counts: dict[str, int] = {}
+    routes: dict[str, set[str]] = {}
+    order: list[str] = []
+    for path, group in (("vector", vector_hits), ("fulltext", fulltext_hits)):
+        for hit in group:
+            pid = str(hit.get("parent_id") or "")
+            if not pid:
+                continue
+            if pid not in counts:
+                order.append(pid)
+                routes[pid] = set()
+            counts[pid] = counts.get(pid, 0) + 1
+            routes[pid].add(path)
+    if not counts:
+        return []
+    # 命中次数多的父块优先(同一父块多子块进 top-k 说明该父块被强匹配);
+    # 平票再看命中路数(两路都命中优先),再按首现顺序,避免噪声文档抢种子。
+    # 实测:以路数为主序会在这套图主导语料上掉 1.8pp,故以次数为主序。
+    parent_id = max(order, key=lambda pid: (counts[pid], len(routes[pid]), -order.index(pid)))
+    ids = [str(hit["id"]) for hit in hits if str(hit.get("parent_id") or "") == parent_id]
+    return list(dict.fromkeys(ids))[:limit]
 
 
 async def _recall_entity_graph(
@@ -629,26 +857,15 @@ async def _recall_entity_graph(
     *,
     tenant_id: str,
     datasource_key: str,
-    entity_extractor: EntityExtractorPort | None,
-    limits: EntityGraphLimits | None,
-) -> tuple[list[dict[str, Any]], EntityGraphState | None]:
-    """实体图邻居路:门禁→种子→一跳;关闭/未注入返回 (空, None/原因)。"""
-    if limits is None:
-        return [], None
-    if entity_extractor is None:
-        state = build_entity_graph_state(
-            switch=True,
-            extractor_present=False,
-            coverage={},
-            min_coverage=limits.min_coverage,
-        )
-        return [], state
+    limits: EntityGraphLimits,
+) -> tuple[list[dict[str, Any]], EntityGraphState]:
+    """实体图邻居路:覆盖门禁→种子→一跳;任一环节异常降级空路。"""
     try:
         coverage = await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
     except Exception:
         log.warning("实体覆盖查询失败(降级空邻居路)", exc_info=True)
-        return [], EntityGraphState(switch=True, active=False, reason="error", coverage={})
-    seed_ids = _unique_child_ids(vector_hits, fulltext_hits)[: limits.seed_limit]
+        return [], EntityGraphState(active=False, reason="error", coverage={})
+    seed_ids = _seed_child_ids(vector_hits, fulltext_hits, limits.seed_limit)
     return await _graph_neighbor_hits(
         repo,
         tenant_id=tenant_id,
@@ -656,6 +873,89 @@ async def _recall_entity_graph(
         seed_ids=seed_ids,
         coverage=coverage,
         limits=limits,
+    )
+
+
+# 组合词线索:直接判多跳
+_MULTIHOP_CUE = re.compile(r"还有|还包括|还是|其他|另外|另一|对比|相比|两者|分别")
+# 枚举词:与「还/另」同现时才算线索(「还出现在哪些文档」是多跳)
+_ENUM_CUE = re.compile(r"哪些|哪个|哪几|哪份|哪篇")
+# 单字线索:单独出现会误判(「还款期限」「归还方式」「另一个人」)
+_OTHER_CUE = re.compile(r"还|另")
+
+
+def _is_multihop_question(question: str) -> bool:
+    """问句是否带多跳/并列线索(问句词面信号,不按语料特判)。
+
+    「还/另」单字必须与枚举词同现才判多跳,否则会把「还款期限」「归还方式」
+    「另一个人」这类单跳问句误判。
+    """
+    if _MULTIHOP_CUE.search(question) is not None:
+        return True
+    return _OTHER_CUE.search(question) is not None and _ENUM_CUE.search(question) is not None
+
+
+async def _gated_neighbor_hits(
+    repo: SqlDocumentRepo,
+    extractor: EntityExtractorPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    question: str,
+    vector_hits: list[dict[str, Any]],
+    fulltext_hits: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], EntityGraphState]:
+    """就绪门禁 + 触发条件 + 邻居路;返回 (邻居命中, 门禁状态)。
+
+    未就绪、未触发与判定异常都只给状态不查邻居,避免用部分索引做跨文档桥接。
+    """
+    try:
+        # 索引构建期间(存在排队/执行中作业)不启用图路径
+        anchor_ready = await repo.entity_index_ready(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+        )
+    except Exception:
+        log.warning("实体索引就绪查询失败(本次不启用图路径)", exc_info=True)
+        return [], EntityGraphState(active=False, reason="error", coverage={})
+    if not anchor_ready:
+        # 未就绪分两种:作业未清空(索引在变,结果不可比)与没有锚点角色实体(稳定态)
+        try:
+            pending = await repo.has_pending_entity_jobs(
+                tenant_id=tenant_id, datasource_key=datasource_key
+            )
+        except Exception:
+            log.warning("实体作业状态查询失败(按无锚点处理)", exc_info=True)
+            pending = False
+        reason = "jobs_pending" if pending else "no_anchor"
+        return [], EntityGraphState(active=False, reason=reason, coverage={})
+    # 多跳问句必然放行:先判定可省掉一次问句实体识别(LLM 出站)与一次 DB 覆盖判定
+    if _is_multihop_question(question):
+        bridge_needed = True
+    else:
+        names = await _query_entity_names(
+            repo,
+            extractor,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            question=question,
+        )
+        bridge_needed = len(names) >= _ENTITY_MIN_SHARED and await _bridge_needed(
+            repo,
+            names,
+            [*vector_hits, *fulltext_hits],
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+        )
+    if not bridge_needed:
+        return [], EntityGraphState(active=False, reason="not_triggered", coverage={})
+    return await _recall_entity_graph(
+        repo,
+        vector_hits,
+        fulltext_hits,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        limits=_ENTITY_GRAPH_LIMITS,
     )
 
 
@@ -668,15 +968,15 @@ async def _recall_paths(
     question: str,
     child_top_k: int,
     entity_extractor: EntityExtractorPort | None,
-    entity_quota: int,
-    entity_graph: EntityGraphLimits | None = None,
     vector: list[float] | None = None,
     embed: bool = True,
 ) -> RecallPaths:
-    """两路召回+可选查询实体路+可选实体图邻居路。
+    """两路召回 + 就绪门禁与触发条件后的实体图邻居路。
 
-    向量失败降级纯全文;查询实体/邻居路异常均降级空路,不阻断既有两路。
-    实体图关闭或未注入时邻居路为空、状态为 None,融合结果与变更前一致。
+    向量失败降级纯全文;邻居路异常降级空路,不阻断既有两路。邻居路只在
+    索引就绪(有锚点实体、无排队/执行中作业)且触发条件成立(首轮命中未
+    覆盖问句实体,或问句带并列对比线索)时执行;未配置抽取、索引未就绪、
+    未触发与异常都给出可观测原因,不把空路包装成已启用能力。
     vector 由调用方预置时直接复用(多问句批量 embedding);embed=False
     表示调用方已尝试过 embedding,失败时不再二次出站。
     """
@@ -696,26 +996,19 @@ async def _recall_paths(
         question=question,
         top_k=child_top_k,
     )
-    entity_hits: list[dict[str, Any]] = []
-    if entity_extractor is not None:
-        entity_hits = await _entity_child_hits(
-            repo,
-            entity_extractor,
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            question=question,
-            quota=entity_quota,
-        )
-    graph_paths = await _recall_entity_graph(
+    if entity_extractor is None:
+        state = EntityGraphState(active=False, reason="entity_disabled", coverage={})
+        return RecallPaths(vector_hits, fulltext_hits, [], state, query_vector=vector)
+    neighbor_hits, state = await _gated_neighbor_hits(
         repo,
-        vector_hits,
-        fulltext_hits,
+        entity_extractor,
         tenant_id=tenant_id,
         datasource_key=datasource_key,
-        entity_extractor=entity_extractor,
-        limits=entity_graph,
+        question=question,
+        vector_hits=vector_hits,
+        fulltext_hits=fulltext_hits,
     )
-    return RecallPaths(vector_hits, fulltext_hits, entity_hits, *graph_paths, query_vector=vector)
+    return RecallPaths(vector_hits, fulltext_hits, neighbor_hits, state, query_vector=vector)
 
 
 async def _recall_subquery_parents(
@@ -741,8 +1034,6 @@ async def _recall_subquery_parents(
                 question=subquery,
                 child_top_k=limits.child_top_k,
                 entity_extractor=None,
-                entity_quota=0,
-                entity_graph=None,
                 vector=vectors[idx],
                 embed=False,
             )
@@ -781,7 +1072,6 @@ async def _recall_with_decomposition(
     question: str,
     limits: RecallLimits,
     entity_extractor: EntityExtractorPort | None,
-    entity_graph: EntityGraphLimits | None,
 ) -> tuple[RecallPaths, list[str], list[list[str]], list[list[float] | None]]:
     """原问完整召回 + 子问补检;返回 (原问路径, 分句, 子问父块序, 子句向量)。"""
     subqueries = split_compound_queries(question)
@@ -796,8 +1086,6 @@ async def _recall_with_decomposition(
         question=question,
         child_top_k=limits.child_top_k,
         entity_extractor=entity_extractor,
-        entity_quota=limits.entity_quota,
-        entity_graph=entity_graph,
         vector=vectors[0] if subqueries else None,
         embed=not subqueries,
     )
@@ -830,7 +1118,12 @@ async def _original_parent_ids(
     limits: RecallLimits,
 ) -> tuple[list[str], list[str], dict[str, str]]:
     """原问父块序:先 RRF,精排启用且成功时替换;返回融合态供试跑。"""
-    fused_top = reranker.pool_topk if reranker is not None else limits.parent_top_k * 2
+    # 精排池不得小于两路融合池:父块窗口提到 20 后 pool_topk(20) 会把候选池反缩
+    fused_top = (
+        max(reranker.pool_topk, limits.parent_top_k * 2)
+        if reranker is not None
+        else limits.parent_top_k * 2
+    )
     fused, id_to_parent, fallback = fuse_paths(
         paths,
         fused_top=fused_top,
@@ -1093,18 +1386,17 @@ async def _recall_stage(
     reranker: RerankPort | None = None,
     limits: RecallLimits = _DEFAULT_LIMITS,
     entity_extractor: EntityExtractorPort | None = None,
-    entity_graph: EntityGraphLimits | None = None,
 ) -> dict[str, Any]:
-    """共享召回段:两路召回(+可选实体扩展/邻居路)→RRF 融合→(可选精排)父块序。
+    """共享召回段:两路召回(+门控后的邻居路)→RRF 融合→(可选精排)父块序。
 
     主检索(retrieve_docs)与试跑(probe_docs)同源:同配置同输入时父块序
     一致。两路命中行携带原生分(score:向量路=余弦距离、全文路=ts_rank,
-    量纲互异,仅试跑逐路展示消费,主检索不读)。实体扩展/邻居路未注入时
-    对应列表为空,RRF 融合结果与未引入该机制一致(逐字零回归)。
+    量纲互异,仅试跑逐路展示消费,主检索不读)。邻居路未生效时列表为空,
+    RRF 融合结果与未引入该机制一致(逐字零回归)。
 
     多跳问句按问号切分后依次补检:原问保留前 3 个父块,子问只补剩余
     名额;无问号单跳问句不触发,路径与旧版逐字一致。子问只走向量/全文,
-    不再重复实体抽取与图邻居,避免按问句数放大 LLM/图查询成本。
+    不再重复问句实体识别与图邻居,避免按问句数放大 LLM/图查询成本。
     """
     # pylint: disable=too-many-locals  # 分句/链接/扩展/融合单点编排
     paths, subqueries, sub_parent_lists, clause_vectors = await _recall_with_decomposition(
@@ -1115,7 +1407,6 @@ async def _recall_stage(
         question=question,
         limits=limits,
         entity_extractor=entity_extractor,
-        entity_graph=entity_graph,
     )
     parent_ids, fused, id_to_parent = await _original_parent_ids(
         repo,
@@ -1127,6 +1418,10 @@ async def _recall_stage(
         limits=limits,
     )
     parent_ids = merge_multihop_parent_ids(parent_ids, sub_parent_lists, top_k=limits.parent_top_k)
+    if paths.neighbor_hits and _is_multihop_question(question):
+        parent_ids = _promote_neighbor_parents(
+            parent_ids, paths.neighbor_hits, top_k=limits.parent_top_k
+        )
     parent_ids = await finalize_evidence_parents(
         repo,
         embedder,
@@ -1155,9 +1450,8 @@ async def _recall_stage(
     return {
         "vector_hits": paths.vector_hits,
         "fulltext_hits": paths.fulltext_hits,
-        "entity_hits": paths.entity_hits,
         "neighbor_hits": paths.neighbor_hits,
-        "entity_graph": (paths.graph_state.as_dict() if paths.graph_state is not None else None),
+        "entity_graph": paths.graph_state.as_dict() if paths.graph_state is not None else None,
         "fused": fused,
         "id_to_parent": id_to_parent,
         "parent_ids": parent_ids,
@@ -1175,8 +1469,6 @@ async def _stage_with_parents(
     question: str,
     reranker: RerankPort | None,
     entity_extractor: EntityExtractorPort | None,
-    entity_quota: int,
-    entity_graph: EntityGraphLimits | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """执行共享召回段并按父块序取回父块行;返回 (召回段结果, 父块行)。"""
     stage = await _recall_stage(
@@ -1186,9 +1478,7 @@ async def _stage_with_parents(
         datasource_key=datasource_key,
         question=question,
         reranker=reranker,
-        limits=RecallLimits(entity_quota=entity_quota),
         entity_extractor=entity_extractor,
-        entity_graph=entity_graph,
     )
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=stage["parent_ids"])
     return stage, parents
@@ -1224,8 +1514,6 @@ async def retrieve_docs_with_plan(
     question: str,
     reranker: RerankPort | None = None,
     entity_extractor: EntityExtractorPort | None = None,
-    entity_quota: int = 8,
-    entity_graph: EntityGraphLimits | None = None,
 ) -> DocRetrieval:
     """检索并返回 doc_hints + 子句实体链接计划;失败降级空。"""
     try:
@@ -1237,8 +1525,6 @@ async def retrieve_docs_with_plan(
             question=question,
             reranker=reranker,
             entity_extractor=entity_extractor,
-            entity_quota=entity_quota,
-            entity_graph=entity_graph,
         )
         return DocRetrieval(
             doc_hints=_retrieved_docs(stage["parent_ids"], parents),
@@ -1258,8 +1544,6 @@ async def retrieve_docs(
     question: str,
     reranker: RerankPort | None = None,
     entity_extractor: EntityExtractorPort | None = None,
-    entity_quota: int = 8,
-    entity_graph: EntityGraphLimits | None = None,
 ) -> list[dict[str, str]]:
     """兼容入口:只返回文档段(既有调用方零改动)。"""
     return (
@@ -1271,8 +1555,6 @@ async def retrieve_docs(
             question=question,
             reranker=reranker,
             entity_extractor=entity_extractor,
-            entity_quota=entity_quota,
-            entity_graph=entity_graph,
         )
     ).doc_hints
 
@@ -1303,31 +1585,6 @@ def _probe_parent_rows(
     return parent_rows
 
 
-async def _probe_entity_graph(
-    repo: SqlDocumentRepo,
-    stage: dict[str, Any],
-    entity_extractor: EntityExtractorPort | None,
-    *,
-    tenant_id: str,
-    datasource_key: str,
-) -> dict[str, Any]:
-    """试跑实体图状态:门禁跑过直接复用;图关时补查覆盖计数供观测。"""
-    graph_state = stage["entity_graph"]
-    if isinstance(graph_state, dict):
-        return cast("dict[str, Any]", graph_state)
-    try:
-        coverage = await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
-    except Exception:
-        log.warning("实体覆盖查询失败(试跑标记 error)", exc_info=True)
-        return EntityGraphState(switch=False, active=False, reason="error", coverage={}).as_dict()
-    return build_entity_graph_state(
-        switch=False,
-        extractor_present=entity_extractor is not None,
-        coverage=coverage,
-        min_coverage=0.0,
-    ).as_dict()
-
-
 async def probe_docs(
     repo: SqlDocumentRepo,
     embedder: EmbeddingPort,
@@ -1338,16 +1595,13 @@ async def probe_docs(
     reranker: RerankPort | None = None,
     parent_top_k: int = _PARENT_TOP_K,
     entity_extractor: EntityExtractorPort | None = None,
-    entity_quota: int = 8,
-    entity_graph: EntityGraphLimits | None = None,
 ) -> dict[str, Any]:
     """检索试跑(只读零副作用):逐路命中+融合名次+父块回填,与主检索同源。
 
     与 retrieve_docs 共享 _recall_stage(同配置同输入父块序一致);异常不吞
     (区别于主检索的降级空收口,试跑失败应显式暴露);不落业务数据不失效
-    缓存(出站级用量留痕 sys_llm_usage 与主检索同口径)。实体路仅在注入
-    抽取器时出现在逐路面;邻居路仅在实体图门禁通过时出现,门禁原因与
-    覆盖计数随 entity_graph 一并返回。"""
+    缓存(出站级用量留痕 sys_llm_usage 与主检索同口径)。邻居路仅在实体图
+    门禁通过时出现在逐路面,门禁原因与覆盖计数随 entity_graph 一并返回。"""
     stage = await _recall_stage(
         repo,
         embedder,
@@ -1355,14 +1609,22 @@ async def probe_docs(
         datasource_key=datasource_key,
         question=question,
         reranker=reranker,
-        limits=RecallLimits(parent_top_k=parent_top_k, entity_quota=entity_quota),
+        limits=RecallLimits(parent_top_k=parent_top_k),
         entity_extractor=entity_extractor,
-        entity_graph=entity_graph,
     )
     parent_ids = stage["parent_ids"][:parent_top_k]
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=parent_ids)
+    graph = dict(stage["entity_graph"])
+    if not graph.get("coverage"):
+        # 门禁不通过时主检索路径不查覆盖(省一次聚合);试跑是诊断入口,补齐覆盖计数
+        try:
+            graph["coverage"] = _coverage_with_ratios(
+                await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
+            )
+        except Exception:
+            log.warning("试跑补查实体覆盖失败", exc_info=True)
     return {
-        "paths": probe_paths(stage, entity_extractor),
+        "paths": probe_paths(stage),
         "fused_children": [
             {
                 "child_id": str(cid),
@@ -1372,14 +1634,8 @@ async def probe_docs(
             for rank, cid in enumerate(stage["fused"], start=1)
         ],
         "parents": _probe_parent_rows(parent_ids, parents),
-        # 图关时仍返回覆盖计数:观测随既有试跑端点,不新增公开端点
-        "entity_graph": await _probe_entity_graph(
-            repo,
-            stage,
-            entity_extractor,
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-        ),
+        # 门禁状态随既有试跑端点返回(未生效时给出原因),不新增公开端点
+        "entity_graph": graph,
         "query_decomposition": list(stage.get("query_decomposition") or []),
         "doc_plan": stage.get("doc_plan"),
     }

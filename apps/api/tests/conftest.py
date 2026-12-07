@@ -84,6 +84,7 @@ TRUNCATED = (
     "rag.metric_definitions",
     "rag.document_pages",
     "rag.document_import_jobs",
+    "rag.document_entity_jobs",
     "rag.document_chunks",
     "rag.documents",
     "public.sys_api_key",

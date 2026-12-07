@@ -72,7 +72,7 @@ async def test_probe_paths_and_parents(client: AsyncClient, session: AsyncSessio
     assert [f["rank"] for f in fused] == list(range(1, len(fused) + 1))
     parents = body["parents"]
     assert parents, "父块应回填"
-    assert len(parents) <= 12
+    assert len(parents) <= 20  # 父块窗口缺省 top-20
     for rank, p in enumerate(parents, start=1):
         assert set(p.keys()) == {
             "parent_id",
@@ -97,7 +97,7 @@ async def test_probe_parent_top_k_honored(client: AsyncClient, session: AsyncSes
     common = {"datasource_key": "default", "question": "policy"}
     default = await client.get(PROBE, headers=headers, params=common)
     assert default.status_code == 200
-    assert len(default.json()["parents"]) == 8  # 文档只有 8 个父块,缺省 12 不截断
+    assert len(default.json()["parents"]) == 8  # 文档只有 8 个父块,缺省窗口 20 不截断
     narrowed = await client.get(PROBE, headers=headers, params={**common, "parent_top_k": 3})
     assert narrowed.status_code == 200
     assert len(narrowed.json()["parents"]) == 3

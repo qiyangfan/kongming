@@ -11,6 +11,8 @@ import logging
 import re
 import time
 import unicodedata
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from typing import Protocol, cast
 from urllib.parse import urlsplit
 
@@ -20,6 +22,18 @@ from sqlalchemy import text
 from kongming.config import Settings, get_settings
 from kongming.db import get_sessionmaker, uuid7
 from kongming.llmusage.events import enqueue_direct_llm_events
+from kongming.rag.entity_roles import (
+    ANCHOR_ROLES as ANCHOR_ROLES,
+)
+from kongming.rag.entity_roles import (
+    ENTITY_ROLES as ENTITY_ROLES,
+)
+from kongming.rag.entity_roles import (
+    is_bridgeable_anchor as is_bridgeable_anchor,
+)
+from kongming.rag.entity_roles import (
+    normalize_entity_role as normalize_entity_role,
+)
 from kongming.trace import get_trace_id
 
 log = logging.getLogger(__name__)
@@ -30,12 +44,14 @@ _REASON_RATELIMIT = "ratelimit"
 
 _SYSTEM_PROMPT = (
     "你是文档实体抽取器。给定一个父块文本与其切分出的子块列表,"
-    "为每个子块抽取实体:专有名词、别名、关键业务概念(如等级名、费用名、"
-    "流程名、规则名)。要求:\n"
+    "为每个子块抽取带类型的实体。要求:\n"
     "1. 只抽确定性指称,不抽泛词(如 系统、用户、内容、信息、规则)\n"
     "2. 实体名使用原文写法,每子块最多 8 个\n"
-    '3. 输出严格 JSON:{"entities": [[子块1的实体...], [子块2的实体...]]},'
-    "数组与子块一一对应,不输出任何其他文本"
+    "3. type 只能是:OPERATOR(运营商/机构主体)、REGISTRATION(注册号/登记号/牌照)、"
+    "MODEL(型号)、PRODUCT(产品名)、CONTRACT_ID(合同号/工单号/单据号)、"
+    "LOCATION(地点)、PERSON(人名)、ORG(组织)、EVENT(事件)、OTHER(其他)\n"
+    '4. 输出严格 JSON:{"entities": [[{"name":"实体1","type":"OPERATOR"}, ...],'
+    " [子块2的实体...]]},数组与子块一一对应,不输出任何其他文本"
 )
 
 # 响应族未完整取得(拒连在 macOS anyio 后端以 ReadError 浮现,按语义归纳)
@@ -53,11 +69,15 @@ _EXTRACT_RESPONSE_CAP = 1024 * 1024
 
 
 class EntityExtractError(Exception):
-    """实体抽取服务不可用/超时/报文畸形——调用方按降级处理(无实体)。"""
+    """实体抽取服务不可用/超时/报文畸形——调用方按降级处理(无实体)。
 
-    def __init__(self, reason: str, detail: str) -> None:
+    retryable=False 表示重试无意义(上游 4xx 这类请求本身有问题),后台作业应
+    直接落失败终态,不再浪费重试次数。"""
+
+    def __init__(self, reason: str, detail: str, *, retryable: bool = True) -> None:
         super().__init__(detail)
         self.reason = reason
+        self.retryable = retryable
 
 
 def normalize_entity_name(name: str) -> str:
@@ -66,13 +86,39 @@ def normalize_entity_name(name: str) -> str:
     return collapsed.casefold()
 
 
+# 法律实体后缀:只在词尾、且前面有空白/逗号时剥离,避免误伤普通词尾。
+# 覆盖常见公司/机构形态;不做同义词表,不按租户/文档名特判。
+_LEGAL_SUFFIX_RE = re.compile(
+    r"(?:[,\s]+)(?:inc|incorporated|llc|ltd|limited|corp|corporation|co|company|"
+    r"plc|gmbh|ag|sa|bv|nv|pty|llp|lp|pc|pllc|srl|kk|oyj|ab)\.?$",
+    re.IGNORECASE,
+)
+_LEGAL_SUFFIX_MAX_STRIP = 3  # 兼容 "Co., Ltd." 这类叠加后缀
+
+
+def canonical_entity_name(name: str) -> str:
+    """实体 join 键:规范化 + 去首尾标点 + 法律后缀收敛(纯函数)。
+
+    只剥离确定性的机构后缀(Inc/LLC/Ltd 等,后缀前须为空白或逗号);
+    不做同义词表或向量聚类,避免把不同实体误并。"""
+    norm = normalize_entity_name(name).strip(" \t\r\n.,;:，。；：、()（）[]【】")
+    for _ in range(_LEGAL_SUFFIX_MAX_STRIP):
+        stripped = _LEGAL_SUFFIX_RE.sub("", norm).strip(" \t\r\n.,;:，。；：、")
+        if stripped == norm or len(stripped) < 2:
+            break
+        norm = stripped
+    return norm
+
+
 class EntityExtractorPort(Protocol):
     """实体抽取窄端口(父块批量抽取 + 问句实体识别)。
 
     实现=DocEntityExtractor(api 面 openai 兼容出站);检索/上传编排与
     测试脚本假体都按端口消费(端口纪律,同 RerankPort 形态)。"""
 
-    async def extract(self, parent_text: str, child_texts: list[str]) -> list[list[str]]: ...
+    async def extract(
+        self, parent_text: str, child_texts: list[str]
+    ) -> Sequence[Sequence[tuple[str, str] | str]]: ...
 
     async def query_entities(self, question: str, *, max_entities: int = 8) -> list[str]: ...
 
@@ -87,11 +133,24 @@ def _strip_code_fence(body: str) -> str:
 
 
 def _json_dict(raw: str, detail: str) -> dict[str, object]:
-    """响应 JSON 装载并校验顶层对象(代码栅栏容忍;strict 装载产物显式定型)。"""
+    """响应 JSON 装载并校验顶层对象(代码栅栏与前后缀噪声容忍)。
+
+    抽取器偶发在 JSON 前后带解释文字:先按原样解析,失败再截取最外层 {...}
+    重试一次;仍失败才判报文畸形(被截断的报文救不回来,照实判失败)。
+    """
+    body = _strip_code_fence(raw)
     try:
-        data = json.loads(_strip_code_fence(raw))
-    except (ValueError, TypeError) as e:
-        raise EntityExtractError(_REASON_UNAVAILABLE, f"响应报文畸形({type(e).__name__})") from e
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        start, end = body.find("{"), body.rfind("}")
+        if start < 0 or end <= start:
+            raise EntityExtractError(_REASON_UNAVAILABLE, "响应报文畸形(JSONDecodeError)") from None
+        try:
+            data = json.loads(body[start : end + 1])
+        except (ValueError, TypeError) as e:
+            raise EntityExtractError(
+                _REASON_UNAVAILABLE, f"响应报文畸形({type(e).__name__})"
+            ) from e
     if not isinstance(data, dict):
         raise EntityExtractError(_REASON_UNAVAILABLE, detail)
     return cast("dict[str, object]", data)
@@ -134,19 +193,35 @@ def _parse_chat_reply(raw: str) -> tuple[str, tuple[int, int, int]]:
     return content, _usage_tokens(payload)
 
 
-def _parse_entities(raw: str, child_count: int) -> list[list[str]]:
-    """父块批量抽取响应解析:返回与子块一一对应的实体名列表(已规范化去重)。
+def _entity_pair(item: object) -> tuple[str, str] | None:
+    """单条实体项 → (原文名, 角色);空名/畸形返回 None。
+
+    兼容旧形态纯字符串(type=OTHER)与 {"name","type"} 对象。返回原文名,
+    由服务层再算规范化 join 键(索引同时保留原文名与规范化名)。"""
+    if isinstance(item, dict):
+        body = cast("dict[str, object]", item)
+        name = body.get("name") or body.get("entity") or body.get("text")
+        role = body.get("type") or body.get("role") or "OTHER"
+        text = str(name or "")
+    else:
+        text, role = str(item), "OTHER"
+    if not normalize_entity_name(text):
+        return None
+    return text.strip(), normalize_entity_role(role)
+
+
+def _parse_entities(raw: str, child_count: int) -> list[list[tuple[str, str]]]:
+    """父块批量抽取响应解析:返回与子块一一对应的 (实体名, 角色) 列表。
 
     长度不符按子块数截断/补空(抽多不惩罚);格子非数组按空处理。"""
     data = _json_dict(raw, "响应报文畸形(对象缺失)")
     entities = _obj_list(data.get("entities"), "响应缺 entities 数组")
-    out: list[list[str]] = []
+    out: list[list[tuple[str, str]]] = []
     for i in range(child_count):
         cell: object = entities[i] if i < len(entities) else []
         cell_list = cast("list[object]", cell) if isinstance(cell, list) else []
-        names = [str(x) for x in cell_list]
-        normalized = {normalize_entity_name(n) for n in names if normalize_entity_name(n)}
-        out.append(sorted(normalized))
+        pairs = {pair for item in cell_list if (pair := _entity_pair(item)) is not None}
+        out.append(sorted(pairs))
     return out
 
 
@@ -172,32 +247,42 @@ class DocEntityExtractor:
         self._api_key = api_key
         self._timeout_s = timeout_s
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
 
     def __repr__(self) -> str:  # 凭证不进 repr
         return f"DocEntityExtractor(model={self.model})"
 
-    async def _post_chat(self, system: str, user_content: str) -> str:
-        """单次流式 POST 并按字节闸读满响应正文(不解析)。"""
-        async with (
-            httpx.AsyncClient(
+    def _get_client(self) -> httpx.AsyncClient:
+        """实例内复用单个客户端:并发抽取下每个父块一次 TLS 握手代价可观。"""
+        if self._client is None:
+            self._client = httpx.AsyncClient(
                 trust_env=False,  # 出站受控:不采环境代理(与精排级同源)
                 timeout=httpx.Timeout(self._timeout_s),
                 transport=self._transport,
-            ) as client,
-            client.stream(
-                "POST",
-                self._endpoint,
-                json={
-                    "model": self.model,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user_content},
-                    ],
-                    "temperature": 0,
-                },
-                headers={"Authorization": f"Bearer {self._api_key}"},
-            ) as resp,
-        ):
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        """关闭复用客户端(调用方生命周期结束时调用)。"""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    async def _post_chat(self, system: str, user_content: str) -> str:
+        """单次流式 POST 并按字节闸读满响应正文(不解析)。"""
+        async with self._get_client().stream(
+            "POST",
+            self._endpoint,
+            json={
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_content},
+                ],
+                "temperature": 0,
+            },
+            headers={"Authorization": f"Bearer {self._api_key}"},
+        ) as resp:
             resp.raise_for_status()
             buf = bytearray()
             async for chunk in resp.aiter_bytes(65536):
@@ -220,7 +305,9 @@ class DocEntityExtractor:
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             reason = _REASON_RATELIMIT if code == 429 else _REASON_UNAVAILABLE
-            raise EntityExtractError(reason, f"上游 HTTP {code}") from e
+            # 4xx(除 429 限流)是请求本身的问题,重试只会重复失败
+            retryable = code in (408, 425, 429) or code >= 500
+            raise EntityExtractError(reason, f"上游 HTTP {code}", retryable=retryable) from e
         except httpx.TransportError as e:
             raise EntityExtractError(_REASON_UNAVAILABLE, f"传输失败({type(e).__name__})") from e
         else:
@@ -283,24 +370,26 @@ class DocEntityExtractor:
         except Exception:  # 观测入队失败不得掩盖抽取结果(本方法在 finally 中)
             log.warning("实体抽取事件入队失败(不阻断)", exc_info=True)
 
-    async def extract(self, parent_text: str, child_texts: list[str]) -> list[list[str]]:
-        """父块批量抽取:返回与 child_texts 一一对应的实体名列表(已规范化)。
+    async def extract(
+        self, parent_text: str, child_texts: list[str]
+    ) -> list[list[tuple[str, str]]]:
+        """父块批量抽取:返回与 child_texts 一一对应的 (实体名, 角色) 列表。
 
         子块列表为空或父块无文本时零出站返回空(不留痕);抽多不惩罚
         (截断对齐)。留痕 status=结果态(报文畸形=ERROR)。"""
         if not child_texts or not parent_text.strip():
             return [[] for _ in child_texts]
         started = time.monotonic()
-        status = "SUCCESS"
+        # 初值 ERROR:只有解析完整成功才改 SUCCESS(取消/未知异常不得记成成功)
+        status = "ERROR"
         tokens = (0, 0, 0)
         try:
             numbered = "\n".join(f"[{i}] {t}" for i, t in enumerate(child_texts))
             user_content = f"# 父块\n{parent_text[:2000]}\n\n# 子块\n{numbered}"
             raw, tokens = await self._chat(_SYSTEM_PROMPT, user_content)
-            return _parse_entities(raw, len(child_texts))
-        except EntityExtractError:
-            status = "ERROR"
-            raise
+            parsed = _parse_entities(raw, len(child_texts))
+            status = "SUCCESS"
+            return parsed
         finally:
             await self._record_usage(int((time.monotonic() - started) * 1000), status, tokens)
 
@@ -353,6 +442,22 @@ def _is_private_host(hostname: str) -> bool:
         if o[0] == 169 and o[1] == 254:
             return True
     return False
+
+
+@asynccontextmanager
+async def doc_entity_extractor_scope() -> AsyncGenerator[DocEntityExtractor | None]:
+    """按配置建抽取器,退出时关闭其复用连接;调用方不必关心生命周期。"""
+    extractor = build_doc_entity_extractor()
+    try:
+        yield extractor
+    finally:
+        # 端口协议不强制 aclose(测试替身可能没有),按可选能力收口
+        if extractor is not None:
+            closer = cast(
+                "Callable[[], Awaitable[None]] | None", getattr(extractor, "aclose", None)
+            )
+            if callable(closer):
+                await closer()
 
 
 def build_doc_entity_extractor(settings: Settings | None = None) -> DocEntityExtractor | None:

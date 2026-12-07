@@ -293,9 +293,9 @@ class Settings(BaseSettings):
     rerank_score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)  # 0=不过滤
     rerank_timeout_ms: int = Field(default=3000, ge=100, le=30000)
 
-    # 文档实体抽取/检索扩展(部署级,缺省关=能力从未存在,合法缺省)。
-    # 组合残缺(enabled 但端点/key/model 任一缺)prod 拒启/dev 告警降级
-    # (同 rerank 口径)。凭证只存控制面环境变量。
+    # 文档实体抽取(部署级,缺省关=能力从未存在,合法缺省)。抽取由后台作业
+    # 执行,不阻塞上传;组合残缺(enabled 但端点/key/model 任一缺)prod 拒启、
+    # dev 告警降级(同 rerank 口径)。凭证只存控制面环境变量。
     doc_entity_enabled: bool = False
     doc_entity_llm_base_url: str = ""  # openai 兼容 chat 端点(…/v1)
     doc_entity_llm_api_key: str = ""
@@ -303,16 +303,12 @@ class Settings(BaseSettings):
     # 出口归因(与 agent 同语义):muniu=经网关(计费行由 muniu 报),
     # direct=直连端点(可上报非计费观测),unknown=不归因(缺省,不上报)
     doc_entity_llm_via: Literal["muniu", "direct", "unknown"] = "unknown"
-    doc_entity_timeout_ms: int = Field(default=8000, ge=500, le=60000)
-    doc_entity_query_max: int = Field(default=8, ge=1, le=50)  # 实体路并入候选池配额
+    # 后台作业不占用户等待,超时放宽到分钟级(仍受上限封顶)
+    doc_entity_timeout_ms: int = Field(default=30000, ge=500, le=120000)
+    # 抽取并发:文档级 worker 数 × 单文档内父块并发;两者相乘是 LLM 并发上限
+    doc_entity_workers: int = Field(default=2, ge=1, le=8)
+    doc_entity_parent_concurrency: int = Field(default=4, ge=1, le=16)
     doc_entity_allow_private_llm: bool = False  # 私网/本机 LLM 端点显式豁免(本地 dev)
-
-    # 实体图邻居路(部署级,缺省关;仅实体抽取开启且覆盖达标时生效)
-    doc_entity_graph_enabled: bool = False
-    doc_entity_graph_seed_limit: int = Field(default=5, ge=1, le=50)
-    doc_entity_graph_entity_seed_max: int = Field(default=20, ge=1, le=200)
-    doc_entity_graph_neighbor_quota: int = Field(default=20, ge=1, le=200)
-    doc_entity_graph_min_coverage: float = Field(default=0.3, ge=0.0, le=1.0)
 
     # 子块句界校准(独立部署开关,缺省关=切分与既有实现逐字一致)
     doc_chunk_sentence_boundary: bool = False

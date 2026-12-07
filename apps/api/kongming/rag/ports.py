@@ -47,7 +47,26 @@ class EntityGraphPort(Protocol):
         entity_seed_max: int,
         limit: int,
         min_shared: int = 2,
+        extra_names: Sequence[str] = (),
     ) -> tuple[list[str], list[dict[str, Any]]]: ...
+
+    async def seed_parent_content(
+        self, *, tenant_id: str, datasource_key: str, seed_ids: list[str]
+    ) -> str | None:
+        """种子子块所属父块正文(标题主体抽取用)。"""
+        ...
+
+    async def title_bridge_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        name: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """标题主体精确桥:其他文档每文档一条最优父块。"""
+        ...
 
 
 class QueryHistoryWriter(Protocol):

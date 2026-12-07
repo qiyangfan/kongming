@@ -3,6 +3,8 @@
 # pylint: disable=too-many-lines  # 文档/画像/链接仓储单点;拆分随能力域重构
 
 import json
+import logging
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +16,20 @@ from kongming.db import uuid7
 from kongming.rag.catalog import vec_literal
 from kongming.rag.chunker import index_text
 from kongming.rag.doc_links import extract_document_links
+from kongming.rag.entity_roles import ANCHOR_ROLES, is_bridgeable_anchor, role_weight_case
+
+_log = logging.getLogger(__name__)
+
+_ENTITY_SEED_MAX_DF_RATIO = 0.25  # 锚点角色实体跨文档 df 上限(泛化实体不桥接)
+# df 阈值下限:跨文档桥接的最小形态是 df=2,语料不足 8 份时比例阈值会低于 2,
+# 锚点全被剔除、图路径恒空却仍报「已启用」;下限保证小语料也按最小形态放行
+_ENTITY_SEED_MIN_DF = 2
+# 画像别名整表读的上限(检索热路径每查询都读;超限只影响精确别名链接的覆盖)
+_PROFILE_ALIAS_LIMIT = 5000
+# 种子分页取数的行数上限(防极端语料把查询拖长)
+_SEED_FETCH_MAX_ROWS = 2000
+# 抽取失败重试的退避基数(秒):第 n 次重试前需等待 n×基数,避免限流时连打
+_ENTITY_RETRY_BACKOFF_SECONDS = 30
 
 _INSERT_DOCUMENT = (
     "INSERT INTO rag.documents"
@@ -343,7 +359,10 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         )
 
     async def profile_aliases(self, *, tenant_id: str, datasource_key: str) -> list[dict[str, Any]]:
-        """当前租户/数据源的画像别名集(实体链接精确匹配输入)。"""
+        """当前租户/数据源的画像别名集(实体链接精确匹配输入)。
+
+        整表读有上限(检索热路径每查询都读);按 document_id 倒序取最新的
+        _PROFILE_ALIAS_LIMIT 行,超限截断并告警——升序会让新增文档的别名被静默丢弃。"""
         rows = (
             (
                 await self._s.execute(
@@ -351,13 +370,25 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         "SELECT document_id, title, alias_keys"
                         " FROM rag.document_profiles"
                         " WHERE tenant_id=:t AND datasource_key=:d"
+                        "   AND alias_keys IS NOT NULL AND cardinality(alias_keys) > 0"
+                        " ORDER BY document_id DESC"
+                        " LIMIT :limit"
                     ),
-                    {"t": tenant_id, "d": datasource_key},
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "limit": _PROFILE_ALIAS_LIMIT + 1,
+                    },
                 )
             )
             .mappings()
             .all()
         )
+        if len(rows) > _PROFILE_ALIAS_LIMIT:
+            _log.warning(
+                "画像别名超出整表读上限(limit=%d),仅保留最新文档的别名", _PROFILE_ALIAS_LIMIT
+            )
+            rows = rows[:_PROFILE_ALIAS_LIMIT]
         return [dict(r) for r in rows]
 
     async def profile_candidates(
@@ -438,29 +469,41 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
     async def _insert_chunks(self, ctx: _ChunkWrite, write: _DocWrite) -> None:
         """按落库序逐块插入;子块依次取 vectors 中同序的向量。"""
         vi = 0  # vectors 与 CHILD 块同序
+        params: list[dict[str, Any]] = []
         for c in write.chunks:
             vec = None
             if c["level"] == "CHILD":
                 vec = write.vectors[vi] if vi < len(write.vectors) else None
                 vi += 1
-            await self._s.execute(text(_chunk_insert_sql(self._ts)), _chunk_params(c, ctx, vec))
+            params.append(_chunk_params(c, ctx, vec))
+        if params:
+            # 批量插入:大文档逐块一次往返会到数千次
+            await self._s.execute(text(_chunk_insert_sql(self._ts)), params)
 
-    async def list_documents(self, *, tenant_id: str, datasource_key: str) -> list[dict[str, Any]]:
-        rows = (
-            (
-                await self._s.execute(
-                    text(
-                        "SELECT id, doc_name, block_count, page_count, parse_profile,"
-                        "       content_hash, updated_at"
-                        " FROM rag.documents WHERE tenant_id=:t AND datasource_key=:d"
-                        " ORDER BY updated_at DESC"
-                    ),
-                    {"t": tenant_id, "d": datasource_key},
-                )
-            )
-            .mappings()
-            .all()
+    async def list_documents(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """租户+数据源下的文档行(按更新时间倒序,id 兜底定序)。
+
+        limit 缺省不限(内部召回/回填要全量);对外列表端点传上限以约束响应体积。
+        """
+        sql = (
+            "SELECT id, doc_name, block_count, page_count, parse_profile,"
+            "       content_hash, updated_at"
+            " FROM rag.documents WHERE tenant_id=:t AND datasource_key=:d"
+            " ORDER BY updated_at DESC, id DESC"
         )
+        params: dict[str, object] = {"t": tenant_id, "d": datasource_key}
+        if limit is not None:
+            sql += " LIMIT :l OFFSET :o"
+            params["l"] = limit
+            params["o"] = offset
+        rows = (await self._s.execute(text(sql), params)).mappings().all()
         return [dict(r) for r in rows]
 
     async def delete_document(self, *, doc_id: str, tenant_id: str) -> bool:
@@ -472,22 +515,22 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         ).scalar_one_or_none()
         return hit is not None
 
-    async def list_chunks(self, *, doc_id: str, tenant_id: str) -> list[dict[str, Any]]:
-        rows = (
-            (
-                await self._s.execute(
-                    text(
-                        "SELECT id, chunk_level, seq, source_ref, content,"
-                        "       embedding IS NOT NULL AS has_embedding"
-                        " FROM rag.document_chunks WHERE document_id=:i AND tenant_id=:t"
-                        " ORDER BY seq"
-                    ),
-                    {"i": doc_id, "t": tenant_id},
-                )
-            )
-            .mappings()
-            .all()
+    async def list_chunks(
+        self, *, doc_id: str, tenant_id: str, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """文档全部块(按 seq 升序);limit 缺省不限,对外端点传上限以约束响应体积。"""
+        sql = (
+            "SELECT id, chunk_level, seq, source_ref, content,"
+            "       embedding IS NOT NULL AS has_embedding"
+            " FROM rag.document_chunks WHERE document_id=:i AND tenant_id=:t"
+            " ORDER BY seq"
         )
+        params: dict[str, object] = {"i": doc_id, "t": tenant_id}
+        if limit is not None:
+            sql += " LIMIT :l OFFSET :o"
+            params["l"] = limit
+            params["o"] = offset
+        rows = (await self._s.execute(text(sql), params)).mappings().all()
         return [dict(r) for r in rows]
 
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:
@@ -711,11 +754,11 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         tenant_id: str,
         datasource_key: str,
         document_id: str,
-        rows: list[tuple[str, str, str]],
+        rows: list[tuple[str, str, str, str]],
     ) -> int:
         """文档实体覆盖式重建(先清后插;返回落库行数)。
 
-        rows=(chunk_id, name, name_normalized);调用方负责 commit。
+        rows=(chunk_id, name, name_normalized, role);调用方负责 commit。
         实体名 tsv 与分块 tsv 同一部署分词配置(写读同源,单配置单源)。"""
         await self._s.execute(
             text("DELETE FROM rag.document_chunk_entities WHERE document_id=:d"),
@@ -723,13 +766,13 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         )
         if not rows:
             return 0
-        await self._s.execute(
+        result = await self._s.execute(
             text(
                 # S608 豁免:{self._ts} 为白名单校验后的配置名
                 "INSERT INTO rag.document_chunk_entities"  # noqa: S608
                 " (id, document_id, chunk_id, tenant_id, datasource_key,"
-                "  name, name_normalized, name_tsv)"
-                " VALUES (:i, :d, :c, :t, :k, :n, :nn,"
+                "  name, name_normalized, role, name_tsv)"
+                " VALUES (:i, :d, :c, :t, :k, :n, :nn, :r,"
                 f"  to_tsvector('{self._ts}', CAST(:nn AS varchar)))"
                 " ON CONFLICT (chunk_id, name_normalized) DO NOTHING"
             ),
@@ -742,11 +785,13 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                     "k": datasource_key,
                     "n": name,
                     "nn": norm,
+                    "r": role,
                 }
-                for chunk_id, name, norm in rows
+                for chunk_id, name, norm, role in rows
             ],
         )
-        return len(rows)
+        # 返回实际落库行数:ON CONFLICT DO NOTHING 会丢同块同名行,不能用 len(rows)
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def fetch_doc_for_enrich(self, *, tenant_id: str, doc_id: str) -> dict[str, Any] | None:
         """文档行 + 全部块(enrich 抽取输入;块按 seq 序)。租户收敛,他租户 404 同形。"""
@@ -798,6 +843,7 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         f"   unnest(tsvector_to_array(to_tsvector('{self._ts}', :q))) AS tok"
                         "    WHERE length(tok) >= 2"
                         f"      AND name_tsv @@ plainto_tsquery('{self._ts}', tok))"
+                        " ORDER BY name_normalized ASC"
                         " LIMIT :limit"
                     ),
                     {"t": tenant_id, "d": datasource_key, "q": question, "limit": limit},
@@ -808,52 +854,202 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         )
         return [str(r["name_normalized"]) for r in rows]
 
-    async def recall_children_by_entities(
-        self,
-        *,
-        tenant_id: str,
-        datasource_key: str,
-        names: list[str],
-        limit: int,
-        min_shared: int = 1,
-    ) -> list[dict[str, Any]]:
-        """实体 join:按共享实体数排序的子块行(租户+数据源双过滤)。
+    async def entity_index_ready(self, *, tenant_id: str, datasource_key: str) -> bool:
+        """实体索引就绪:已有角色锚点且无排队/执行中的抽取作业。
 
-        min_shared=入池门槛:仅共享 ≥min_shared 个查询实体的子块入池
-        (单一实体共现非桥接,防泛频实体挤占融合池);count(*) 在
-        (chunk_id, name_normalized) 唯一约束下恰=命中的去重查询实体数。
-        tiebreak 用 id 升序(uuid7 时间有序,确定性);行含 match_count 供
-        试跑逐路展示。"""
-        if not names:
-            return []
-        rows = (
+        作业未清空时图路径停用,避免用部分索引做跨文档桥接。"""
+        value = (
+            await self._s.execute(
+                text(
+                    "SELECT EXISTS ("
+                    " SELECT 1 FROM rag.document_chunk_entities"
+                    " WHERE tenant_id=:t AND datasource_key=:d AND role = ANY(:roles)"
+                    ") AND NOT EXISTS ("
+                    " SELECT 1 FROM rag.document_entity_jobs"
+                    " WHERE tenant_id=:t AND datasource_key=:d"
+                    "   AND status IN ('QUEUED','RUNNING')"
+                    ")"
+                ),
+                {"t": tenant_id, "d": datasource_key, "roles": list(ANCHOR_ROLES)},
+            )
+        ).scalar_one()
+        return bool(value)
+
+    # ── 文档实体抽取作业(上传/导入登记,后台 worker 领取) ──
+
+    async def has_pending_entity_jobs(self, *, tenant_id: str, datasource_key: str) -> bool:
+        """该数据源是否有排队或执行中的抽取作业(索引仍在构建的判据)。"""
+        value = (
+            await self._s.execute(
+                text(
+                    "SELECT EXISTS ("
+                    " SELECT 1 FROM rag.document_entity_jobs"
+                    " WHERE tenant_id=:t AND datasource_key=:d"
+                    "   AND status IN ('QUEUED','RUNNING')"
+                    ")"
+                ),
+                {"t": tenant_id, "d": datasource_key},
+            )
+        ).scalar_one()
+        return bool(value)
+
+    async def enqueue_entity_job(
+        self, *, tenant_id: str, datasource_key: str, document_id: str
+    ) -> None:
+        """在保存点内登记或重置文档抽取作业(与文档写入同事务,失败不毁主写入)。
+
+        覆盖式写入会换新 document_id,冲突分支实际不可达;保留它只为防御
+        「对同一 document_id 重登记」,且不会把 RUNNING 作业打回 QUEUED。
+        作业行随文档级联删除。调用方负责 commit。"""
+        async with self._s.begin_nested():
+            await self._s.execute(
+                text(
+                    "INSERT INTO rag.document_entity_jobs"
+                    " (document_id, tenant_id, datasource_key)"
+                    " VALUES (:d, :t, :k)"
+                    " ON CONFLICT (document_id) DO UPDATE SET"
+                    "  status='QUEUED', attempts=0, entities=0, error=NULL,"
+                    "  updated_at=now(), finished_at=NULL"
+                    # 覆盖式写入后 document_id 必变,冲突分支仅为防御:不得把正在跑的
+                    # 作业打回 QUEUED(会造成重复抽取并绕过重试上限)
+                    " WHERE rag.document_entity_jobs.status <> 'RUNNING'"
+                ),
+                {"d": document_id, "t": tenant_id, "k": datasource_key},
+            )
+
+    async def ensure_entity_job(
+        self, *, tenant_id: str, datasource_key: str, document_id: str
+    ) -> None:
+        """幂等补登记:仅当该数据源整体还没有实体行、且本文档无作业行时登记。
+
+        用于幂等跳过的重复上传/导入:抽取端点晚于首次入库开启时,这些文档此前
+        不会留下作业行、永远不会被后台抽取。数据源已有实体行时一律不补——那说明
+        抽取已跑过,无实体行只代表「抽过但没抽到」,重排会白费出站,还会让该数据源
+        的图路径在排队期间停用(部分索引的存量文档走回填脚本)。调用方负责 commit。"""
+        async with self._s.begin_nested():
+            await self._s.execute(
+                text(
+                    # 参数同时出现在 SELECT 列表与子查询 WHERE 里,不加显式转换
+                    # PostgreSQL 会推断出不一致类型(inconsistent types deduced)
+                    "INSERT INTO rag.document_entity_jobs"
+                    " (document_id, tenant_id, datasource_key)"
+                    " SELECT CAST(:d AS uuid), CAST(:t AS uuid), CAST(:k AS varchar)"
+                    " WHERE NOT EXISTS ("
+                    "  SELECT 1 FROM rag.document_chunk_entities"
+                    "  WHERE tenant_id = CAST(:t AS uuid)"
+                    "    AND datasource_key = CAST(:k AS varchar)"
+                    " )"
+                    " ON CONFLICT (document_id) DO NOTHING"
+                ),
+                {"d": document_id, "t": tenant_id, "k": datasource_key},
+            )
+
+    async def clear_entity_job(self, *, document_id: str) -> None:
+        """删除未在执行的抽取作业(手动补抽后避免 worker 重复出站)。"""
+        await self._s.execute(
+            text(
+                "DELETE FROM rag.document_entity_jobs WHERE document_id=:d AND status <> 'RUNNING'"
+            ),
+            {"d": document_id},
+        )
+
+    async def claim_entity_job(self) -> dict[str, Any] | None:
+        """领取最早 QUEUED 作业并置 RUNNING(SKIP LOCKED 支持多 worker)。"""
+        row = (
             (
                 await self._s.execute(
                     text(
-                        "SELECT c.id, c.parent_id, c.source_ref, count(*) AS match_count"
-                        " FROM rag.document_chunk_entities e"
-                        " JOIN rag.document_chunks c ON c.id = e.chunk_id"
-                        " WHERE e.tenant_id=:t AND e.datasource_key=:d"
-                        "   AND e.name_normalized = ANY(:names)"
-                        "   AND c.chunk_level='CHILD'"
-                        " GROUP BY c.id, c.parent_id, c.source_ref"
-                        " HAVING count(*) >= :min_shared"
-                        " ORDER BY match_count DESC, c.id ASC"
-                        " LIMIT :limit"
+                        "WITH next AS ("
+                        " SELECT document_id FROM rag.document_entity_jobs"
+                        " WHERE status='QUEUED'"
+                        "   AND (attempts = 0 OR updated_at <="
+                        "        now() - (attempts * :backoff) * interval '1 second')"
+                        " ORDER BY created_at"
+                        " FOR UPDATE SKIP LOCKED LIMIT 1"
+                        ")"
+                        " UPDATE rag.document_entity_jobs j"
+                        " SET status='RUNNING', attempts=j.attempts+1, updated_at=now()"
+                        " FROM next WHERE j.document_id=next.document_id"
+                        " RETURNING j.document_id, j.tenant_id, j.datasource_key, j.attempts"
                     ),
-                    {
-                        "t": tenant_id,
-                        "d": datasource_key,
-                        "names": names,
-                        "limit": limit,
-                        "min_shared": min_shared,
-                    },
+                    {"backoff": _ENTITY_RETRY_BACKOFF_SECONDS},
                 )
             )
             .mappings()
-            .all()
+            .one_or_none()
         )
-        return [dict(r) for r in rows]
+        return dict(row) if row is not None else None
+
+    async def mark_entity_job_done(self, *, document_id: str, entities: int) -> None:
+        """作业成功终态(实体行数入账;调用方负责 commit)。
+
+        只改 RUNNING:作业被陈旧回收并被他人重领后,原 worker 的终态不得覆盖
+        新一轮执行(否则 RUNNING 被写成 DONE/QUEUED,重试上限与状态机都被绕过)。"""
+        await self._s.execute(
+            text(
+                "UPDATE rag.document_entity_jobs"
+                " SET status='DONE', entities=:n, error=NULL,"
+                "     updated_at=now(), finished_at=now()"
+                " WHERE document_id=:d AND status='RUNNING'"
+            ),
+            {"d": document_id, "n": entities},
+        )
+
+    async def mark_entity_job_retry(self, *, document_id: str, error: str) -> None:
+        """可重试失败回 QUEUED;重试上限由调用方按 attempts 判定(仅改 RUNNING)。"""
+        await self._s.execute(
+            text(
+                "UPDATE rag.document_entity_jobs"
+                " SET status='QUEUED', error=:e, updated_at=now()"
+                " WHERE document_id=:d AND status='RUNNING'"
+            ),
+            {"d": document_id, "e": error[:200]},
+        )
+
+    async def mark_entity_job_failed(self, *, document_id: str, error: str) -> None:
+        """不可重试或超过重试上限的失败终态(仅改 RUNNING)。"""
+        await self._s.execute(
+            text(
+                "UPDATE rag.document_entity_jobs"
+                " SET status='FAILED', error=:e,"
+                "     updated_at=now(), finished_at=now()"
+                " WHERE document_id=:d AND status='RUNNING'"
+            ),
+            {"d": document_id, "e": error[:200]},
+        )
+
+    async def recover_running_entity_jobs(self) -> int:
+        """启动扫描:上个进程中断的 RUNNING 作业回到 QUEUED(调用方 commit)。"""
+        result = await self._s.execute(
+            text(
+                "UPDATE rag.document_entity_jobs"
+                " SET status='QUEUED', attempts=greatest(attempts - 1, 0), updated_at=now()"
+                " WHERE status='RUNNING'"
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def reclaim_stale_entity_jobs(
+        self, *, stale_minutes: int, live_ids: Collection[str] = ()
+    ) -> int:
+        """回收长时间停在 RUNNING 的作业(进程内任务被取消/连接失效等)。
+
+        作业不心跳,故阈值取保守值:正常抽取远小于此,超过即可判定为无人认领。
+        live_ids 是本进程正在抽取的作业:长抽取可能超过阈值,把它们排除在外,
+        否则同一文档会被重领并发出第二次抽取(重复计费 + 覆盖式写并发)。
+        回收时回退一次 attempts(领取已 +1 但并未真正失败)。"""
+        result = await self._s.execute(
+            text(
+                "UPDATE rag.document_entity_jobs"
+                " SET status='QUEUED', attempts=greatest(attempts - 1, 0),"
+                "     updated_at=now(), error='stale_running_reclaimed'"
+                " WHERE status='RUNNING'"
+                "   AND updated_at < now() - (:m * interval '1 minute')"
+                "   AND NOT (document_id = ANY(:live))"
+            ),
+            {"m": stale_minutes, "live": list(live_ids)},
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def _fetch_seed_entities(
         self,
@@ -862,10 +1058,17 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         datasource_key: str,
         chunk_ids: list[str],
         limit: int,
+        anchor_roles: tuple[str, ...] = ANCHOR_ROLES,
     ) -> list[str]:
-        """种子子块的规范化实体名(按种子内出现次数降序,确定性 tiebreak)。
+        """种子文档的规范化锚点实体名(按文档内出现次数降序,确定性 tiebreak)。
 
-        只读种子块自身的实体,不递归；租户+数据源双过滤与 query 实体路同口径。
+        先由种子子块定位文档,再取该文档全部“角色明确”的实体(运营商/注册号/
+        型号/合同号等);地点/事件/泛词不参与桥接。锚点实体出现的文档数超过
+        「已建索引文档数」25% 时按泛词剔除(分母只算有锚点实体的文档,部分索引
+        下不会被未抽取文档虚增),阈值不低于 _ENTITY_SEED_MIN_DF(小语料也放行
+        最小桥接形态);角色为空时不启用图路径。具体性约束在 Python 侧过滤,故
+        一次取满 _SEED_FETCH_MAX_ROWS 行再筛——分页会按页重算全租户聚合,同一
+        查询最多几十次。
         """
         if not chunk_ids or limit <= 0:
             return []
@@ -873,26 +1076,51 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             (
                 await self._s.execute(
                     text(
-                        "SELECT name_normalized, count(*) AS seed_hits"
-                        " FROM rag.document_chunk_entities"
-                        " WHERE tenant_id=:t AND datasource_key=:d"
-                        "   AND chunk_id = ANY(:ids)"
-                        " GROUP BY name_normalized"
-                        " ORDER BY seed_hits DESC, name_normalized ASC"
+                        "WITH seed_docs AS ("
+                        "  SELECT DISTINCT document_id FROM rag.document_chunks"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND id = ANY(:ids)"
+                        "), seed AS ("
+                        "  SELECT name_normalized, count(*) AS seed_hits"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d"
+                        "    AND document_id IN (SELECT document_id FROM seed_docs)"
+                        "    AND role = ANY(:roles)"
+                        "  GROUP BY name_normalized"
+                        "), stats AS ("
+                        "  SELECT name_normalized, count(DISTINCT document_id) AS doc_df"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d"
+                        "    AND role = ANY(:roles)"
+                        "    AND name_normalized IN (SELECT name_normalized FROM seed)"
+                        "  GROUP BY name_normalized"
+                        "), total AS ("
+                        "  SELECT count(DISTINCT document_id) AS docs"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND role = ANY(:roles)"
+                        ")"
+                        " SELECT s.name_normalized"
+                        " FROM seed s JOIN stats st USING (name_normalized), total"
+                        " WHERE st.doc_df <= greatest("
+                        "   CAST(:ratio AS double precision) * total.docs, :min_df)"
+                        " ORDER BY s.seed_hits DESC, s.name_normalized ASC"
                         " LIMIT :limit"
                     ),
                     {
                         "t": tenant_id,
                         "d": datasource_key,
                         "ids": chunk_ids,
-                        "limit": limit,
+                        "limit": _SEED_FETCH_MAX_ROWS,
+                        "roles": list(anchor_roles),
+                        "ratio": _ENTITY_SEED_MAX_DF_RATIO,
+                        "min_df": _ENTITY_SEED_MIN_DF,
                     },
                 )
             )
             .mappings()
             .all()
         )
-        return [str(r["name_normalized"]) for r in rows]
+        names = [str(row["name_normalized"]) for row in rows]
+        return [name for name in names if is_bridgeable_anchor(name)][:limit]
 
     async def _recall_neighbor_children(
         self,
@@ -906,7 +1134,8 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
     ) -> list[dict[str, Any]]:
         """实体图一跳邻居:与种子共享 ≥min_shared 个实体、且不在种子集合的子块。
 
-        match_count=共享实体数；排序与查询实体路同款(共享数降序、id 升序)。
+        match_count=共享实体数；role_score 按实体角色加权(运营商/注册号优先,
+        型号/产品次之);排序先 role_score 再共享数,同分按 id 稳定。
         租户+数据源在实体表与块表两端同时过滤，越界候选不进入候选池。
         """
         if not seed_ids or not names or limit <= 0:
@@ -915,23 +1144,29 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             (
                 await self._s.execute(
                     text(
-                        "SELECT c.id, c.parent_id, c.source_ref, count(*) AS match_count"
+                        # S608 豁免:role_weight_case 由白名单常量生成,不含用户输入
+                        "SELECT c.id, c.parent_id, c.source_ref, count(*) AS match_count,"  # noqa: S608
+                        f"  sum({role_weight_case()}) AS role_score"
                         " FROM rag.document_chunk_entities e"
                         " JOIN rag.document_chunks c ON c.id = e.chunk_id"
                         " WHERE e.tenant_id=:t AND e.datasource_key=:d"
                         "   AND e.name_normalized = ANY(:names)"
+                        "   AND e.role = ANY(:roles)"
                         "   AND c.tenant_id=:t AND c.datasource_key=:d"
                         "   AND c.chunk_level='CHILD'"
                         "   AND NOT (c.id = ANY(:seed_ids))"
+                        "   AND c.document_id NOT IN"
+                        "   (SELECT document_id FROM rag.document_chunks WHERE id = ANY(:seed_ids))"
                         " GROUP BY c.id, c.parent_id, c.source_ref"
                         " HAVING count(*) >= :min_shared"
-                        " ORDER BY match_count DESC, c.id ASC"
+                        " ORDER BY role_score DESC, match_count DESC, c.id ASC"
                         " LIMIT :limit"
                     ),
                     {
                         "t": tenant_id,
                         "d": datasource_key,
                         "names": names,
+                        "roles": list(ANCHOR_ROLES),
                         "seed_ids": seed_ids,
                         "limit": limit,
                         "min_shared": min_shared,
@@ -952,10 +1187,12 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         entity_seed_max: int,
         limit: int,
         min_shared: int = 2,
+        extra_names: Sequence[str] = (),
     ) -> tuple[list[str], list[dict[str, Any]]]:
         """实体图邻居窄端口:种子实体集 + 一跳邻居候选(不递归)。
 
         返回 (种子实体规范化名, 邻居子块行);共享数不足门槛时邻居为空。
+        extra_names=标题主体等外部种子,与实体表种子按序去重合并。
         租户+数据源双过滤全部在本实现内,调用方不接触 SQL/图库类型。
         """
         names = await self._fetch_seed_entities(
@@ -964,6 +1201,10 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             chunk_ids=seed_ids,
             limit=entity_seed_max,
         )
+        if extra_names:
+            # 外部种子(标题主体等)同样受具体性约束;合并后仍受 entity_seed_max 上限
+            extra = [name for name in extra_names if is_bridgeable_anchor(name)]
+            names = list(dict.fromkeys([*extra, *names]))[:entity_seed_max]
         if len(names) < min_shared:
             return names, []
         rows = await self._recall_neighbor_children(
@@ -975,6 +1216,107 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             min_shared=min_shared,
         )
         return names, rows
+
+    async def seed_parent_content(
+        self, *, tenant_id: str, datasource_key: str, seed_ids: list[str]
+    ) -> str | None:
+        """种子子块所属文档的标题父块正文(标题主体抽取用;缺失返回 None)。
+
+        取文档首个父块而非种子父块:种子子块可能落在技术页父块,标题页
+        才承载「编号 — 运营商/主体」形态。"""
+        if not seed_ids:
+            return None
+        value = (
+            await self._s.execute(
+                text(
+                    "SELECT p.content FROM rag.document_chunks c"
+                    " JOIN rag.document_chunks p ON p.document_id = c.document_id"
+                    "   AND p.chunk_level='PARENT'"
+                    " WHERE c.tenant_id=:t AND c.datasource_key=:d"
+                    "   AND c.id = ANY(:ids)"
+                    " ORDER BY p.seq, c.seq LIMIT 1"
+                ),
+                {"t": tenant_id, "d": datasource_key, "ids": seed_ids},
+            )
+        ).scalar_one_or_none()
+        return None if value is None else str(value)
+
+    async def title_bridge_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        name: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """标题主体精确桥:其他文档每文档取标题父块(高置信前缀)。
+
+        name=标题行「—」后的主体(已规范化);只取该实体出现的文档,
+        每文档取最早父块(标题页含运营商/主体),让答案能直接枚举与引用。
+        df 判定与种子路同口径(超「已建索引文档数」25% 的泛主体不桥接,阈值
+        不低于 _ENTITY_SEED_MIN_DF),否则全语料共有的主体会把所有文档的标题
+        父块都桥进来。"""
+        if not seed_ids or not name or limit <= 0:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        # S608 豁免:role_weight_case 由白名单常量生成,不含用户输入
+                        "WITH seed_docs AS ("  # noqa: S608
+                        "  SELECT DISTINCT document_id FROM rag.document_chunks"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND id = ANY(:ids)"
+                        "), anchor_df AS ("
+                        "  SELECT count(DISTINCT document_id) AS doc_df"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d"
+                        "    AND name_normalized=:name AND role = ANY(:roles)"
+                        "), total AS ("
+                        "  SELECT count(DISTINCT document_id) AS docs"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND role = ANY(:roles)"
+                        "), picked AS ("
+                        "  SELECT DISTINCT ON (ch.document_id)"
+                        "   ch.id, ch.parent_id, ch.source_ref,"
+                        "   count(*) OVER (PARTITION BY ch.document_id) AS match_count,"
+                        f"   max({role_weight_case(default=0)})"
+                        "     OVER (PARTITION BY ch.document_id) AS role_score"
+                        "  FROM rag.document_chunk_entities e"
+                        "  JOIN rag.document_chunks ch ON ch.id = e.chunk_id"
+                        "  JOIN rag.document_chunks p ON p.id = ch.parent_id"
+                        "  WHERE e.tenant_id=:t AND e.datasource_key=:d"
+                        "    AND e.name_normalized=:name"
+                        "    AND e.role = ANY(:roles)"
+                        "    AND ch.tenant_id=:t AND ch.datasource_key=:d"
+                        "    AND ch.chunk_level='CHILD'"
+                        "    AND ch.document_id NOT IN (SELECT document_id FROM seed_docs)"
+                        "    AND (SELECT doc_df FROM anchor_df) <= greatest("
+                        "      CAST(:ratio AS double precision) * (SELECT docs FROM total),"
+                        "      :min_df)"
+                        "  ORDER BY ch.document_id, p.seq, ch.id"
+                        ")"
+                        " SELECT id, parent_id, source_ref, match_count"
+                        " FROM picked"
+                        " ORDER BY role_score DESC, match_count DESC, source_ref ASC"
+                        " LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "ids": seed_ids,
+                        "name": name,
+                        "roles": list(ANCHOR_ROLES),
+                        "limit": limit,
+                        "ratio": _ENTITY_SEED_MAX_DF_RATIO,
+                        "min_df": _ENTITY_SEED_MIN_DF,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
 
     async def entity_coverage(self, *, tenant_id: str, datasource_key: str) -> dict[str, int]:
         """实体索引覆盖计数:文档/父块/子块三层有实体数 + 实体行数。

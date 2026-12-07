@@ -1,4 +1,5 @@
-"""实体图邻居路:种子/共享门槛/一跳/配额/租户数据源/空索引零回归/异常降级。"""
+"""实体图跨文档桥接:锚点/共享门槛/一跳/配额/标题主体桥/租户数据源/未就绪零回归/异常降级。"""
+
 # pyright: reportPrivateUsage=false
 
 from typing import Any
@@ -11,23 +12,23 @@ from kongming.auth.seed import seed_all
 from kongming.config import get_settings
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.documents_service import (
-    EntityGraphLimits,
+    _title_subject_seed,
     build_entity_graph_state,
     probe_docs,
     upload_document,
 )
-from tests.test_doc_entity_recall import (
-    _FakeExtractor,
-    _first_child_id,
-    _seed_entity,
-    _tid_default,
-)
+from tests.doc_helpers import tid_default
+from tests.test_doc_entity_recall import _FakeExtractor, _first_child_id, _seed_entity
 
 
 class _RankedEmbedder:
-    """文档名→正交向量;问题向量固定指向 a.md,保证种子选择确定性。"""
+    """文档名→正交向量;问题向量固定指向 a.md,保证种子选择确定性。
 
-    names = ("a.md", "b.md", "c.md", "d.md", "e.md", "other.md")
+    填充文档也各占一维(否则全部落到 a.md 同向量,污染种子选择)。"""
+
+    names = ("a.md", "b.md", "c.md", "d.md", "e.md", "other.md") + tuple(
+        f"f{i}.md" for i in range(8)
+    )
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
@@ -46,6 +47,7 @@ async def _upload(
     tenant_id: str,
     doc_name: str,
     datasource_key: str = "default",
+    text_body: str | None = None,
 ) -> str:
     repo = SqlDocumentRepo(session)
     doc_id, _, _ = await upload_document(
@@ -54,7 +56,7 @@ async def _upload(
         tenant_id=tenant_id,
         datasource_key=datasource_key,
         doc_name=doc_name,
-        text=f"# {doc_name}\n\nVIP 会员享专属通道,逾期费率 0.5 元每日每部。\n",
+        text=text_body or f"# {doc_name}\n\nVIP 会员享专属通道,逾期费率 0.5 元每日每部。\n",
     )
     await repo.commit()
     return doc_id
@@ -90,6 +92,7 @@ async def _seed_doc(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
             name=name,
+            role="OPERATOR",
         )
     return chunk_id
 
@@ -97,19 +100,22 @@ async def _seed_doc(
 async def _setup_graph(
     session: AsyncSession,
 ) -> tuple[str, _RankedEmbedder, dict[str, str], dict[str, str]]:
-    """a/b/d 共享 X+Y,c 仅 X,e 仅 Y(只能经 b 二跳到达),other 跨数据源。"""
+    """a/b/d 共享两组锚点,c/e 只含非查询实体,other 跨数据源。
+
+    另建 8 份填充文档并各带一个独有锚点:锚点文档级 df 上限是 25%×「已建索引
+    文档数」,13 份时 3 份共享仍属稀有,符合“泛化实体不桥接”的判定。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     embedder = _RankedEmbedder()
     docs: dict[str, str] = {}
     children: dict[str, str] = {}
     for name, entities, ds in (
-        ("a.md", ["X", "Y"], "default"),
-        ("b.md", ["X", "Y"], "default"),
-        ("c.md", ["X"], "default"),
-        ("d.md", ["X", "Y"], "default"),
-        ("e.md", ["Y", "Z"], "default"),
-        ("other.md", ["X", "Y"], "other"),
+        ("a.md", ["ACME AIR", "BETA AIR"], "default"),
+        ("b.md", ["ACME AIR", "BETA AIR"], "default"),
+        ("c.md", ["GAMMA AIR"], "default"),
+        ("d.md", ["ACME AIR", "BETA AIR"], "default"),
+        ("e.md", ["DELTA AIR"], "default"),
+        ("other.md", ["ACME AIR", "BETA AIR"], "other"),
     ):
         docs[name] = await _upload(
             session, embedder, tenant_id=tid, doc_name=name, datasource_key=ds
@@ -121,6 +127,12 @@ async def _setup_graph(
             names=entities,
             datasource_key=ds,
         )
+    for i in range(8):
+        filler_id = await _upload(
+            session, embedder, tenant_id=tid, doc_name=f"f{i}.md", datasource_key="default"
+        )
+        # 填充文档各带一个独有锚点:df 上限的分母是「已建索引文档数」
+        await _seed_doc(session, tenant_id=tid, doc_id=filler_id, names=[f"FILLER AIR {i}"])
     return tid, embedder, docs, children
 
 
@@ -135,59 +147,122 @@ def test_graph_state_reasons() -> None:
         "entity_rows": 2,
         "distinct_names": 2,
     }
-    assert (
-        build_entity_graph_state(
-            switch=False, extractor_present=True, coverage=counts, min_coverage=0.3
-        ).reason
-        == "graph_disabled"
-    )
-    assert (
-        build_entity_graph_state(
-            switch=True, extractor_present=False, coverage=counts, min_coverage=0.3
-        ).reason
-        == "entity_disabled"
-    )
     empty = {**counts, "entity_rows": 0}
-    assert (
-        build_entity_graph_state(
-            switch=True, extractor_present=True, coverage=empty, min_coverage=0.3
-        ).reason
-        == "empty_index"
-    )
-    assert (
-        build_entity_graph_state(
-            switch=True, extractor_present=True, coverage=counts, min_coverage=0.9
-        ).reason
-        == "coverage_low"
-    )
-    ok = build_entity_graph_state(
-        switch=True, extractor_present=True, coverage=counts, min_coverage=0.3
-    )
+    assert build_entity_graph_state(coverage=empty, min_coverage=0.3).reason == "empty_index"
+    assert build_entity_graph_state(coverage=counts, min_coverage=0.9).reason == "coverage_low"
+    ok = build_entity_graph_state(coverage=counts, min_coverage=0.3)
     assert ok.active and ok.reason == "ok" and ok.coverage["children_coverage"] == 0.5
 
 
 async def test_seed_entities_and_neighbor_filters(session: AsyncSession) -> None:
-    """共享 ≥2、排除种子、只一跳、租户+数据源双过滤。"""
+    """共享 ≥2、排除种子文档、只一跳、租户+数据源双过滤、配额截断。"""
     tid, _, docs, children = await _setup_graph(session)
     repo = SqlDocumentRepo(session)
     seed_names, rows = await repo.neighbor_children(
         tenant_id=tid,
         datasource_key="default",
         seed_ids=[children["a.md"]],
-        entity_seed_max=20,
+        entity_seed_max=8,
         limit=20,
     )
-    assert seed_names == ["x", "y"]
+    assert seed_names == ["acme air", "beta air"]
     parent_ids = {str(r["parent_id"]) for r in rows}
     assert parent_ids == {
         await _parent_id(session, docs["b.md"]),
         await _parent_id(session, docs["d.md"]),
     }
     assert all(int(r["match_count"]) == 2 for r in rows)
+    # 配额截断:同一查询只回一条候选
+    _, one = await repo.neighbor_children(
+        tenant_id=tid,
+        datasource_key="default",
+        seed_ids=[children["a.md"]],
+        entity_seed_max=8,
+        limit=1,
+    )
+    assert len(one) == 1
 
 
-async def test_probe_neighbor_path_and_quota(session: AsyncSession) -> None:
+async def test_title_subject_seed_and_bridge(session: AsyncSession) -> None:
+    """标题主体:种子文档首父块给出主体,其他文档按该主体各补一条标题父块。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    embedder = _RankedEmbedder()
+    seed_doc = await _upload(
+        session,
+        embedder,
+        tenant_id=tid,
+        doc_name="rpt1.md",
+        text_body="# RPT-1 — ACME AIR\n\n种子文档正文。\n",
+    )
+    other_doc = await _upload(
+        session,
+        embedder,
+        tenant_id=tid,
+        doc_name="rpt2.md",
+        text_body="# RPT-2 — ACME AIR\n\n其他文档正文。\n",
+    )
+    seed_child = await _first_child_id(session, seed_doc)
+    other_child = await _first_child_id(session, other_doc)
+    for chunk_id in (seed_child, other_child):
+        await _seed_entity(
+            session,
+            chunk_id=chunk_id,
+            tenant_id=tid,
+            datasource_key="default",
+            name="ACME AIR",
+            role="OPERATOR",
+        )
+    repo = SqlDocumentRepo(session)
+    content = await repo.seed_parent_content(
+        tenant_id=tid, datasource_key="default", seed_ids=[seed_child]
+    )
+    assert content is not None and "ACME AIR" in content
+    assert _title_subject_seed(content) == "acme air"
+    rows = await repo.title_bridge_children(
+        tenant_id=tid,
+        datasource_key="default",
+        seed_ids=[seed_child],
+        name="acme air",
+        limit=10,
+    )
+    assert [str(r["parent_id"]) for r in rows] == [await _parent_id(session, other_doc)]
+
+
+async def test_probe_neighbor_path_and_candidates(session: AsyncSession) -> None:
     tid, embedder, docs, _ = await _setup_graph(session)
+    out = await probe_docs(
+        SqlDocumentRepo(session),
+        embedder,
+        tenant_id=tid,
+        datasource_key="default",
+        question="VIP 还出现在哪些文档",
+        parent_top_k=5,
+        entity_extractor=_FakeExtractor(),
+    )
+    graph = out["entity_graph"]
+    assert graph["active"] is True
+    assert graph["reason"] == "ok"
+    assert graph["seed_children"] == 1
+    assert graph["seed_entities"] == 2
+    assert graph["candidates"] == 2
+    assert graph["truncated"] is False
+    # 可解释性:锚点名与被桥接进来的文档名(排查「为什么这份文档被桥接」)
+    assert graph["seed_entity_names"] == ["acme air", "beta air"]
+    assert set(graph["bridge_docs"]) == {"b.md", "d.md"}
+    neighbor = out["paths"]["neighbor"]
+    assert len(neighbor) == 2
+    assert {n["parent_id"] for n in neighbor} == {
+        await _parent_id(session, docs["b.md"]),
+        await _parent_id(session, docs["d.md"]),
+    }
+    assert all(n["score"] == 2.0 for n in neighbor)
+    assert set(neighbor[0]) == {"child_id", "parent_id", "score"}
+
+
+async def test_probe_not_triggered_skips_graph(session: AsyncSession) -> None:
+    """首轮命中已覆盖问句实体且问句无并列线索:不启用图路径。"""
+    tid, embedder, _, _ = await _setup_graph(session)
     out = await probe_docs(
         SqlDocumentRepo(session),
         embedder,
@@ -195,59 +270,67 @@ async def test_probe_neighbor_path_and_quota(session: AsyncSession) -> None:
         datasource_key="default",
         question="VIP",
         parent_top_k=5,
-        entity_extractor=_FakeExtractor(),
-        entity_graph=EntityGraphLimits(
-            seed_limit=1, entity_seed_max=20, neighbor_quota=1, min_coverage=0.0
-        ),
+        entity_extractor=_FakeExtractor(query_plan=lambda q: ["vip"]),
     )
-    graph = out["entity_graph"]
-    assert graph["switch"] is True
-    assert graph["active"] is True
-    assert graph["reason"] == "ok"
-    assert graph["seed_children"] == 1
-    assert graph["seed_entities"] == 2
-    assert graph["candidates"] == 2
-    assert graph["truncated"] is True
-    neighbor = out["paths"]["neighbor"]
-    assert len(neighbor) == 1
-    assert neighbor[0]["score"] == 2.0
-    assert neighbor[0]["parent_id"] in {
-        await _parent_id(session, docs["b.md"]),
-        await _parent_id(session, docs["d.md"]),
-    }
-    assert set(neighbor[0]) == {"child_id", "parent_id", "score"}
+    assert "neighbor" not in out["paths"]
+    assert out["entity_graph"]["active"] is False
+    assert out["entity_graph"]["reason"] == "not_triggered"
+    assert out["entity_graph"]["seed_entity_names"] == []
+    assert out["entity_graph"]["bridge_docs"] == []
 
 
-async def test_probe_empty_index_zero_regression(session: AsyncSession) -> None:
-    """图关与图开但索引为空时,父块结果一致且不出现邻居路。"""
+async def test_probe_not_ready_zero_regression(session: AsyncSession) -> None:
+    """未配置抽取与索引未就绪两种形态:父块结果一致且不出现邻居路。"""
     await seed_all(session, get_settings())
-    tid = await _tid_default(session)
+    tid = await tid_default(session)
     embedder = _RankedEmbedder()
     for name in ("a.md", "b.md"):
         await _upload(session, embedder, tenant_id=tid, doc_name=name, datasource_key="empty")
     repo = SqlDocumentRepo(session)
-    question = "VIP"
     common: dict[str, Any] = {
         "tenant_id": tid,
         "datasource_key": "empty",
-        "question": question,
+        "question": "VIP 还出现在哪些文档",
         "parent_top_k": 5,
-        "entity_extractor": _FakeExtractor(),
     }
     off = await probe_docs(repo, embedder, **common)
-    on = await probe_docs(
-        repo,
-        embedder,
-        **common,
-        entity_graph=EntityGraphLimits(min_coverage=0.0),
-    )
+    on = await probe_docs(repo, embedder, **common, entity_extractor=_FakeExtractor())
     assert "neighbor" not in off["paths"]
     assert "neighbor" not in on["paths"]
-    assert off["entity_graph"]["reason"] == "graph_disabled"
-    assert off["entity_graph"]["coverage"]["children_total"] == 2
-    assert on["entity_graph"]["reason"] == "empty_index"
+    assert off["entity_graph"]["reason"] == "entity_disabled"
+    # 无角色锚点时门禁直接判未就绪,图路径不启动(带结构证据的门控)
+    assert on["entity_graph"]["reason"] == "no_anchor"
     assert on["entity_graph"]["active"] is False
+    assert on["entity_graph"]["seed_entity_names"] == []
+    assert on["entity_graph"]["bridge_docs"] == []
     assert [p["source_ref"] for p in off["parents"]] == [p["source_ref"] for p in on["parents"]]
+
+
+async def test_probe_reports_jobs_pending_when_extraction_queued(session: AsyncSession) -> None:
+    """作业未清空与无锚点是两种未就绪:前者索引在变,结果与基线不可比,须可区分。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    embedder = _RankedEmbedder()
+    doc_id = await _upload(
+        session, embedder, tenant_id=tid, doc_name="a.md", datasource_key="queued"
+    )
+    repo = SqlDocumentRepo(session)
+    await repo.enqueue_entity_job(tenant_id=tid, datasource_key="queued", document_id=str(doc_id))
+    await repo.commit()
+
+    out = await probe_docs(
+        repo,
+        embedder,
+        tenant_id=tid,
+        datasource_key="queued",
+        question="VIP 还出现在哪些文档",
+        parent_top_k=5,
+        entity_extractor=_FakeExtractor(),
+    )
+    assert out["entity_graph"]["active"] is False
+    assert out["entity_graph"]["reason"] == "jobs_pending"
+    # 试跑是诊断入口:门禁不通过也补齐覆盖计数
+    assert "entity_rows" in out["entity_graph"]["coverage"]
 
 
 async def test_probe_neighbor_error_degrades(
@@ -265,12 +348,9 @@ async def test_probe_neighbor_error_degrades(
         embedder,
         tenant_id=tid,
         datasource_key="default",
-        question="VIP",
+        question="VIP 还出现在哪些文档",
         parent_top_k=5,
         entity_extractor=_FakeExtractor(),
-        entity_graph=EntityGraphLimits(
-            seed_limit=1, entity_seed_max=20, neighbor_quota=10, min_coverage=0.0
-        ),
     )
     assert "neighbor" not in out["paths"]
     assert out["entity_graph"]["active"] is False
