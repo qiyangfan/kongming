@@ -46,16 +46,14 @@
   category: date
   tenant: sakila
 - id: sakila_struct_005
-  question: 统计每个门店经手员工所在城市的未归还租赁笔数，返回城市和未归还笔数，按未归还笔数降序、城市升序排列。
+  question: 统计每个门店经手员工住址所在城市的未归还租赁笔数，返回城市和未归还笔数，按未归还笔数降序、城市升序排列。
   gold_sql: SELECT ci.city, COUNT(*) FILTER (WHERE r.return_date IS NULL) AS open_rentals
     FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id=st.staff_id
-    JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address
-    a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id
-    GROUP BY ci.city ORDER BY open_rentals DESC, ci.city
+    JOIN tenant_sakila.address a ON st.address_id=a.address_id JOIN tenant_sakila.city
+    ci ON a.city_id=ci.city_id GROUP BY ci.city ORDER BY open_rentals DESC, ci.city
   expected_tables:
     - rental
     - staff
-    - store
     - address
     - city
   category: null
@@ -80,17 +78,15 @@
   category: window
   tenant: sakila
 - id: sakila_struct_008
-  question: 统计每个门店收款员工所在城市的支付总额及其占全部支付总额的百分比（保留两位小数），返回城市、支付总额和占比，按支付总额降序、城市升序排列。
-  gold_sql: WITH store_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment
-    p JOIN tenant_sakila.staff s ON p.staff_id=s.staff_id JOIN tenant_sakila.store
-    st ON s.store_id=st.store_id JOIN tenant_sakila.address a ON st.address_id=a.address_id
-    JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city) SELECT city,
-    total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct FROM store_totals ORDER
-    BY total DESC, city
+  question: 统计每个门店收款员工住址所在城市的支付总额及其占全部支付总额的百分比（保留两位小数），返回城市、支付总额和占比，按支付总额降序、城市升序排列。
+  gold_sql: WITH staff_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment
+    p JOIN tenant_sakila.staff s ON p.staff_id=s.staff_id JOIN tenant_sakila.address
+    a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id
+    GROUP BY ci.city) SELECT city, total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct
+    FROM staff_totals ORDER BY total DESC, city
   expected_tables:
     - payment
     - staff
-    - store
     - address
     - city
   category: window
@@ -241,8 +237,8 @@
   tenant: olist
 - id: sakila_struct_013
   question: 统计每个门店所在城市的未归还租赁笔数，返回城市和未归还笔数，按未归还笔数降序、城市升序排列。
-  # 门店归属未被问句点名:sakila_struct_005 的原题面,按事件表自身的员工归属路径统计
-  # (「经手员工」写法见 005);回答须附归属口径说明。口径两可,反问也算通过。
+  # 与 sakila_struct_005 同题不同口径:门店所在城市。门店按事件表自身的员工归属路径
+  # 统计;回答须附归属口径说明。口径两可,反问也算通过。
   accept_clarify: true
   gold_sql: SELECT ci.city, COUNT(*) FILTER (WHERE r.return_date IS NULL) AS open_rentals FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id=st.staff_id JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city ORDER BY open_rentals DESC, ci.city
   expected_tables: [rental, staff, store, address, city]
@@ -250,7 +246,8 @@
   tenant: sakila
 - id: sakila_struct_014
   question: 统计每个门店所在城市的支付总额及其占全部支付总额的百分比（保留两位小数），返回城市、支付总额和占比，按支付总额降序、城市升序排列。
-  # 同上:sakila_struct_008 的原题面,门店按事件表自身的员工归属路径;口径两可,反问也算通过。
+  # 与 sakila_struct_008 同题不同口径:门店所在城市。门店按事件表自身的员工归属路径;
+  # 口径两可,反问也算通过。
   accept_clarify: true
   gold_sql: WITH store_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment p JOIN tenant_sakila.staff st ON p.staff_id=st.staff_id JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city) SELECT city, total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct FROM store_totals ORDER BY total DESC, city
   expected_tables: [payment, staff, store, address, city]
