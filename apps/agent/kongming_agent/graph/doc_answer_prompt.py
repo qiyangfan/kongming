@@ -1,11 +1,13 @@
 """文档/图片作答的提示装配与引用净化投影(doc_answer 节点调用)。"""
 
 import logging
+import re
 
 from kongming_agent.graph.budget import PromptBudgetExceeded, Segment, converge, estimate_tokens
 from kongming_agent.graph.citations import (
     build_citation_aliases,
     sanitize_citations,
+    strip_all_citations,
     strip_negative_citations,
     surviving_markers,
 )
@@ -20,6 +22,16 @@ from kongming_agent.graph.state import DOC_HINT_LIMIT, AgentState
 from kongming_agent.graph.streams import emit_event
 
 log = logging.getLogger(__name__)
+
+_POLAR_END = re.compile(r"(?:吗|是否|能否|可否|能不能|可不可以)\s*[?？]?\s*$")
+_NEGATIVE_START = re.compile(
+    r"^\s*(?:不可以|不能|不是|否|文档中未提及|文档未提及|未提及|没有提及|未找到)"
+)
+
+
+def is_polar_negative_answer(question: str, summary: str) -> bool:
+    """极性问题(是否/能否/…吗)以未覆盖/否定开头时,整答按无来源处理。"""
+    return bool(_POLAR_END.search(question) and _NEGATIVE_START.search(summary))
 
 
 def _candidate_line(hints: list[dict[str, str]]) -> str:
@@ -120,17 +132,17 @@ def build_doc_prompt(
 
 
 def sanitize_doc_sources(
-    summary: str, doc_hints: list[dict[str, str]]
-) -> tuple[str, list[dict[str, object]]]:
-    """确定性净化回答并投影 sources(合法键集=调用方给定的实际下发命中集)。"""
+    summary: str, doc_hints: list[dict[str, str]], question: str = ""
+) -> tuple[str, list[dict[str, str]], list[dict[str, str]]]:
+    """返回净化后的正文、正文来源和仅被整答规则移除的相关参考。"""
     if not doc_hints:
-        return summary, []
+        return summary, [], []
     legal_keys = [str(h.get("citation_key") or "") for h in doc_hints]
     legal_keys = [k for k in legal_keys if k]
     result = sanitize_citations(summary, legal_keys, build_citation_aliases(doc_hints))
     text, negative_stripped = strip_negative_citations(result.text, result.surviving_keys)
     keys = surviving_markers(text)
-    sources: list[dict[str, object]] = []
+    sources: list[dict[str, str]] = []
     by_key = {str(h.get("citation_key") or ""): h for h in doc_hints}
     for key in keys:
         if not key:
@@ -145,6 +157,11 @@ def sanitize_doc_sources(
                 "doc_name": str(hit.get("source_ref") or "").split(" §")[0],
             }
         )
+    related_references: list[dict[str, str]] = []
+    if sources and is_polar_negative_answer(question, text):
+        text, polar_stripped = strip_all_citations(text, legal_keys)
+        negative_stripped += polar_stripped
+        related_references, sources = sources, []
     # 被剥离计数随 trace 下发(可观测;净化在输出护栏前完成)
     if result.stripped or negative_stripped:
         emit_event(
@@ -159,4 +176,4 @@ def sanitize_doc_sources(
                 },
             },
         )
-    return text, sources
+    return text, sources, related_references

@@ -25,7 +25,7 @@ _NEGATIVE_MARKERS = (
 )
 # 内容级缺失词:「未包含在保修范围内」「无法确认供应商资质」是文档写明的事实
 # (有据可引),只有主语是文档/资料本身(「文档未包含 X」)才按无支撑断言处理
-_CONTENT_NEGATIVE = ("未涉及", "未包含", "未覆盖", "未记载", "未找到", "无法确认")
+_CONTENT_NEGATIVE = ("未涉及", "未包含", "未覆盖", "未记载", "未找到", "未出现", "无法确认")
 _DOC_SUBJECT = re.compile(r"(?:文档|资料|材料|报告|原文|文中|图中|表中|文件|手册|合同|条款)")
 # 别名最短长度:过短的名字(单字母/两字泛称)会吞掉普通方括号文本
 _MIN_ALIAS_LEN = 3
@@ -243,6 +243,23 @@ def sanitize_citations(
         stripped=stripped,
         surviving_keys=tuple(surviving),
     )
+
+
+def strip_all_citations(text: str, keys: Iterable[str]) -> tuple[str, int]:
+    """删除正文中的全部合法键标记(极性问题未覆盖时使用),返回(正文, 删除数)。"""
+    legal = {key for key in keys if key}
+    if not text or not legal:
+        return text, 0
+    dropped = 0
+
+    def _drop(mark: re.Match[str]) -> str:
+        nonlocal dropped
+        if mark.group(1).strip() in legal:
+            dropped += 1
+            return ""
+        return mark.group(0)
+
+    return _MARK_RE.sub(_drop, text), dropped
 
 
 def strip_negative_citations(text: str, keys: Iterable[str]) -> tuple[str, int]:

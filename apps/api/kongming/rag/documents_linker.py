@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
-from kongming.rag.doc_links import normalize_link_key
+from kongming.rag.doc_links import normalize_link_key, normalize_match_text
 
 PROFILE_MIN_SCORE = 0.55
 MAX_LINKS = 2
@@ -171,8 +171,8 @@ def lexical_parent_scores(
 
 
 def mentions_target(content: str, *keys: str) -> bool:
-    """父块正文是否提及目标文档键(标题/链接键归一后包含判断)。"""
-    text = normalize_link_key(content)
+    """父块正文是否提及目标文档键(归一后包含判断,不截断长正文)。"""
+    text = normalize_match_text(content)
     return any(key and key in text for key in keys)
 
 

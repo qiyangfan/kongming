@@ -293,6 +293,12 @@ class TestCitationDefectRegressions:
         _text, dropped = strip_negative_citations("文档未包含违约责任【K-AAAA】。", ["K-AAAA"])
         assert dropped == 1
 
+    def test_absence_assertion_with_doc_subject_strips(self) -> None:
+        _text, dropped = strip_negative_citations(
+            "所有文档未出现与机票兑换相关的描述【K-AAAA】。", ["K-AAAA"]
+        )
+        assert dropped == 1
+
     def test_short_alias_does_not_swallow_plain_text(self) -> None:
         """短别名(单字母/两字泛称)不得把普通方括号文本改写成引用。"""
         r = sanitize_citations("选项【A】正确。", ["A-1111"], {"A": "A-1111", "概述": "A-1111"})

@@ -8,11 +8,12 @@ from kongming_agent.graph.state import ExecutionResult, ValidationResult
 
 @dataclass(frozen=True)
 class Diagnostics:
-    """终态诊断字段(改写问句/语义命中/文档来源/兜底分类)。"""
+    """终态诊断字段(改写问句/语义命中/文档来源及参考/兜底分类)。"""
 
     resolved: str | None
     metric_hits: list[dict[str, str | None]]
     sources: list[dict[str, str]]
+    related_references: list[dict[str, str]]
     fallback: str | None
 
 
@@ -45,12 +46,18 @@ def diagnostics(final: dict[str, object]) -> Diagnostics:
     metric_hits = (
         cast("list[dict[str, str | None]]", hits_raw) if isinstance(hits_raw, list) else []
     )
-    # 文档道来源(净化后正文的存活标记投影;空=SQL 道/无命中)
-    sources_raw = final.get("sources")
-    sources = cast("list[dict[str, str]]", sources_raw) if isinstance(sources_raw, list) else []
     # 兜底轮分类(仅兜底早退轮非空;诊断字段,api 落库不进用户响应)
     fallback_raw = final.get("fallback_type")
     fallback = fallback_raw if isinstance(fallback_raw, str) and fallback_raw else None
     return Diagnostics(
-        resolved=resolved, metric_hits=metric_hits, sources=sources, fallback=fallback
+        resolved=resolved,
+        metric_hits=metric_hits,
+        sources=_source_list(final.get("sources")),
+        related_references=_source_list(final.get("related_references")),
+        fallback=fallback,
     )
+
+
+def _source_list(raw: object) -> list[dict[str, str]]:
+    """从图状态读取文档条目，缺少列表时返回空列表。"""
+    return cast("list[dict[str, str]]", raw) if isinstance(raw, list) else []

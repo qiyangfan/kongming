@@ -374,3 +374,8 @@ async def test_entity_link_appends_profile_anchor() -> None:
     clauses = plan["clauses"]
     assert isinstance(clauses, list)
     assert clauses[0]["applied"] is True  # type: ignore[index]
+
+
+def test_mentions_target_not_truncated_at_512() -> None:
+    content = "x" * 600 + " EndpointSlice"
+    assert mentions_target(content, "endpointslice")

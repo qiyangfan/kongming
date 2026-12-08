@@ -598,6 +598,12 @@ const schema31 = {
           description:
             "纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。",
         },
+        related_references: {
+          items: { $ref: "#/$defs/SourceOut" },
+          type: "array",
+          title: "Related References",
+          description: "文档未覆盖是非问句时，从回答正文移除的相关文档段落。",
+        },
       },
       type: "object",
       required: [
@@ -2716,6 +2722,12 @@ const schema31 = {
           description:
             "纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。",
         },
+        related_references: {
+          items: { $ref: "#/$defs/SourceOut" },
+          type: "array",
+          title: "Related References",
+          description: "文档未覆盖是非问句时，从回答正文移除的相关文档段落。",
+        },
       },
       type: "object",
       required: ["chart"],
@@ -4589,8 +4601,7 @@ const schema31 = {
       type: "object",
       required: ["citation_key"],
       title: "SourceOut",
-      description:
-        "结构化来源条目(引用键/来源标识/文档名快照)。\n语义:纯数据道恒为空;知识道与融合道由净化后正文单向投影,可非空。",
+      description: "文档段落条目，包含引用键、段落标识和文档名快照。",
     },
     SqlAuditItemOut: {
       properties: {
@@ -7683,6 +7694,12 @@ const schema41 = {
       description:
         "纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。",
     },
+    related_references: {
+      items: { $ref: "#/$defs/SourceOut" },
+      type: "array",
+      title: "Related References",
+      description: "文档未覆盖是非问句时，从回答正文移除的相关文档段落。",
+    },
   },
   type: "object",
   required: [
@@ -7775,8 +7792,7 @@ const schema47 = {
   type: "object",
   required: ["citation_key"],
   title: "SourceOut",
-  description:
-    "结构化来源条目(引用键/来源标识/文档名快照)。\n语义:纯数据道恒为空;知识道与融合道由净化后正文单向投影,可非空。",
+  description: "文档段落条目，包含引用键、段落标识和文档名快照。",
 };
 function validate30(
   data,
@@ -10430,6 +10446,259 @@ function validate30(
                                                     } else {
                                                       var valid0 = true;
                                                     }
+                                                    if (valid0) {
+                                                      if (
+                                                        data.related_references !==
+                                                        undefined
+                                                      ) {
+                                                        let data55 =
+                                                          data.related_references;
+                                                        const _errs165 = errors;
+                                                        if (
+                                                          errors === _errs165
+                                                        ) {
+                                                          if (
+                                                            Array.isArray(
+                                                              data55,
+                                                            )
+                                                          ) {
+                                                            var valid36 = true;
+                                                            const len11 =
+                                                              data55.length;
+                                                            for (
+                                                              let i11 = 0;
+                                                              i11 < len11;
+                                                              i11++
+                                                            ) {
+                                                              let data56 =
+                                                                data55[i11];
+                                                              const _errs167 =
+                                                                errors;
+                                                              const _errs168 =
+                                                                errors;
+                                                              if (
+                                                                errors ===
+                                                                _errs168
+                                                              ) {
+                                                                if (
+                                                                  data56 &&
+                                                                  typeof data56 ==
+                                                                    "object" &&
+                                                                  !Array.isArray(
+                                                                    data56,
+                                                                  )
+                                                                ) {
+                                                                  let missing7;
+                                                                  if (
+                                                                    data56.citation_key ===
+                                                                      undefined &&
+                                                                    (missing7 =
+                                                                      "citation_key")
+                                                                  ) {
+                                                                    validate30.errors =
+                                                                      [
+                                                                        {
+                                                                          instancePath:
+                                                                            instancePath +
+                                                                            "/related_references/" +
+                                                                            i11,
+                                                                          schemaPath:
+                                                                            "#/$defs/SourceOut/required",
+                                                                          keyword:
+                                                                            "required",
+                                                                          params:
+                                                                            {
+                                                                              missingProperty:
+                                                                                missing7,
+                                                                            },
+                                                                          message:
+                                                                            "must have required property '" +
+                                                                            missing7 +
+                                                                            "'",
+                                                                        },
+                                                                      ];
+                                                                    return false;
+                                                                  } else {
+                                                                    if (
+                                                                      data56.citation_key !==
+                                                                      undefined
+                                                                    ) {
+                                                                      const _errs170 =
+                                                                        errors;
+                                                                      if (
+                                                                        typeof data56.citation_key !==
+                                                                        "string"
+                                                                      ) {
+                                                                        validate30.errors =
+                                                                          [
+                                                                            {
+                                                                              instancePath:
+                                                                                instancePath +
+                                                                                "/related_references/" +
+                                                                                i11 +
+                                                                                "/citation_key",
+                                                                              schemaPath:
+                                                                                "#/$defs/SourceOut/properties/citation_key/type",
+                                                                              keyword:
+                                                                                "type",
+                                                                              params:
+                                                                                {
+                                                                                  type: "string",
+                                                                                },
+                                                                              message:
+                                                                                "must be string",
+                                                                            },
+                                                                          ];
+                                                                        return false;
+                                                                      }
+                                                                      var valid38 =
+                                                                        _errs170 ===
+                                                                        errors;
+                                                                    } else {
+                                                                      var valid38 = true;
+                                                                    }
+                                                                    if (
+                                                                      valid38
+                                                                    ) {
+                                                                      if (
+                                                                        data56.source_ref !==
+                                                                        undefined
+                                                                      ) {
+                                                                        const _errs172 =
+                                                                          errors;
+                                                                        if (
+                                                                          typeof data56.source_ref !==
+                                                                          "string"
+                                                                        ) {
+                                                                          validate30.errors =
+                                                                            [
+                                                                              {
+                                                                                instancePath:
+                                                                                  instancePath +
+                                                                                  "/related_references/" +
+                                                                                  i11 +
+                                                                                  "/source_ref",
+                                                                                schemaPath:
+                                                                                  "#/$defs/SourceOut/properties/source_ref/type",
+                                                                                keyword:
+                                                                                  "type",
+                                                                                params:
+                                                                                  {
+                                                                                    type: "string",
+                                                                                  },
+                                                                                message:
+                                                                                  "must be string",
+                                                                              },
+                                                                            ];
+                                                                          return false;
+                                                                        }
+                                                                        var valid38 =
+                                                                          _errs172 ===
+                                                                          errors;
+                                                                      } else {
+                                                                        var valid38 = true;
+                                                                      }
+                                                                      if (
+                                                                        valid38
+                                                                      ) {
+                                                                        if (
+                                                                          data56.doc_name !==
+                                                                          undefined
+                                                                        ) {
+                                                                          const _errs174 =
+                                                                            errors;
+                                                                          if (
+                                                                            typeof data56.doc_name !==
+                                                                            "string"
+                                                                          ) {
+                                                                            validate30.errors =
+                                                                              [
+                                                                                {
+                                                                                  instancePath:
+                                                                                    instancePath +
+                                                                                    "/related_references/" +
+                                                                                    i11 +
+                                                                                    "/doc_name",
+                                                                                  schemaPath:
+                                                                                    "#/$defs/SourceOut/properties/doc_name/type",
+                                                                                  keyword:
+                                                                                    "type",
+                                                                                  params:
+                                                                                    {
+                                                                                      type: "string",
+                                                                                    },
+                                                                                  message:
+                                                                                    "must be string",
+                                                                                },
+                                                                              ];
+                                                                            return false;
+                                                                          }
+                                                                          var valid38 =
+                                                                            _errs174 ===
+                                                                            errors;
+                                                                        } else {
+                                                                          var valid38 = true;
+                                                                        }
+                                                                      }
+                                                                    }
+                                                                  }
+                                                                } else {
+                                                                  validate30.errors =
+                                                                    [
+                                                                      {
+                                                                        instancePath:
+                                                                          instancePath +
+                                                                          "/related_references/" +
+                                                                          i11,
+                                                                        schemaPath:
+                                                                          "#/$defs/SourceOut/type",
+                                                                        keyword:
+                                                                          "type",
+                                                                        params:
+                                                                          {
+                                                                            type: "object",
+                                                                          },
+                                                                        message:
+                                                                          "must be object",
+                                                                      },
+                                                                    ];
+                                                                  return false;
+                                                                }
+                                                              }
+                                                              var valid36 =
+                                                                _errs167 ===
+                                                                errors;
+                                                              if (!valid36) {
+                                                                break;
+                                                              }
+                                                            }
+                                                          } else {
+                                                            validate30.errors =
+                                                              [
+                                                                {
+                                                                  instancePath:
+                                                                    instancePath +
+                                                                    "/related_references",
+                                                                  schemaPath:
+                                                                    "#/properties/related_references/type",
+                                                                  keyword:
+                                                                    "type",
+                                                                  params: {
+                                                                    type: "array",
+                                                                  },
+                                                                  message:
+                                                                    "must be array",
+                                                                },
+                                                              ];
+                                                            return false;
+                                                          }
+                                                        }
+                                                        var valid0 =
+                                                          _errs165 === errors;
+                                                      } else {
+                                                        var valid0 = true;
+                                                      }
+                                                    }
                                                   }
                                                 }
                                               }
@@ -10494,6 +10763,7 @@ validate30.evaluated = {
     column_labels: true,
     metric_hits: true,
     sources: true,
+    related_references: true,
   },
   dynamicProps: false,
   dynamicItems: false,
@@ -10629,7 +10899,7 @@ validate29.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema48 = {
+const schema49 = {
   properties: {
     type: { type: "string", const: "error", title: "Type" },
     data: { $ref: "#/$defs/StreamErrorOut" },
@@ -10640,7 +10910,7 @@ const schema48 = {
   title: "StreamErrorEvent",
   description: "type=error 信封:仅传输/输出失败。",
 };
-const schema49 = {
+const schema50 = {
   properties: {
     error: { type: "string", title: "Error" },
     reason_code: {
@@ -10838,7 +11108,7 @@ function validate33(
                                 keyword: "enum",
                                 params: {
                                   allowedValues:
-                                    schema49.properties.reason_code.enum,
+                                    schema50.properties.reason_code.enum,
                                 },
                                 message:
                                   "must be equal to one of the allowed values",

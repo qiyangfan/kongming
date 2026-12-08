@@ -52,6 +52,7 @@ class ChatOutcome:
     # 呈现层列标签(与 columns 等长对齐;未命中回退原始列名;
     # 空列表=未接线/查询失败,消费方回退 columns)
     column_labels: list[str] = field(default_factory=list[str])
+    related_references: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class MessageResult:
     metric_hits: list[dict[str, str | None]] = field(default_factory=list[dict[str, str | None]])
     # 文档道来源(读档优先;存量档缺失→空;名称快照不回查文档表)
     sources: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
+    related_references: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
 
 
 @dataclass(frozen=True)

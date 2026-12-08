@@ -4054,6 +4054,11 @@ export interface components {
              * @description 纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。
              */
             sources?: components["schemas"]["SourceOut"][];
+            /**
+             * Related References
+             * @description 文档未覆盖是非问句时，从回答正文移除的相关文档段落。
+             */
+            related_references?: components["schemas"]["SourceOut"][];
         };
         /** CollabFinishIn */
         CollabFinishIn: {
@@ -5580,6 +5585,11 @@ export interface components {
              * @description 纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。
              */
             sources?: components["schemas"]["SourceOut"][];
+            /**
+             * Related References
+             * @description 文档未覆盖是非问句时，从回答正文移除的相关文档段落。
+             */
+            related_references?: components["schemas"]["SourceOut"][];
         };
         /** MetaColumnOut */
         MetaColumnOut: {
@@ -6952,8 +6962,7 @@ export interface components {
         };
         /**
          * SourceOut
-         * @description 结构化来源条目(引用键/来源标识/文档名快照)。
-         *     语义:纯数据道恒为空;知识道与融合道由净化后正文单向投影,可非空。
+         * @description 文档段落条目，包含引用键、段落标识和文档名快照。
          */
         SourceOut: {
             /** Citation Key */

@@ -66,7 +66,10 @@ def test_gap_queries_cap_and_dedupe() -> None:
     assert gap_queries(PLAN["clauses"], limit=1) == ["哪个对象承载端点 EndpointSlice"]
 
 
-async def test_doc_evidence_retakes_once_and_restores_first_answer(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("source_field", ["sources", "related_references"])
+async def test_doc_evidence_retakes_once_and_restores_first_answer(
+    monkeypatch: pytest.MonkeyPatch, source_field: str
+) -> None:
     class _Api:
         def __init__(self) -> None:
             self.calls = 0
@@ -89,10 +92,11 @@ async def test_doc_evidence_retakes_once_and_restores_first_answer(monkeypatch) 
     state = {
         "tenant_key": "default",
         "intent": INTENT_KNOWLEDGE,
-        "summary": "由 Service 承载",
-        "sources": _sources("服务（Service）"),
+        "summary": "文档未提及",
+        "sources": [],
         "doc_hints": [{"source_ref": "服务（Service）.md §1", "content": "x"}],
         "doc_plan": PLAN,
+        source_field: _sources("服务（Service）"),
     }
     out = await node_doc_evidence(state)  # type: ignore[arg-type]
     assert api.calls == 2  # 两个缺失子句,最多两条补检
@@ -100,12 +104,17 @@ async def test_doc_evidence_retakes_once_and_restores_first_answer(monkeypatch) 
     assert len(out["doc_hints"]) == 2
     assert out["doc_first_coverage"] == 0
 
-    # 二次答案仍只引用 Service:覆盖未升,恢复首次答案
-    state2 = {**state, **out, "summary": "二次答案", "sources": _sources("服务（Service）")}
+    state2 = {
+        **state,
+        **out,
+        "summary": "二次答案",
+        "related_references": _sources("EndpointSlice"),
+    }
     out2 = await node_doc_evidence(state2)  # type: ignore[arg-type]
     assert out2["doc_retake_done"] is True
-    assert out2["summary"] == "由 Service 承载"
-    assert out2["sources"] == _sources("服务（Service）")
+    assert out2["summary"] == "文档未提及"
+    assert out2["sources"] == state["sources"]
+    assert out2["related_references"] == state.get("related_references", [])
 
 
 async def test_doc_evidence_skips_data_and_attachment(monkeypatch) -> None:  # type: ignore[no-untyped-def]

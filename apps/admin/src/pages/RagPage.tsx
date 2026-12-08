@@ -41,7 +41,7 @@ function HeaderActions({
   onReindex: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Select value={actionDs || "default"} onValueChange={onActionDsChange}>
         <SelectTrigger className="w-40">
           <SelectValue />

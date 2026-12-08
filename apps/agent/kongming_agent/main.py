@@ -514,6 +514,7 @@ class QueryOut(BaseModel):
     metric_hits: list[dict[str, str | None]] = []
     # 文档道结构化来源(空=SQL 道/无命中;落库+回显)
     sources: list[dict[str, str]] = []
+    related_references: list[dict[str, str]] = []
     # 兜底轮分类(CHITCHAT/CLARIFY;管理面诊断,api 落库不进用户响应)
     fallback_type: str | None = None
     # 仅挂载用量收集器的 /query_react 请求会返回明细。
@@ -625,6 +626,7 @@ def _build_query_out(final: dict[str, object]) -> QueryOut:
         prompt_version=_PROMPT_VERSION,
         metric_hits=diag.metric_hits,
         sources=diag.sources,
+        related_references=diag.related_references,
         fallback_type=diag.fallback,
         summary=summary if isinstance(summary, str) else "",
         # isinstance 守卫后 cast 收窄(守卫产物元素/键型仍 Unknown;cast 运行时恒等)

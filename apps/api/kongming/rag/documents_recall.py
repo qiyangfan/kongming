@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from kongming.rag.doc_links import normalize_link_key
+from kongming.rag.doc_links import normalize_link_key, normalize_match_text
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.models import rrf_fuse_ids
 from kongming.rag.ports import EmbeddingPort
@@ -53,6 +53,8 @@ class RecallPaths:
     graph_state: EntityGraphState | None
     query_vector: list[float] | None = None
     cross_doc_hint: bool = False
+    # 标题/锚点证据桥的父块:最终父块序为它们保留固定名额,不依赖 RRF 名次
+    bridge_parent_ids: tuple[str, ...] = ()
 
 
 def rrf_parent_ids(fused: list[str], id_to_parent: Mapping[str, str], *, top_k: int) -> list[str]:
@@ -104,15 +106,22 @@ def pronoun_clause(subqueries: list[str]) -> str | None:
 def mentioned_unseen_titles(
     parents: list[dict[str, Any]], documents: list[dict[str, Any]]
 ) -> list[str]:
-    """父块正文提及、但当前结果尚未覆盖的其他文档标题(去扩展名)。"""
+    """父块正文提及、但当前结果尚未覆盖的其他文档标题(去扩展名)。
+
+    标题键走 normalize_link_key,正文走同规则但不截断的
+    normalize_match_text(父块正文可超 512 字符),大小写/空格/标点
+    差异不丢提及。"""
     current = {str(p["document_id"]) for p in parents if p.get("document_id")}
-    body = "\n".join(str(p.get("content") or "") for p in parents)
+    body = normalize_match_text("\n".join(str(p.get("content") or "") for p in parents))
     out: list[str] = []
+    seen: set[str] = set()
     for doc in documents:
         if str(doc["id"]) in current:
             continue
         stem = re.sub(r"\.[^.]+$", "", str(doc["doc_name"])).strip()
-        if len(stem) >= 4 and stem in body and stem not in out:
+        key = normalize_link_key(stem)
+        if len(key) >= 4 and key in body and key not in seen:
+            seen.add(key)
             out.append(stem)
     return out
 
@@ -165,7 +174,7 @@ async def _mention_lookup(
     """宽候选窗口 → (未覆盖文档标题, 父块行)。"""
     wide_ids = list(dict.fromkeys([*parent_ids, *rrf_parent_ids(fused, id_to_parent, top_k=20)]))
     parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=wide_ids)
-    documents = await repo.list_documents(tenant_id=tenant_id, datasource_key=datasource_key)
+    documents = await repo.list_document_names(tenant_id=tenant_id, datasource_key=datasource_key)
     return mentioned_unseen_titles(parents, documents), parents
 
 
@@ -182,11 +191,16 @@ async def _bridge_extras_for_title(
     child_top_k: int,
     parent_top_k: int,
 ) -> list[str]:
-    """目标标题的提及父块 + 目标文档父块,最多各 1 个。"""
+    """目标标题的提及父块 + 目标文档父块,最多各 1 个。
+
+    正文提及匹配与标题键同源 normalize_link_key,大小写/标点差异不丢证据。"""
+    title_key = normalize_link_key(title)
     body_hits = [
         str(p["id"])
         for p in parents
-        if title in str(p.get("content") or "") and str(p["id"]) not in parent_ids
+        if title_key
+        and title_key in normalize_match_text(str(p.get("content") or ""))
+        and str(p["id"]) not in parent_ids
     ][:1]
     bridge_ids = await recall_simple_parent_ids(
         repo,
@@ -261,7 +275,7 @@ async def bridge_document_links(
             datasource_key=datasource_key,
             document_ids=list(current),
         )
-        docs = await repo.list_documents(tenant_id=tenant_id, datasource_key=datasource_key)
+        docs = await repo.list_document_names(tenant_id=tenant_id, datasource_key=datasource_key)
     except Exception as exc:  # noqa: BLE001  # 文档链接差集查询降级
         log.warning("文档链接图查询失败(保持原序): %s", exc)
         return parent_ids[:top_k]
@@ -464,6 +478,30 @@ def merge_expanded_parent_ids(parent_ids: list[str], extras: list[str], *, top_k
     for pid in [*keep, *extras]:
         if pid not in merged:
             merged.append(pid)
+    return merged[:top_k]
+
+
+def merge_bridge_parent_ids(
+    parent_ids: list[str],
+    bridge_ids: tuple[str, ...],
+    *,
+    top_k: int,
+    keep_original: int = 6,
+) -> list[str]:
+    """桥接证据父块占固定名额,不被向量/全文/普通邻居挤出窗口。
+
+    主路保留前 keep_original 个父块(至少 1 个),其余名额按桥接顺序补入,
+    再回填主路其余父块并去重;无桥接时原序截断。"""
+    if not bridge_ids:
+        return parent_ids[:top_k]
+    keep = max(min(keep_original, top_k - 1), 1)
+    bridge = list(dict.fromkeys(bridge_ids))[: max(top_k - keep, 0)]
+    merged: list[str] = list(parent_ids[:keep])
+    for pid in [*bridge, *parent_ids[keep:]]:
+        if pid not in merged:
+            merged.append(pid)
+        if len(merged) >= top_k:
+            break
     return merged[:top_k]
 
 

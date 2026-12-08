@@ -46,6 +46,7 @@ type NormalizedResult = {
     updated_at?: string | null | undefined;
   }[];
   sources: { citation_key: string; source_ref?: string; doc_name?: string }[];
+  relatedReferences: SourceOut[];
 };
 
 /* 候选优先(绑定随候选);存量档(仅单图)经 normalizeBinding 收为单元素绑定数组,两代档同构进渲染层;type=none → 空数组(不配图) */
@@ -100,6 +101,7 @@ function normalize(msg: SessionMessageOut): NormalizedResult {
     metricHits: toMetricHits(r),
     // 文档来源;空=SQL 路回答或存量消息
     sources: toSources(r),
+    relatedReferences: r?.related_references ?? [],
   };
 }
 
@@ -299,6 +301,15 @@ function ResultCard({
         highlight={highlight}
         activeKey={activeKey}
       />
+
+      {result.relatedReferences.length > 0 && (
+        <p className="px-1 text-xs wrap-anywhere text-muted-foreground">
+          相关参考：
+          {result.relatedReferences
+            .map(({ source_ref, doc_name, citation_key }) => source_ref || doc_name || citation_key)
+            .join("、")}
+        </p>
+      )}
 
       <ChartSlot result={result} chartArt={findArt("chart")} />
 

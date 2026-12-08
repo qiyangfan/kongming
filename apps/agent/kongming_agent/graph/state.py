@@ -71,6 +71,7 @@ class AgentState(TypedDict, total=False):
     metric_hits: NotRequired[list[dict[str, str | None]]]  # 结构化口径命中(空=无命中)
     # 文档道结构化来源(citation_key/source_ref/doc_name;空=SQL 道/无命中)
     sources: NotRequired[list[dict[str, str]]]
+    related_references: NotRequired[list[dict[str, str]]]
     skill_terms: NotRequired[str]  # Skill Pack 术语段
     skill_examples: NotRequired[str]  # 黄金示例段(禁令前缀)
     fallback_type: NotRequired[str]  # 兜底轮分类(闲聊/澄清;诊断字段)
@@ -89,6 +90,7 @@ class AgentState(TypedDict, total=False):
     doc_gap_queries: NotRequired[list[str]]
     doc_first_summary: NotRequired[str]
     doc_first_sources: NotRequired[list[dict[str, str]]]
+    doc_first_related_references: NotRequired[list[dict[str, str]]]
     doc_first_coverage: NotRequired[int]
     # 意图帧产出的文档子查询(仅知识/融合态);retrieve 用于并行补检合并
     doc_subqueries: NotRequired[list[str]]

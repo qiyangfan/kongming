@@ -20,6 +20,15 @@ def normalize_link_key(value: str) -> str:
     return text[:512]
 
 
+def normalize_match_text(value: str) -> str:
+    """正文提及匹配键:大小写/标点/空白归一,不截断长正文。
+
+    normalize_link_key 面向标题/URL,会截到 512 字符;父块正文可能更长,
+    标题提及检测必须用不截断的版本,否则后半段标题会被静默漏掉。"""
+    text = unicodedata.normalize("NFKC", value).strip().lower()
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", text)
+
+
 def extract_document_links(text: str) -> list[dict[str, str]]:
     """父块正文中的 Markdown 链接 → 去重目标行(标题/URL/key)。
 

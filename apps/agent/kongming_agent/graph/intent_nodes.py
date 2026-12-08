@@ -218,7 +218,8 @@ async def route_intent(state: AgentState) -> dict[str, object]:
         }
     # 澄清早退(spec「歧义问句澄清引导」):高置信歧义且上一轮非澄清轮
     # (防循环硬门,确定性规则不依赖模型自觉);fail-open 路径在上方回退分支。
-    # 指标词明确的 data 问句(总数/数量/平均等)按全量默认口径作答,不早退。
+    # 指标词明确的 data 问句按全量默认口径作答;文档规则类并列问句先检索,
+    # 由资料正文类别作答,均不早退。
     if ambiguous and clarify_suppressed(question, intent):
         emit_event(
             "trace",

@@ -51,6 +51,7 @@ class AgentReply:
     sources: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     # Bot 请求内收集用量记录,随 /query_react 响应返回。
     usage_records: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
+    related_references: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,7 @@ class _QueryPayload:
     usage_records: list[dict[str, object]]
     metric_hits: list[dict[str, str | None]]
     sources: list[dict[str, str]]
+    related_references: list[dict[str, str]]
 
     @classmethod
     def of(cls, data: dict[str, object]) -> "_QueryPayload":
@@ -115,6 +117,7 @@ class _QueryPayload:
             ),
             metric_hits=_metric_hits_of(data.get("metric_hits")),
             sources=_sources_of(data.get("sources")),
+            related_references=_sources_of(data.get("related_references")),
         )
 
 
@@ -164,7 +167,7 @@ def _metric_hits_of(raw: object) -> list[dict[str, str | None]]:
 
 
 def _sources_of(raw: object) -> list[dict[str, str]]:
-    """QueryOut.sources → AgentReply 载荷(守卫收窄;缺 citation_key 跳过)。"""
+    """解析文档来源和相关参考，跳过没有引用键的条目。"""
     if not isinstance(raw, list):
         return []
     out: list[dict[str, str]] = []
@@ -213,6 +216,7 @@ def parse_agent_reply(data: dict[str, object]) -> AgentReply:
         metric_hits=payload.metric_hits,
         sources=payload.sources,
         usage_records=payload.usage_records,
+        related_references=payload.related_references,
     )
 
 

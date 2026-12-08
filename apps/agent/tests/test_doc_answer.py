@@ -162,6 +162,63 @@ async def test_doc_answer_negative_sentence_drops_citation() -> None:
     assert "【" not in cast("str", out["summary"])
 
 
+async def test_doc_answer_polar_negative_drops_context_citation() -> None:
+    """极性问题未覆盖时，只将整答净化移除的合法引用列为参考。"""
+    from kongming_agent import deps
+    from kongming_agent.graph import nodes
+
+    class _Llm:
+        async def chat(self, system, user, **kw):  # type: ignore[no-untyped-def]
+            return (
+                "不可以。文档中未提及会员积分可以兑换机票【历史规则-1234】。"
+                "积分可兑换免逾期费券【会员规则-ABCD】【编造-FFFF】。"
+                "详见【会员规则-ABCD】。"
+            )
+
+    class _Api:
+        pass
+
+    old_llm, old_api = deps.get_llm, deps.get_api
+    deps.get_llm = _Llm  # type: ignore[assignment]
+    deps.get_api = _Api  # type: ignore[assignment]
+    try:
+        out = await nodes.doc_answer(
+            {
+                "trace_id": "t",
+                "tenant_key": "default",
+                "question": "会员积分可以兑换机票吗?",
+                "doc_hints": [
+                    {
+                        "source_ref": "会员规则.md §2",
+                        "citation_key": "会员规则-ABCD",
+                        "content": "积分可抵扣年费",
+                    },
+                    {
+                        "source_ref": "历史规则.md §1",
+                        "citation_key": "历史规则-1234",
+                        "content": "旧积分规则",
+                    },
+                    {
+                        "source_ref": "门店须知.md §3",
+                        "citation_key": "门店须知-EEFF",
+                        "content": "门店营业时间",
+                    },
+                ],
+            }
+        )
+    finally:
+        deps.get_llm, deps.get_api = old_llm, old_api  # type: ignore[assignment]
+    assert out["sources"] == []
+    assert "【" not in cast("str", out["summary"])
+    assert out["related_references"] == [
+        {
+            "citation_key": "会员规则-ABCD",
+            "source_ref": "会员规则.md §2",
+            "doc_name": "会员规则.md",
+        }
+    ]
+
+
 async def test_doc_answer_mixed_answer_keeps_positive_citation() -> None:
     """同一回答里正向句的引用仍保留,负向句的标记只删该句。"""
     from kongming_agent import deps
@@ -197,6 +254,7 @@ async def test_doc_answer_mixed_answer_keeps_positive_citation() -> None:
     assert [s["citation_key"] for s in cast("list[dict[str, object]]", out["sources"])] == [
         "会员规则-ABCD"
     ]
+    assert out["related_references"] == []
     assert cast("str", out["summary"]).count("【会员规则-ABCD】") == 1
 
 
@@ -356,10 +414,13 @@ def test_doc_prompt_returns_only_injected_hints() -> None:
 
 
 def test_sanitize_drops_citation_to_block_not_injected() -> None:
-    """引用未下发块的键按非法键降级:正文不留标记,sources 不出幽灵条目。"""
+    """未下发的文档段落既不计入来源，也不计入相关参考。"""
     from kongming_agent.graph.doc_answer_prompt import sanitize_doc_sources
 
     hints = _subject_hints(2, content="内容")
-    text, sources = sanitize_doc_sources("结论见【K-0001】。", hints[:1])
+    text, sources, related_references = sanitize_doc_sources(
+        "不可以。结论见【K-0001】。", hints[:1], question="可以吗？"
+    )
     assert sources == []
+    assert related_references == []
     assert "【K-0001】" not in text

@@ -48,6 +48,7 @@ class EntityGraphPort(Protocol):
         limit: int,
         min_shared: int = 2,
         extra_names: Sequence[str] = (),
+        question_norm: str = "",
     ) -> tuple[list[str], list[dict[str, Any]]]: ...
 
     async def seed_parent_content(
@@ -66,6 +67,18 @@ class EntityGraphPort(Protocol):
         limit: int,
     ) -> list[dict[str, Any]]:
         """标题主体精确桥:其他文档每文档一条最优父块。"""
+        ...
+
+    async def anchor_evidence_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        name: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """锚点正文证据:其他文档每文档至多两条非首父块候选。"""
         ...
 
 

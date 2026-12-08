@@ -506,6 +506,29 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         rows = (await self._s.execute(text(sql), params)).mappings().all()
         return [dict(r) for r in rows]
 
+    async def list_document_names(
+        self, *, tenant_id: str, datasource_key: str
+    ) -> list[dict[str, Any]]:
+        """租户+数据源下的文档 id/名称(提及桥接与链接桥接的轻量读取)。
+
+        只取两列,避免检索热路径为了标题匹配回传整行元数据;语义与
+        list_documents 的未分页形态一致,按更新时间倒序。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id, doc_name FROM rag.documents"
+                        " WHERE tenant_id=:t AND datasource_key=:d"
+                        " ORDER BY updated_at DESC, id DESC"
+                    ),
+                    {"t": tenant_id, "d": datasource_key},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
     async def delete_document(self, *, doc_id: str, tenant_id: str) -> bool:
         hit = (
             await self._s.execute(
@@ -696,6 +719,48 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             .all()
         )
         return [dict(r) for r in rows]
+
+    async def seed_sibling_child_ids(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        limit: int = 32,
+    ) -> list[str]:
+        """种子命中子块的同父块兄弟子块(让种子父块的完整证据都参与锚点选择)。
+
+        单个子块命中可能只覆盖父块的一句话;桥接键可能在同父块的另一个子块里,
+        因此种子实体读取以父块为单位,而不是仅命中子块。"""
+        if not seed_ids:
+            return []
+        # DISTINCT 去重:多个命中子块同属一个父块时,兄弟 join 会成倍重复,
+        # 不去重会撑大种子计数并在 LIMIT 内挤掉其他唯一兄弟
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT DISTINCT sibling.id, sibling.seq"
+                        " FROM rag.document_chunks hit"
+                        " JOIN rag.document_chunks sibling"
+                        "   ON sibling.parent_id = hit.parent_id"
+                        " WHERE hit.tenant_id=:t AND hit.datasource_key=:d"
+                        "   AND hit.id = ANY(:ids) AND sibling.chunk_level='CHILD'"
+                        "   AND sibling.tenant_id=:t AND sibling.datasource_key=:d"
+                        " ORDER BY sibling.seq LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "ids": seed_ids,
+                        "limit": limit,
+                    },
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return [str(row) for row in rows]
 
     async def recall_parents_vector_in_documents(
         self,
@@ -1059,16 +1124,17 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         chunk_ids: list[str],
         limit: int,
         anchor_roles: tuple[str, ...] = ANCHOR_ROLES,
+        question_norm: str = "",
     ) -> list[str]:
-        """种子文档的规范化锚点实体名(按文档内出现次数降序,确定性 tiebreak)。
+        """种子锚点实体名(来源优先级 + 角色/稀有度排序,确定性 tiebreak)。
 
-        先由种子子块定位文档,再取该文档全部“角色明确”的实体(运营商/注册号/
-        型号/合同号等);地点/事件/泛词不参与桥接。锚点实体出现的文档数超过
-        「已建索引文档数」25% 时按泛词剔除(分母只算有锚点实体的文档,部分索引
-        下不会被未抽取文档虚增),阈值不低于 _ENTITY_SEED_MIN_DF(小语料也放行
-        最小桥接形态);角色为空时不启用图路径。具体性约束在 Python 侧过滤,故
-        一次取满 _SEED_FETCH_MAX_ROWS 行再筛——分页会按页重算全租户聚合,同一
-        查询最多几十次。
+        先由种子子块定位文档;锚点优先取「种子命中子块自身」出现的实体,再按
+        角色权重、跨文档稀有度与问句重合度排序。这样低频但问句/引文真正需要的
+        桥接键不会被整篇文档的高频词挤出;地点/事件/泛词仍不参与桥接。锚点
+        出现的文档数超过「已建索引文档数」25% 时剔除(分母只算有锚点实体的
+        文档,部分索引下不会被未抽取文档虚增),阈值不低于
+        _ENTITY_SEED_MIN_DF;角色为空时不启用图路径。具体性约束在 Python 侧
+        过滤,故一次取满 _SEED_FETCH_MAX_ROWS 行再筛。
         """
         if not chunk_ids or limit <= 0:
             return []
@@ -1076,16 +1142,24 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             (
                 await self._s.execute(
                     text(
-                        "WITH seed_docs AS ("
+                        "WITH seed_docs AS ("  # noqa: S608
                         "  SELECT DISTINCT document_id FROM rag.document_chunks"
                         "  WHERE tenant_id=:t AND datasource_key=:d AND id = ANY(:ids)"
+                        "), seed_chunks AS ("
+                        "  SELECT id FROM rag.document_chunks"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND id = ANY(:ids)"
                         "), seed AS ("
-                        "  SELECT name_normalized, count(*) AS seed_hits"
-                        "  FROM rag.document_chunk_entities"
-                        "  WHERE tenant_id=:t AND datasource_key=:d"
-                        "    AND document_id IN (SELECT document_id FROM seed_docs)"
-                        "    AND role = ANY(:roles)"
-                        "  GROUP BY name_normalized"
+                        "  SELECT e.name_normalized,"
+                        "   count(*) AS seed_hits,"
+                        "   count(*) FILTER ("
+                        "     WHERE e.chunk_id IN (SELECT id FROM seed_chunks)"
+                        "   ) AS seed_child_hits,"
+                        f"   max({role_weight_case('e.role')}) AS role_weight"
+                        "  FROM rag.document_chunk_entities e"
+                        "  WHERE e.tenant_id=:t AND e.datasource_key=:d"
+                        "    AND e.document_id IN (SELECT document_id FROM seed_docs)"
+                        "    AND e.role = ANY(:roles)"
+                        "  GROUP BY e.name_normalized"
                         "), stats AS ("
                         "  SELECT name_normalized, count(DISTINCT document_id) AS doc_df"
                         "  FROM rag.document_chunk_entities"
@@ -1098,11 +1172,14 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         "  FROM rag.document_chunk_entities"
                         "  WHERE tenant_id=:t AND datasource_key=:d AND role = ANY(:roles)"
                         ")"
-                        " SELECT s.name_normalized"
+                        " SELECT s.name_normalized, s.seed_child_hits"
                         " FROM seed s JOIN stats st USING (name_normalized), total"
                         " WHERE st.doc_df <= greatest("
                         "   CAST(:ratio AS double precision) * total.docs, :min_df)"
-                        " ORDER BY s.seed_hits DESC, s.name_normalized ASC"
+                        " ORDER BY (position(s.name_normalized in :qn) > 0) DESC,"
+                        "   (s.seed_child_hits > 0) DESC, s.role_weight DESC,"
+                        "   st.doc_df ASC, s.seed_child_hits DESC, s.seed_hits DESC,"
+                        "   s.name_normalized ASC"
                         " LIMIT :limit"
                     ),
                     {
@@ -1113,14 +1190,33 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         "roles": list(anchor_roles),
                         "ratio": _ENTITY_SEED_MAX_DF_RATIO,
                         "min_df": _ENTITY_SEED_MIN_DF,
+                        "qn": question_norm,
                     },
                 )
             )
             .mappings()
             .all()
         )
-        names = [str(row["name_normalized"]) for row in rows]
-        return [name for name in names if is_bridgeable_anchor(name)][:limit]
+        child_names = [
+            str(row["name_normalized"])
+            for row in rows
+            if int(row["seed_child_hits"] or 0) > 0
+            and is_bridgeable_anchor(str(row["name_normalized"]))
+        ]
+        doc_names = [
+            str(row["name_normalized"])
+            for row in rows
+            if int(row["seed_child_hits"] or 0) == 0
+            and is_bridgeable_anchor(str(row["name_normalized"]))
+        ]
+        # 种子命中块里的实体是问句直接触达的桥接键,优先且不必再被整篇文档的
+        # 高频词/计划名稀释;命中块没有具体锚点时才回落到文档级锚点。文档级
+        # 中命中块锚点的短词头变体一并保留(如 …Center / …),供标题主体变体桥接。
+        prefixes = [
+            name for name in doc_names if any(child.startswith(name + " ") for child in child_names)
+        ]
+        names = list(dict.fromkeys([*child_names, *prefixes])) if child_names else doc_names
+        return names[:limit]
 
     async def _recall_neighbor_children(
         self,
@@ -1132,10 +1228,11 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         limit: int,
         min_shared: int = 2,
     ) -> list[dict[str, Any]]:
-        """实体图一跳邻居:与种子共享 ≥min_shared 个实体、且不在种子集合的子块。
+        """实体图一跳邻居:与种子共享 ≥min_shared 个实体、且不在种子集合的父块。
 
         match_count=共享实体数；role_score 按实体角色加权(运营商/注册号优先,
-        型号/产品次之);排序先 role_score 再共享数,同分按 id 稳定。
+        型号/产品次之);先按父块聚合(同一父块的多个子块不重复占名额),再按
+        文档去重(每文档最多 2 个父块),避免高频文档挤掉其他桥接文档。
         租户+数据源在实体表与块表两端同时过滤，越界候选不进入候选池。
         """
         if not seed_ids or not names or limit <= 0:
@@ -1145,7 +1242,9 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                 await self._s.execute(
                     text(
                         # S608 豁免:role_weight_case 由白名单常量生成,不含用户输入
-                        "SELECT c.id, c.parent_id, c.source_ref, count(*) AS match_count,"  # noqa: S608
+                        "WITH hits AS ("  # noqa: S608
+                        " SELECT c.id, c.parent_id, c.document_id, c.source_ref,"
+                        "  count(*) AS match_count,"
                         f"  sum({role_weight_case()}) AS role_score"
                         " FROM rag.document_chunk_entities e"
                         " JOIN rag.document_chunks c ON c.id = e.chunk_id"
@@ -1157,9 +1256,23 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         "   AND NOT (c.id = ANY(:seed_ids))"
                         "   AND c.document_id NOT IN"
                         "   (SELECT document_id FROM rag.document_chunks WHERE id = ANY(:seed_ids))"
-                        " GROUP BY c.id, c.parent_id, c.source_ref"
+                        " GROUP BY c.id, c.parent_id, c.document_id, c.source_ref"
                         " HAVING count(*) >= :min_shared"
-                        " ORDER BY role_score DESC, match_count DESC, c.id ASC"
+                        "), parent_hits AS ("
+                        " SELECT DISTINCT ON (parent_id)"
+                        "  id, parent_id, document_id, source_ref, role_score, match_count"
+                        " FROM hits"
+                        " ORDER BY parent_id, role_score DESC, match_count DESC, id ASC"
+                        "), ranked AS ("
+                        " SELECT *, row_number() OVER ("
+                        "   PARTITION BY document_id"
+                        "   ORDER BY role_score DESC, match_count DESC, id ASC"
+                        " ) AS doc_rank"
+                        " FROM parent_hits"
+                        ")"
+                        " SELECT id, parent_id, source_ref, match_count"
+                        " FROM ranked WHERE doc_rank <= 2"
+                        " ORDER BY role_score DESC, match_count DESC, id ASC"
                         " LIMIT :limit"
                     ),
                     {
@@ -1188,11 +1301,13 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
         limit: int,
         min_shared: int = 2,
         extra_names: Sequence[str] = (),
+        question_norm: str = "",
     ) -> tuple[list[str], list[dict[str, Any]]]:
         """实体图邻居窄端口:种子实体集 + 一跳邻居候选(不递归)。
 
         返回 (种子实体规范化名, 邻居子块行);共享数不足门槛时邻居为空。
-        extra_names=标题主体等外部种子,与实体表种子按序去重合并。
+        extra_names=标题主体等外部种子,与实体表种子按序去重合并;
+        question_norm 用于把问句实际提到的锚点排在泛锚点之前。
         租户+数据源双过滤全部在本实现内,调用方不接触 SQL/图库类型。
         """
         names = await self._fetch_seed_entities(
@@ -1200,6 +1315,7 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
             datasource_key=datasource_key,
             chunk_ids=seed_ids,
             limit=entity_seed_max,
+            question_norm=question_norm,
         )
         if extra_names:
             # 外部种子(标题主体等)同样受具体性约束;合并后仍受 entity_seed_max 上限
@@ -1298,6 +1414,96 @@ class SqlDocumentRepo:  # pylint: disable=too-many-public-methods  # 文档写/�
                         ")"
                         " SELECT id, parent_id, source_ref, match_count"
                         " FROM picked"
+                        " ORDER BY role_score DESC, match_count DESC, source_ref ASC"
+                        " LIMIT :limit"
+                    ),
+                    {
+                        "t": tenant_id,
+                        "d": datasource_key,
+                        "ids": seed_ids,
+                        "name": name,
+                        "roles": list(ANCHOR_ROLES),
+                        "limit": limit,
+                        "ratio": _ENTITY_SEED_MAX_DF_RATIO,
+                        "min_df": _ENTITY_SEED_MIN_DF,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(r) for r in rows]
+
+    async def anchor_evidence_children(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        name: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """桥接锚点的正文证据父块:其他文档每文档至多两条(排除首父块/标题页)。
+
+        标题父块负责枚举与引用,本查询补同一主体的正文证据父块(如
+        Owner/Operator 行);只取该实体出现的文档,每文档取前两个非首父块,
+        df 判定与标题桥同口径。没有正文证据的文档不返回。
+        """
+        if not seed_ids or not name or limit <= 0:
+            return []
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        # S608 豁免:role_weight_case 由白名单常量生成,不含用户输入
+                        "WITH seed_docs AS ("  # noqa: S608
+                        "  SELECT DISTINCT document_id FROM rag.document_chunks"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND id = ANY(:ids)"
+                        "), doc_first AS ("
+                        "  SELECT document_id, min(seq) AS first_seq"
+                        "  FROM rag.document_chunks"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND chunk_level='PARENT'"
+                        "  GROUP BY document_id"
+                        "), anchor_df AS ("
+                        "  SELECT count(DISTINCT document_id) AS doc_df"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d"
+                        "    AND name_normalized=:name AND role = ANY(:roles)"
+                        "), total AS ("
+                        "  SELECT count(DISTINCT document_id) AS docs"
+                        "  FROM rag.document_chunk_entities"
+                        "  WHERE tenant_id=:t AND datasource_key=:d AND role = ANY(:roles)"
+                        "), parent_hits AS ("
+                        "  SELECT DISTINCT ON (ch.document_id, ch.parent_id)"
+                        "   ch.id, ch.parent_id, ch.document_id, ch.source_ref,"
+                        "   p.seq AS parent_seq,"
+                        "   count(*) OVER (PARTITION BY ch.document_id) AS match_count,"
+                        f"   max({role_weight_case(default=0)})"
+                        "     OVER (PARTITION BY ch.document_id) AS role_score"
+                        "  FROM rag.document_chunk_entities e"
+                        "  JOIN rag.document_chunks ch ON ch.id = e.chunk_id"
+                        "  JOIN rag.document_chunks p ON p.id = ch.parent_id"
+                        "  JOIN doc_first df ON df.document_id = ch.document_id"
+                        "  WHERE e.tenant_id=:t AND e.datasource_key=:d"
+                        "    AND e.name_normalized=:name"
+                        "    AND e.role = ANY(:roles)"
+                        "    AND ch.tenant_id=:t AND ch.datasource_key=:d"
+                        "    AND ch.chunk_level='CHILD'"
+                        "    AND ch.document_id NOT IN (SELECT document_id FROM seed_docs)"
+                        "    AND p.seq > df.first_seq"
+                        "    AND (SELECT doc_df FROM anchor_df) <= greatest("
+                        "      CAST(:ratio AS double precision) * (SELECT docs FROM total),"
+                        "      :min_df)"
+                        "  ORDER BY ch.document_id, ch.parent_id, p.seq, ch.id"
+                        "), ranked AS ("
+                        "  SELECT *, row_number() OVER ("
+                        "    PARTITION BY document_id"
+                        "    ORDER BY parent_seq ASC, id ASC"
+                        "  ) AS doc_rank"
+                        "  FROM parent_hits"
+                        ")"
+                        " SELECT id, parent_id, source_ref, match_count, parent_seq"
+                        " FROM ranked WHERE doc_rank <= 2"
                         " ORDER BY role_score DESC, match_count DESC, source_ref ASC"
                         " LIMIT :limit"
                     ),

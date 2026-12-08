@@ -48,6 +48,7 @@ export function toSyntheticMessage(out: ChatQueryOut): SessionMessageOut {
       artifacts: out.artifacts ?? [],
       // 快照和历史消息使用相同列标签,避免表头在两种状态间切换名称
       column_labels: out.column_labels ?? [],
+      related_references: out.related_references ?? [],
     },
     rating: null,
     corrected_sql: null,

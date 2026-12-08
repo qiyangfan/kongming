@@ -169,6 +169,7 @@ async def doc_evidence(state: AgentState) -> dict[str, object]:
         if covered < first_coverage or not evidence_checks.has_new_sources(first_sources, sources):
             out["summary"] = str(state.get("doc_first_summary") or "")
             out["sources"] = first_sources
+            out["related_references"] = state.get("doc_first_related_references") or []
         return out
     if not evidence_checks.should_retake(plan, missing):
         return {"doc_retake_done": True, "doc_missing_clauses": missing}
@@ -209,6 +210,7 @@ async def doc_evidence(state: AgentState) -> dict[str, object]:
         "doc_gap_queries": queries,
         "doc_first_summary": str(state.get("summary") or ""),
         "doc_first_sources": sources,
+        "doc_first_related_references": state.get("related_references") or [],
         "doc_first_coverage": covered,
         "doc_missing_clauses": missing,
     }

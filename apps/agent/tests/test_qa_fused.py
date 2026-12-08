@@ -184,6 +184,19 @@ def test_route_fused_goes_sql_channel_first() -> None:
     assert route_after_retrieve(_state(intent="fused")) == "generate"
 
 
+def test_route_fused_without_schema_uses_docs_for_knowledge_question() -> None:
+    """无表结构且问的是文档机制时,融合态退化为文档答。"""
+    state = _state(
+        intent="fused",
+        question="哪个字段控制清理?为什么对时间偏差敏感?",
+        doc_hints=[{"source_ref": "a.md", "content": "x"}],
+        schema_hint="",
+    )
+    assert route_after_retrieve(state) == "doc_answer"
+    with_schema = {**state, "schema_hint": "t(a int)"}
+    assert route_after_retrieve(with_schema) == "generate"  # type: ignore[arg-type]
+
+
 def test_route_knowledge_channel_confirm_by_retrieval() -> None:
     """knowledge 走通道确认(D1):意图定通道、材料定可用。"""
     with_doc = _state(intent="knowledge", doc_hints=[{"source_ref": "a.md", "content": "x"}])

@@ -71,12 +71,29 @@ class MetricHitOut(BaseModel):
 
 
 class SourceOut(BaseModel):
-    """结构化来源条目(引用键/来源标识/文档名快照)。
-    语义:纯数据道恒为空;知识道与融合道由净化后正文单向投影,可非空。"""
+    """文档段落条目，包含引用键、段落标识和文档名快照。"""
 
     citation_key: str
     source_ref: str = ""
     doc_name: str = ""
+
+
+_RelatedReferences = Annotated[
+    list[SourceOut],
+    Field(description="文档未覆盖是非问句时，从回答正文移除的相关文档段落。"),
+]
+
+
+def _to_sources(sources: list[dict[str, str]]) -> list[SourceOut]:
+    """将文档段落条目转换为响应模型。"""
+    return [
+        SourceOut(
+            citation_key=str(source.get("citation_key") or ""),
+            source_ref=str(source.get("source_ref") or ""),
+            doc_name=str(source.get("doc_name") or ""),
+        )
+        for source in sources
+    ]
 
 
 class ChatQueryOut(BaseModel):
@@ -118,6 +135,7 @@ class ChatQueryOut(BaseModel):
         list[SourceOut],
         Field(description="纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。"),
     ] = Field(default_factory=list[SourceOut])
+    related_references: _RelatedReferences = Field(default_factory=list[SourceOut])
 
 
 def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
@@ -175,14 +193,8 @@ def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
             )
             for m in o.metric_hits
         ],
-        sources=[
-            SourceOut(
-                citation_key=str(s.get("citation_key") or ""),
-                source_ref=str(s.get("source_ref") or ""),
-                doc_name=str(s.get("doc_name") or ""),
-            )
-            for s in o.sources
-        ],
+        sources=_to_sources(o.sources),
+        related_references=_to_sources(o.related_references),
     )
 
 
@@ -436,6 +448,7 @@ class MessageResultOut(BaseModel):
         list[SourceOut],
         Field(description="纯数据问答不返回来源;知识问答和融合问答会从净化后的回答正文提取来源。"),
     ] = Field(default_factory=list[SourceOut])
+    related_references: _RelatedReferences = Field(default_factory=list[SourceOut])
 
 
 class SessionMessageOut(BaseModel):
@@ -484,14 +497,8 @@ def to_session_message_out(m: SessionMessage) -> SessionMessageOut:
                 )
                 for m in r.metric_hits
             ],
-            sources=[
-                SourceOut(
-                    citation_key=str(s.get("citation_key") or ""),
-                    source_ref=str(s.get("source_ref") or ""),
-                    doc_name=str(s.get("doc_name") or ""),
-                )
-                for s in r.sources
-            ],
+            sources=_to_sources(r.sources),
+            related_references=_to_sources(r.related_references),
             artifacts=[
                 ArtifactOut(
                     type=str(a.get("type") or ""),

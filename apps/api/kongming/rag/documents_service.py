@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from kongming.config import get_settings
 from kongming.rag.chunker import chunk_document, index_text
-from kongming.rag.doc_links import normalize_link_key
+from kongming.rag.doc_links import normalize_link_key, normalize_match_text
 from kongming.rag.documents_linker import (
     MAX_LINKS,
     ClauseLink,
@@ -42,6 +42,7 @@ from kongming.rag.documents_recall import (
     expand_parent_ids_by_documents,
     finalize_evidence_parents,
     fuse_paths,
+    merge_bridge_parent_ids,
     probe_paths,
     recall_vector_hits,
 )
@@ -249,6 +250,134 @@ def _title_subject_seed(content: str | None) -> str:
     return ""
 
 
+def _title_subject_variants(title_subject: str, names: list[str]) -> list[str]:
+    """标题主体的可用匹配键:主体本身 + 种子锚点中更短的词头变体。
+
+    只从种子文档已有锚点里取变体,不猜自由文本;用于标题「…Center」而正文
+    证据只写「…」的形态,避免组织类型尾词导致精确键漏接。"""
+    out = [title_subject] if title_subject else []
+    out.extend(
+        name
+        for name in sorted((n for n in names if n and n != title_subject), key=len, reverse=True)
+        if title_subject.startswith(name + " ")
+    )
+    return out
+
+
+def _order_bridge_rows(
+    title_rows: list[dict[str, Any]], evidence_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """桥接行顺序:每份文档先标题+首条正文证据,再放第二条正文证据。
+
+    这样在桥接名额有限时,所有文档都能拿到标题与首条证据,不会因前几份
+    文档的第二条证据占满名额而漏掉后面的文档。"""
+    first_evidence: dict[str, dict[str, Any]] = {}
+    first_seq: dict[str, int] = {}
+    extra_evidence: list[dict[str, Any]] = []
+    for row in evidence_rows:
+        doc = str(row.get("source_ref") or "").split(" §")[0]
+        seq = int(row.get("parent_seq") or 0)
+        if doc not in first_evidence:
+            first_evidence[doc] = row
+            first_seq[doc] = seq
+        elif seq and seq < first_seq[doc]:
+            extra_evidence.append(first_evidence[doc])
+            first_evidence[doc] = row
+            first_seq[doc] = seq
+        else:
+            extra_evidence.append(row)
+    out: list[dict[str, Any]] = []
+    for title in title_rows:
+        out.append(title)
+        doc = str(title.get("source_ref") or "").split(" §")[0]
+        evidence = first_evidence.pop(doc, None)
+        if evidence is not None:
+            out.append(evidence)
+    out.extend(first_evidence.values())
+    out.extend(extra_evidence)
+    return out
+
+
+async def _bridge_title_rows(
+    repo: EntityGraphPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    seed_ids: list[str],
+    names: list[str],
+    title_subject: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """标题主体桥的候选行:标题父块 + 正文证据父块,按可用变体回退。
+
+    同一主体在标题与正文可能是不同写法(如 Center/Inc 尾词),只用种子
+    文档已出现的锚点变体,不猜自由文本;两处查询异常均降级为空。"""
+    if not title_subject:
+        return []
+    for variant in _title_subject_variants(title_subject, names):
+        try:
+            title_rows = await repo.title_bridge_children(
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                seed_ids=seed_ids,
+                name=variant,
+                limit=limit,
+            )
+        except Exception:
+            log.warning("标题主体桥接失败(保留普通邻居路)", exc_info=True)
+            title_rows = []
+        if not title_rows:
+            continue
+        try:
+            evidence_rows = await repo.anchor_evidence_children(
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                seed_ids=seed_ids,
+                name=variant,
+                limit=limit,
+            )
+        except Exception:
+            log.warning("锚点正文证据桥接失败(保留普通邻居路)", exc_info=True)
+            evidence_rows = []
+        return _order_bridge_rows(title_rows, evidence_rows)
+    return []
+
+
+def _merge_bridge_rows(
+    rows: list[dict[str, Any]], bridge: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """桥接行前置,普通邻居行按子块 id 去重。"""
+    if not bridge:
+        return rows
+    seen = {str(row.get("id") or "") for row in bridge}
+    return [*bridge, *(row for row in rows if str(row.get("id") or "") not in seen)]
+
+
+def _record_graph_state(
+    state: EntityGraphState,
+    *,
+    seed_ids: list[str],
+    names: list[str],
+    rows: list[dict[str, Any]],
+    limits: EntityGraphLimits,
+) -> EntityGraphState:
+    """把种子计数/候选数与桥接文档写入门禁状态(有界可解释)。"""
+    bridge_docs = tuple(
+        dict.fromkeys(
+            str(row.get("source_ref") or "").split(" §")[0] for row in rows if row.get("source_ref")
+        )
+    )[:_PROBE_NAME_LIMIT]
+    return replace(
+        state,
+        seed_children=len(seed_ids),
+        seed_entities=len(names),
+        seed_entity_names=tuple(names[:_PROBE_NAME_LIMIT]),
+        candidates=len(rows),
+        truncated=len(rows) > limits.neighbor_quota,
+        bridge_docs=bridge_docs,
+    )
+
+
 async def _graph_neighbor_hits(
     repo: EntityGraphPort,
     *,
@@ -257,15 +386,18 @@ async def _graph_neighbor_hits(
     seed_ids: list[str],
     coverage: Mapping[str, int],
     limits: EntityGraphLimits,
-) -> tuple[list[dict[str, Any]], EntityGraphState]:
+    question: str,
+) -> tuple[list[dict[str, Any]], EntityGraphState, tuple[str, ...]]:
     """种子实体→一跳邻居子块;覆盖/索引/异常任一不满足时降级空路。
 
     只取种子块自身实体(不递归);邻居要求共享 ≥_ENTITY_MIN_SHARED 个实体
-    且排除种子块自身;配额按部署上限截断并记录是否发生截断。
+    且排除种子块自身;配额按部署上限截断并记录是否发生截断。返回的第三个
+    值是标题/锚点证据父块,供最终父块序保留固定名额。
     """
     state = build_entity_graph_state(coverage=coverage, min_coverage=limits.min_coverage)
     if not state.active or not seed_ids:
-        return [], state
+        return [], state, ()
+    bridge: list[dict[str, Any]] = []
     try:
         title_subject = ""
         try:
@@ -286,51 +418,29 @@ async def _graph_neighbor_hits(
             limit=limits.neighbor_quota + 1,
             min_shared=_ENTITY_MIN_SHARED,
             extra_names=(title_subject,) if title_subject else (),
+            question_norm=normalize_entity_name(question),
         )
-        state = replace(
-            state,
-            seed_children=len(seed_ids),
-            seed_entities=len(names),
-            seed_entity_names=tuple(names[:_PROBE_NAME_LIMIT]),
-        )
+        state = _record_graph_state(state, seed_ids=seed_ids, names=names, rows=rows, limits=limits)
         if len(names) < _ENTITY_MIN_SHARED:
-            return [], state
-        if title_subject:
-            try:
-                bridge = await repo.title_bridge_children(
-                    tenant_id=tenant_id,
-                    datasource_key=datasource_key,
-                    seed_ids=seed_ids,
-                    name=title_subject,
-                    limit=min(10, limits.neighbor_quota),
-                )
-            except Exception:
-                log.warning("标题主体桥接失败(保留普通邻居路)", exc_info=True)
-                bridge = []
-            if bridge:
-                seen_ids = {str(r.get("id") or "") for r in bridge}
-                rows = [
-                    *bridge,
-                    *(r for r in rows if str(r.get("id") or "") not in seen_ids),
-                ]
-        truncated = len(rows) > limits.neighbor_quota
-        bridge_docs = tuple(
-            dict.fromkeys(
-                str(row.get("source_ref") or "").split(" §")[0]
-                for row in rows
-                if row.get("source_ref")
-            )
-        )[:_PROBE_NAME_LIMIT]
-        state = replace(
-            state,
-            candidates=len(rows),
-            truncated=truncated,
-            bridge_docs=bridge_docs,
+            return [], state, ()
+        bridge = await _bridge_title_rows(
+            repo,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            seed_ids=seed_ids,
+            names=names,
+            title_subject=title_subject,
+            limit=min(20, limits.neighbor_quota),
         )
-        return rows[: limits.neighbor_quota], state
+        rows = _merge_bridge_rows(rows, bridge)
+        state = _record_graph_state(state, seed_ids=seed_ids, names=names, rows=rows, limits=limits)
+        bridge_parent_ids = tuple(
+            dict.fromkeys(str(row.get("parent_id") or "") for row in bridge if row.get("parent_id"))
+        )
+        return rows[: limits.neighbor_quota], state, bridge_parent_ids
     except Exception:
         log.warning("实体图邻居查询失败(降级空路)", exc_info=True)
-        return [], replace(state, active=False, reason="error")
+        return [], replace(state, active=False, reason="error"), ()
 
 
 class DocumentConflict(Exception):
@@ -818,20 +928,53 @@ def _promote_neighbor_parents(
     return list(dict.fromkeys(merged))[:top_k]
 
 
-def _seed_child_ids(
-    vector_hits: list[dict[str, Any]],
-    fulltext_hits: list[dict[str, Any]],
-    limit: int,
-) -> list[str]:
-    """种子只取首轮首个父块的子块,避免多文档噪声实体污染桥接目标。"""
-    hits = [*vector_hits, *fulltext_hits]
-    if not hits:
-        return []
+_QUOTED_SPAN = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』")
+_ALNUM_TOKEN = re.compile(r"[A-Za-z0-9]{3,}")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _locator_overlap_score(question: str, content: str) -> int:
+    """问句定位词在候选父块中的命中分(引文段不计分,纯函数)。
+
+    中文二字组只在连续汉字段内成组(引文删除处/字母数字边界不成组),
+    与字母数字同用归一后的正文匹配——否则正文里隔一个标点的词组会漏计,
+    而问句里跨字母数字边界拼出的二字组会错计。"""
+    locator = _QUOTED_SPAN.sub(" ", question)
+    norm_content = normalize_match_text(content)
+    score = sum(
+        len(token_key)
+        for token in set(_ALNUM_TOKEN.findall(locator))
+        if (token_key := normalize_link_key(token)) and token_key in norm_content
+    )
+    score += sum(
+        1
+        for seg in _CJK_RUN.findall(locator)
+        for i in range(len(seg) - 1)
+        if seg[i : i + 2] in norm_content
+    )
+    return score
+
+
+@dataclass(frozen=True)
+class _ParentHitStats:
+    """首轮命中按父块聚合的计数/路数/最佳名次(种子选择输入)。"""
+
+    order: list[str]
+    counts: dict[str, int]
+    routes: dict[str, set[str]]
+    best_rank: dict[str, int]
+
+
+def _parent_hit_stats(
+    vector_hits: list[dict[str, Any]], fulltext_hits: list[dict[str, Any]]
+) -> _ParentHitStats:
+    """按父块聚合首轮命中:首现序、命中数、命中路数与两路最佳名次。"""
+    order: list[str] = []
     counts: dict[str, int] = {}
     routes: dict[str, set[str]] = {}
-    order: list[str] = []
+    best_rank: dict[str, int] = {}
     for path, group in (("vector", vector_hits), ("fulltext", fulltext_hits)):
-        for hit in group:
+        for rank, hit in enumerate(group, start=1):
             pid = str(hit.get("parent_id") or "")
             if not pid:
                 continue
@@ -840,12 +983,58 @@ def _seed_child_ids(
                 routes[pid] = set()
             counts[pid] = counts.get(pid, 0) + 1
             routes[pid].add(path)
-    if not counts:
+            best_rank[pid] = min(best_rank.get(pid, rank), rank)
+    return _ParentHitStats(order=order, counts=counts, routes=routes, best_rank=best_rank)
+
+
+async def _seed_child_ids(
+    repo: SqlDocumentRepo,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    vector_hits: list[dict[str, Any]],
+    fulltext_hits: list[dict[str, Any]],
+    limit: int,
+    question: str,
+    prefer_top_rank: bool = False,
+) -> list[str]:
+    """种子只取首轮最匹配的单个父块的子块,避免多文档噪声实体污染桥接目标。
+
+    带引文的问题以两路最佳名次为主序(引文所在父块常常不是标题页);
+    其他问题先按问句定位词重合度,再按命中次数与路数,避免干扰文档凭子块
+    数量抢走种子。"""
+    hits = [*vector_hits, *fulltext_hits]
+    if not hits:
         return []
-    # 命中次数多的父块优先(同一父块多子块进 top-k 说明该父块被强匹配);
-    # 平票再看命中路数(两路都命中优先),再按首现顺序,避免噪声文档抢种子。
-    # 实测:以路数为主序会在这套图主导语料上掉 1.8pp,故以次数为主序。
-    parent_id = max(order, key=lambda pid: (counts[pid], len(routes[pid]), -order.index(pid)))
+    stats = _parent_hit_stats(vector_hits, fulltext_hits)
+    if not stats.order:
+        return []
+    if prefer_top_rank:
+        parent_id = min(
+            stats.order,
+            key=lambda pid: (
+                stats.best_rank[pid],
+                -stats.counts[pid],
+                -len(stats.routes[pid]),
+                stats.order.index(pid),
+            ),
+        )
+    else:
+        try:
+            rows = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=stats.order)
+        except Exception:
+            log.warning("种子父块内容读取失败(按命中数选择)", exc_info=True)
+            rows = []
+        by_id = {str(row["id"]): row for row in rows if row.get("id")}
+        parent_id = max(
+            stats.order,
+            key=lambda pid: (
+                _locator_overlap_score(question, str(by_id.get(pid, {}).get("content") or "")),
+                stats.counts[pid],
+                len(stats.routes[pid]),
+                -stats.order.index(pid),
+            ),
+        )
     ids = [str(hit["id"]) for hit in hits if str(hit.get("parent_id") or "") == parent_id]
     return list(dict.fromkeys(ids))[:limit]
 
@@ -858,14 +1047,34 @@ async def _recall_entity_graph(
     tenant_id: str,
     datasource_key: str,
     limits: EntityGraphLimits,
-) -> tuple[list[dict[str, Any]], EntityGraphState]:
+    question: str,
+) -> tuple[list[dict[str, Any]], EntityGraphState, tuple[str, ...]]:
     """实体图邻居路:覆盖门禁→种子→一跳;任一环节异常降级空路。"""
     try:
         coverage = await repo.entity_coverage(tenant_id=tenant_id, datasource_key=datasource_key)
     except Exception:
         log.warning("实体覆盖查询失败(降级空邻居路)", exc_info=True)
-        return [], EntityGraphState(active=False, reason="error", coverage={})
-    seed_ids = _seed_child_ids(vector_hits, fulltext_hits, limits.seed_limit)
+        return [], EntityGraphState(active=False, reason="error", coverage={}), ()
+    seed_ids = await _seed_child_ids(
+        repo,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        vector_hits=vector_hits,
+        fulltext_hits=fulltext_hits,
+        limit=limits.seed_limit,
+        question=question,
+        prefer_top_rank=bool(_QUOTED_SPAN.search(question)),
+    )
+    try:
+        siblings = await repo.seed_sibling_child_ids(
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            seed_ids=seed_ids,
+        )
+    except Exception:
+        log.warning("种子兄弟子块读取失败(仅用命中子块)", exc_info=True)
+        siblings = []
+    seed_ids = siblings or seed_ids
     return await _graph_neighbor_hits(
         repo,
         tenant_id=tenant_id,
@@ -873,11 +1082,19 @@ async def _recall_entity_graph(
         seed_ids=seed_ids,
         coverage=coverage,
         limits=limits,
+        question=question,
     )
 
 
 # 组合词线索:直接判多跳
 _MULTIHOP_CUE = re.compile(r"还有|还包括|还是|其他|另外|另一|对比|相比|两者|分别")
+# 英文/跨语言线索:与中文线索同口径,只认比较/枚举/同一主体关系,不靠语料词表
+_EN_MULTIHOP_CUE = re.compile(
+    r"\b(?:which other|other companies|other filings|other 8-k|"
+    r"compare|compared (?:to|with)|while|whereas|in contrast|unlike|"
+    r"both|respectively|same (?:counterparty|entity|operator|company|provider|subject))\b",
+    re.I,
+)
 # 枚举词:与「还/另」同现时才算线索(「还出现在哪些文档」是多跳)
 _ENUM_CUE = re.compile(r"哪些|哪个|哪几|哪份|哪篇")
 # 单字线索:单独出现会误判(「还款期限」「归还方式」「另一个人」)
@@ -888,11 +1105,14 @@ def _is_multihop_question(question: str) -> bool:
     """问句是否带多跳/并列线索(问句词面信号,不按语料特判)。
 
     「还/另」单字必须与枚举词同现才判多跳,否则会把「还款期限」「归还方式」
-    「另一个人」这类单跳问句误判。
+    「另一个人」这类单跳问句误判;英文线索按同一口径放行。
     """
-    if _MULTIHOP_CUE.search(question) is not None:
+    locator = _QUOTED_SPAN.sub(" ", question)
+    if _MULTIHOP_CUE.search(locator) is not None:
         return True
-    return _OTHER_CUE.search(question) is not None and _ENUM_CUE.search(question) is not None
+    if _EN_MULTIHOP_CUE.search(locator) is not None:
+        return True
+    return _OTHER_CUE.search(locator) is not None and _ENUM_CUE.search(locator) is not None
 
 
 async def _gated_neighbor_hits(
@@ -904,8 +1124,8 @@ async def _gated_neighbor_hits(
     question: str,
     vector_hits: list[dict[str, Any]],
     fulltext_hits: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], EntityGraphState]:
-    """就绪门禁 + 触发条件 + 邻居路;返回 (邻居命中, 门禁状态)。
+) -> tuple[list[dict[str, Any]], EntityGraphState, tuple[str, ...]]:
+    """就绪门禁 + 触发条件 + 邻居路;返回 (邻居命中, 门禁状态, 桥接父块)。
 
     未就绪、未触发与判定异常都只给状态不查邻居,避免用部分索引做跨文档桥接。
     """
@@ -917,7 +1137,7 @@ async def _gated_neighbor_hits(
         )
     except Exception:
         log.warning("实体索引就绪查询失败(本次不启用图路径)", exc_info=True)
-        return [], EntityGraphState(active=False, reason="error", coverage={})
+        return [], EntityGraphState(active=False, reason="error", coverage={}), ()
     if not anchor_ready:
         # 未就绪分两种:作业未清空(索引在变,结果不可比)与没有锚点角色实体(稳定态)
         try:
@@ -928,7 +1148,7 @@ async def _gated_neighbor_hits(
             log.warning("实体作业状态查询失败(按无锚点处理)", exc_info=True)
             pending = False
         reason = "jobs_pending" if pending else "no_anchor"
-        return [], EntityGraphState(active=False, reason=reason, coverage={})
+        return [], EntityGraphState(active=False, reason=reason, coverage={}), ()
     # 多跳问句必然放行:先判定可省掉一次问句实体识别(LLM 出站)与一次 DB 覆盖判定
     if _is_multihop_question(question):
         bridge_needed = True
@@ -948,7 +1168,7 @@ async def _gated_neighbor_hits(
             datasource_key=datasource_key,
         )
     if not bridge_needed:
-        return [], EntityGraphState(active=False, reason="not_triggered", coverage={})
+        return [], EntityGraphState(active=False, reason="not_triggered", coverage={}), ()
     return await _recall_entity_graph(
         repo,
         vector_hits,
@@ -956,6 +1176,7 @@ async def _gated_neighbor_hits(
         tenant_id=tenant_id,
         datasource_key=datasource_key,
         limits=_ENTITY_GRAPH_LIMITS,
+        question=question,
     )
 
 
@@ -999,7 +1220,7 @@ async def _recall_paths(
     if entity_extractor is None:
         state = EntityGraphState(active=False, reason="entity_disabled", coverage={})
         return RecallPaths(vector_hits, fulltext_hits, [], state, query_vector=vector)
-    neighbor_hits, state = await _gated_neighbor_hits(
+    neighbor_hits, state, bridge_parent_ids = await _gated_neighbor_hits(
         repo,
         entity_extractor,
         tenant_id=tenant_id,
@@ -1008,10 +1229,17 @@ async def _recall_paths(
         vector_hits=vector_hits,
         fulltext_hits=fulltext_hits,
     )
-    return RecallPaths(vector_hits, fulltext_hits, neighbor_hits, state, query_vector=vector)
+    return RecallPaths(
+        vector_hits,
+        fulltext_hits,
+        neighbor_hits,
+        state,
+        query_vector=vector,
+        bridge_parent_ids=bridge_parent_ids,
+    )
 
 
-async def _recall_subquery_parents(
+async def _collect_subquery_parents(
     repo: SqlDocumentRepo,
     embedder: EmbeddingPort,
     *,
@@ -1020,9 +1248,9 @@ async def _recall_subquery_parents(
     subqueries: list[str],
     vectors: list[list[float] | None],
     limits: RecallLimits,
-) -> tuple[list[list[str]], bool]:
-    """子问只走向量/全文;返回父块序与是否跨文档分布。"""
-    out: list[list[str]] = []
+) -> tuple[list[list[str]], set[str]]:
+    """子问走向量/全文并融合;返回父块序与命中文档集合。"""
+    raw: list[list[str]] = []
     docs: set[str] = set()
     for idx, subquery in enumerate(subqueries, start=1):
         try:
@@ -1039,7 +1267,7 @@ async def _recall_subquery_parents(
             )
         except Exception:  # 子问异常按空路降级,原问结果不得被阻断
             log.warning("文档子问召回失败(按空路处理, index=%d)", idx, exc_info=True)
-            out.append([])
+            raw.append([])
             continue
         for hit in [*sub_paths.vector_hits, *sub_paths.fulltext_hits]:
             ref = str(hit.get("source_ref", ""))
@@ -1051,16 +1279,74 @@ async def _recall_subquery_parents(
             fused_top=limits.parent_top_k * 2,
             parent_top_k=limits.parent_top_k * 2,
         )
-        sub_parent_ids = await expand_parent_ids_by_documents(
-            repo,
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            parent_ids=sub_parent_ids,
-            vector=vectors[idx],
-            top_k=limits.parent_top_k,
+        raw.append(sub_parent_ids)
+    return raw, docs
+
+
+async def _expand_subquery_parents(
+    repo: SqlDocumentRepo,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    raw: list[list[str]],
+    vectors: list[list[float] | None],
+    limits: RecallLimits,
+) -> list[list[str]]:
+    """对每个子问的父块序执行文档内父块证据扩展。"""
+    out: list[list[str]] = []
+    for idx, sub_parent_ids in enumerate(raw, start=1):
+        out.append(
+            await expand_parent_ids_by_documents(
+                repo,
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                parent_ids=sub_parent_ids,
+                vector=vectors[idx],
+                top_k=limits.parent_top_k,
+            )
+            if sub_parent_ids
+            else []
         )
-        out.append(sub_parent_ids)
-    return out, len(docs) >= 2
+    return out
+
+
+async def _recall_subquery_parents(
+    repo: SqlDocumentRepo,
+    embedder: EmbeddingPort,
+    *,
+    tenant_id: str,
+    datasource_key: str,
+    subqueries: list[str],
+    vectors: list[list[float] | None],
+    limits: RecallLimits,
+    allow_same_doc_expansion: bool = False,
+) -> tuple[list[list[str]], bool]:
+    """子问只走向量/全文;返回父块序与是否跨文档分布。
+
+    文档内父块扩展只在子问整体呈跨文档分布,或原问明确是多跳/并列形态时
+    执行:单跳同文档子问原序返回,避免额外父块挤占证据;扩展失败仍按空
+    扩展降级。"""
+    raw, docs = await _collect_subquery_parents(
+        repo,
+        embedder,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        subqueries=subqueries,
+        vectors=vectors,
+        limits=limits,
+    )
+    cross_doc = len(docs) >= 2
+    if not cross_doc and not allow_same_doc_expansion:
+        return raw, False
+    out = await _expand_subquery_parents(
+        repo,
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        raw=raw,
+        vectors=vectors,
+        limits=limits,
+    )
+    return out, cross_doc
 
 
 async def _recall_with_decomposition(
@@ -1097,6 +1383,7 @@ async def _recall_with_decomposition(
         subqueries=subqueries,
         vectors=vectors,
         limits=limits,
+        allow_same_doc_expansion=_is_multihop_question(question),
     )
     clause_vectors = vectors[1:] if subqueries else [paths.query_vector]
     return (
@@ -1421,6 +1708,22 @@ async def _recall_stage(
     if paths.neighbor_hits and _is_multihop_question(question):
         parent_ids = _promote_neighbor_parents(
             parent_ids, paths.neighbor_hits, top_k=limits.parent_top_k
+        )
+    parent_ids = merge_bridge_parent_ids(
+        parent_ids,
+        paths.bridge_parent_ids,
+        top_k=limits.parent_top_k,
+        keep_original=(2 if len(paths.bridge_parent_ids) >= limits.parent_top_k // 2 else 6),
+    )
+    if _is_multihop_question(question) and not subqueries:
+        # 单句多跳没有子问可扩展:在已命中文档内补一条父块邻域证据
+        parent_ids = await expand_parent_ids_by_documents(
+            repo,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            parent_ids=parent_ids,
+            vector=paths.query_vector,
+            top_k=limits.parent_top_k,
         )
     parent_ids = await finalize_evidence_parents(
         repo,

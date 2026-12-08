@@ -74,6 +74,7 @@ async def test_chat_query_sources_contract(
     # 投影含元数据(source_ref/doc_name)
     assert body["sources"][0]["source_ref"] == "员工手册.docx §1 概述"
     assert body["sources"][0]["doc_name"] == "员工手册.docx"
+    assert body["related_references"] == []
 
 
 async def test_sql_path_sources_empty(
@@ -129,6 +130,7 @@ async def test_history_replay_and_legacy_empty(
     r3 = await client.get(f"/chat/sessions/{sid}/messages", headers=_auth(token))
     legacy = [m for m in r3.json() if m["id"] == str(mid)][0]
     assert legacy["result"]["sources"] == []
+    assert legacy["result"]["related_references"] == []
 
 
 async def test_sse_result_carries_sources(
@@ -154,3 +156,37 @@ async def test_sse_result_carries_sources(
         str(cast("dict[str, object]", s)["citation_key"]) for s in cast("list[object]", sources)
     ]
     assert keys == ["员工手册-A7F2", "手册-A7F2"]
+
+
+async def test_related_references_in_query_stream_and_history(
+    client: AsyncClient,
+    session: AsyncSession,
+    make_user: MakeUser,
+    fake_agent: dict[str, StreamFakeAgent],
+) -> None:
+    """相关参考随问答返回和保存，正文来源仍为空。"""
+    from tests.test_chat_stream import _frames_for, _parse_sse
+
+    await seed_all(session, get_settings())
+    _uid, token = await _user_with_chat_perm(session, make_user, "dc5")
+    references = [_DOC_REPLY.sources[0]]
+    reply = AgentReply(
+        success=True,
+        verdict="PASS",
+        summary="文档未提及实习生能否报销。",
+        related_references=references,
+    )
+    _install(fake_agent, StreamFakeAgent(_frames_for(reply), reply=reply))
+    data = {"question": "实习生能报销吗？"}
+    headers = _auth(token)
+    sync = await client.post("/chat/query", json=data, headers=headers)
+    assert sync.status_code == 200
+    stream = await client.post("/chat/query/stream", json=data, headers=headers)
+    assert stream.status_code == 200
+    result = next(body for event, body in _parse_sse(stream.text) if event == "result")
+    history = await client.get(f"/chat/sessions/{result['session_id']}/messages", headers=headers)
+    assert history.status_code == 200
+    message = next(row for row in history.json() if row["role"] == "ASSISTANT")
+    for body in (sync.json(), result, message["result"]):
+        assert body["sources"] == []
+        assert body["related_references"] == references

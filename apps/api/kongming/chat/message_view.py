@@ -90,7 +90,8 @@ def _message_result(row: dict[str, object], d: dict[str, object]) -> MessageResu
         artifacts=_read_artifacts(row, d, sql_text, chart),
         column_labels=col_labels,  # 读档;存量档缺失→空(消费方回退 columns)
         metric_hits=_read_metric_hits(d),  # 读档;存量档缺失→空,SHALL NOT 反查指标表重算
-        sources=_read_sources(d),  # 读档;存量档缺失→空;名称为提问时点快照
+        sources=_read_sources(d.get("sources")),  # 读档;存量档缺失→空;名称为提问时点快照
+        related_references=_read_sources(d.get("related_references")),
     )
 
 
@@ -232,10 +233,9 @@ def _read_metric_hits(d: dict[str, object]) -> list[dict[str, str | None]]:
     ]
 
 
-def _read_sources(d: dict[str, object]) -> list[dict[str, str]]:
-    """文档道来源读档(键集固定);非列表档按空处理。"""
-    src_raw = d.get("sources")
-    if not isinstance(src_raw, list):
+def _read_sources(raw: object) -> list[dict[str, str]]:
+    """读取消息保存的来源或相关参考，缺失或非列表时返回空列表。"""
+    if not isinstance(raw, list):
         return []
     return [
         {
@@ -243,7 +243,7 @@ def _read_sources(d: dict[str, object]) -> list[dict[str, str]]:
             "source_ref": str(sd.get("source_ref") or ""),
             "doc_name": str(sd.get("doc_name") or ""),
         }
-        for si in cast("list[object]", src_raw)
+        for si in cast("list[object]", raw)
         if isinstance(si, dict)
         for sd in [cast("dict[str, object]", si)]
     ]

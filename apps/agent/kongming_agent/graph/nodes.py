@@ -629,7 +629,18 @@ def route_after_retrieve(state: AgentState) -> str:
     intent = state.get("intent")
     route: str
     if intent == INTENT_FUSED:
-        route = "generate"
+        # 无表结构时 SQL 侧没有可生成对象;带文档线索的知识型融合问句
+        # 退化为文档答,避免被数据面 NO_DATA 吞掉。
+        route = (
+            "doc_answer"
+            if (
+                doc_hints
+                and not (state.get("schema_hint") or "").strip()
+                and is_knowledge_intent(question)
+                and not is_sql_intent(question)
+            )
+            else "generate"
+        )
     elif intent == INTENT_KNOWLEDGE:
         route = "doc_answer" if doc_hints else "generate"
     elif intent == INTENT_DATA and state.get("has_attachments") and not is_sql_intent(question):
@@ -672,17 +683,20 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
     system, user, injected = build_doc_prompt(state, doc_hints, budget_tokens=budget)
     # LlmError 不在此吞掉:上抛经 _run_graph 统一收敛 llm_unavailable
     # (success=False)——吞掉后以 PASS+「文档中未提及相关内容。」出链,
-    # 服务故障被表述为内容缺失,属伪造终态
+    # 服务故障被表述为内容缺失,属伪造终态。事实型文档答固定 0 温度,
+    # 减少多来源问题的引用选择抽样。
     answer = await llm.chat(
         system,
         user,
-        temperature=0.1,
+        temperature=0.0,
         task="DOC_ANSWER",
         trace_id=state.get("trace_id"),
         tenant_key=state.get("tenant_key"),
     )
     summary = answer or "文档中未提及相关内容。"
-    summary, sources = sanitize_doc_sources(summary, injected)
+    summary, sources, related_references = sanitize_doc_sources(
+        summary, injected, question=effective_question(state)
+    )
     if doc_hints and not sources:
         log.warning("doc_answer 无合法引用(下发键数=%d)", len(injected))
     # data 意图原本要求取数;无表结构,或 SQL 生成器已表明没有相关表时,才回退
@@ -705,6 +719,7 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
         "insights": [],
         "stats": {},
         "sources": sources,  # 结构化来源(空=SQL 道/无命中)
+        "related_references": related_references,
     }
     if state.get("end_reason") == "no_data":
         # 从哨兵回退到文档回答时覆盖失败终态,否则 PASS 仍会带 no_data。

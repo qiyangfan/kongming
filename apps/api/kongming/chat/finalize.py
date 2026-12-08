@@ -209,6 +209,7 @@ def _assemble_outcome(
         column_labels=presentation.column_labels,
         metric_hits=reply.metric_hits,
         sources=reply.sources,
+        related_references=reply.related_references,
     )
     report_product_event(
         "chat.turn",
@@ -251,6 +252,7 @@ def _dumps_result_json(
             "artifacts": artifacts,
             "metric_hits": reply.metric_hits,  # 口径依据随档
             "sources": reply.sources,  # 文档道来源随档
+            "related_references": reply.related_references,
             "error": error,
             "error_detail": error_detail,  # 原始技术错误随档
         },

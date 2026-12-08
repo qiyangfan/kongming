@@ -13,6 +13,7 @@ from kongming.config import get_settings
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.documents_service import (
     _title_subject_seed,
+    _title_subject_variants,
     build_entity_graph_state,
     probe_docs,
     upload_document,
@@ -227,6 +228,174 @@ async def test_title_subject_seed_and_bridge(session: AsyncSession) -> None:
         limit=10,
     )
     assert [str(r["parent_id"]) for r in rows] == [await _parent_id(session, other_doc)]
+
+
+def test_title_subject_variants_use_seed_prefix() -> None:
+    assert _title_subject_variants(
+        "aeroguard flight training center",
+        ["aeroguard flight training", "acme air"],
+    ) == ["aeroguard flight training center", "aeroguard flight training"]
+
+
+async def test_anchor_evidence_children_returns_body_parent(session: AsyncSession) -> None:
+    """标题父块之外再补正文证据父块;标题页与正文页各一条,互不替代。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    embedder = _RankedEmbedder()
+    seed_doc = await _upload(
+        session,
+        embedder,
+        tenant_id=tid,
+        doc_name="rpt1.md",
+        text_body="# RPT-1 — ACME AIR\n\n种子文档正文。\n",
+    )
+    other_doc = await _upload(
+        session,
+        embedder,
+        tenant_id=tid,
+        doc_name="rpt2.md",
+        text_body="# RPT-2 — ACME AIR\n\n其他文档正文。\n\n## 详情\n\nOperator: ACME AIR\n",
+    )
+    seed_child = await _first_child_id(session, seed_doc)
+    await _seed_entity(
+        session,
+        chunk_id=seed_child,
+        tenant_id=tid,
+        datasource_key="default",
+        name="ACME AIR",
+        role="OPERATOR",
+    )
+    rows = (
+        (
+            await session.execute(
+                text(
+                    "SELECT c.id, c.parent_id, p.seq FROM rag.document_chunks c"
+                    " JOIN rag.document_chunks p ON p.id = c.parent_id"
+                    " WHERE c.document_id=:d AND c.chunk_level='CHILD'"
+                    " ORDER BY p.seq, c.seq"
+                ),
+                {"d": other_doc},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    title_child = next(str(r["id"]) for r in rows if int(r["seq"]) == 0)
+    body_child = next(str(r["id"]) for r in rows if int(r["seq"]) > 0)
+    for chunk_id in (title_child, body_child):
+        await _seed_entity(
+            session,
+            chunk_id=chunk_id,
+            tenant_id=tid,
+            datasource_key="default",
+            name="ACME AIR",
+            role="OPERATOR",
+        )
+    repo = SqlDocumentRepo(session)
+    title_rows = await repo.title_bridge_children(
+        tenant_id=tid,
+        datasource_key="default",
+        seed_ids=[seed_child],
+        name="acme air",
+        limit=10,
+    )
+    evidence_rows = await repo.anchor_evidence_children(
+        tenant_id=tid,
+        datasource_key="default",
+        seed_ids=[seed_child],
+        name="acme air",
+        limit=10,
+    )
+    title_parent = next(str(r["parent_id"]) for r in rows if int(r["seq"]) == 0)
+    body_parent = next(str(r["parent_id"]) for r in rows if int(r["seq"]) > 0)
+    assert [str(r["parent_id"]) for r in title_rows] == [title_parent]
+    assert [str(r["parent_id"]) for r in evidence_rows] == [body_parent]
+
+
+async def test_seed_entities_prefer_seed_hit_chunk(session: AsyncSession) -> None:
+    """整篇文档高频锚点不能挤掉种子命中块里的低频桥接键。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    embedder = _RankedEmbedder()
+    body = "# 长文档\n\n" + "\n\n".join(f"## 小节{i}\n\n" + ("内容" * 80) for i in range(12))
+    doc_id = await _upload(session, embedder, tenant_id=tid, doc_name="long.md", text_body=body)
+    rows = (
+        (
+            await session.execute(
+                text(
+                    "SELECT id FROM rag.document_chunks"
+                    " WHERE document_id=:d AND chunk_level='CHILD' ORDER BY seq"
+                ),
+                {"d": doc_id},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) >= 2
+    first_children = [str(row) for row in rows[:5]]
+    last_child = str(rows[-1])
+    for child in first_children:
+        await _seed_entity(
+            session,
+            chunk_id=child,
+            tenant_id=tid,
+            datasource_key="default",
+            name="ACME AIR",
+            role="OPERATOR",
+        )
+    await _seed_entity(
+        session,
+        chunk_id=last_child,
+        tenant_id=tid,
+        datasource_key="default",
+        name="PWC",
+        role="ORG",
+    )
+    names = await SqlDocumentRepo(session)._fetch_seed_entities(
+        tenant_id=tid,
+        datasource_key="default",
+        chunk_ids=[last_child],
+        limit=5,
+    )
+    assert names == ["pwc"]
+
+
+async def test_seed_sibling_child_ids_dedupes_same_parent(session: AsyncSession) -> None:
+    """同一父块的多个命中子块共享同一批兄弟,兄弟 id 不得重复(计数按唯一子块)。"""
+    await seed_all(session, get_settings())
+    tid = await tid_default(session)
+    embedder = _RankedEmbedder()
+    doc_id = await _upload(
+        session,
+        embedder,
+        tenant_id=tid,
+        doc_name="sib.md",
+        text_body="# 长文档\n\n## 小节0\n\n" + ("内容" * 150) + "\n\n## 小节1\n\n尾部。\n",
+    )
+    rows = (
+        (
+            await session.execute(
+                text(
+                    "SELECT c.id, c.parent_id FROM rag.document_chunks c"
+                    " WHERE c.document_id=:d AND c.chunk_level='CHILD' ORDER BY c.seq"
+                ),
+                {"d": doc_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    groups: dict[str, list[str]] = {}
+    for r in rows:
+        groups.setdefault(str(r["parent_id"]), []).append(str(r["id"]))
+    same_parent = next(ids for ids in groups.values() if len(ids) >= 2)
+    siblings = await SqlDocumentRepo(session).seed_sibling_child_ids(
+        tenant_id=tid,
+        datasource_key="default",
+        seed_ids=same_parent[:2],
+    )
+    assert len(siblings) == len(set(siblings))
 
 
 async def test_probe_neighbor_path_and_candidates(session: AsyncSession) -> None:
