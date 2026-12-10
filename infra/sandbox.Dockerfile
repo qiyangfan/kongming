@@ -3,6 +3,13 @@
 # 基础镜像按 digest 固定(供应链);Dependabot docker 同时更新 tag 与 digest
 FROM docker.io/library/python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
 
+# 基础镜像发布时的 Debian 包已有可修复漏洞(实测 16 HIGH),
+# 构建期升到当前安全补丁;与 api/agent 镜像同一做法
+# hadolint ignore=DL3005,DL3008
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # 非 root 运行(与容器参数 --user 1000 对齐);matplotlib 配置目录
 # 由容器参数 --tmpfs /tmp 提供可写位(MPLCONFIGDIR 环境变量在 runner 内设定)
 # 装完即卸载 pip/setuptools:沙箱禁网且只执行分析代码,运行期不需要包管理;
