@@ -353,7 +353,12 @@ jobs:
       # 存量 spec 的“需求文本过长”属历史告警,结构校验全量放行;活动 change 必须 strict 通过
       - run: npx --yes @fission-ai/openspec@2.1.0 validate --all
         working-directory: ${{ github.workspace }}/openspec
-      - run: for c in changes/*/; do npx --yes @fission-ai/openspec@2.1.0 validate "$(basename "$c")" --strict; done
+      # changes/archive 是归档目录而非 change;活动 change 以目录下有无 proposal.md 为准
+      - run: |
+          for p in changes/*/proposal.md; do
+            [ -e "$p" ] || continue
+            npx --yes @fission-ai/openspec@2.1.0 validate "$(basename "$(dirname "$p")")" --strict
+          done
         working-directory: ${{ github.workspace }}/openspec
       # 复用本地 make check，确保 CI 与本地执行相同的契约检查。
       - run: make -C ../.. contracts-check
