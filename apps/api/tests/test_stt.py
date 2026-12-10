@@ -214,10 +214,26 @@ def _fw_available() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
 
 
+def _model_cached(model_size: str) -> bool:
+    """模型是否已预下载到本机缓存。测试禁网,缓存缺失时引擎只能得到加载失败。"""
+    import importlib
+
+    utils = importlib.import_module("faster_whisper.utils")
+    errors = importlib.import_module("huggingface_hub.errors")
+    try:
+        utils.download_model(model_size, local_files_only=True)
+    except errors.LocalEntryNotFoundError:
+        return False
+    return True
+
+
 @pytest.mark.skipif(not _fw_available(), reason="faster-whisper 未安装")
 async def test_real_engine_with_silence_wav() -> None:
     """真实引擎真跑:1s 静音 wav(PyAV 解码+模型转写全链)——断言返回
     字符串即通(无语音内容,不做语义断言;模型预下载配方见 HANDOFF)。"""
+    if not _model_cached("tiny"):
+        pytest.skip("语音模型 tiny 未预下载(测试禁网,无法现场下载)")
+
     import io
     import wave
 
