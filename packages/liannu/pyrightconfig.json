@@ -3,5 +3,7 @@
   "exclude": ["**/__pycache__", ".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
   "typeCheckingMode": "strict",
   "reportMissingTypeStubs": "none",
-  "reportPrivateImportUsage": "none"
+  "reportPrivateImportUsage": "none",
+  "venvPath": ".",
+  "venv": ".venv"
 }
