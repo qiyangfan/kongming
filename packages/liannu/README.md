@@ -5,11 +5,14 @@
 
 Kongming 的 SQL 安全引擎:一次解析同时产出防火墙判定、schema 作用域校验、
 保留表拒读与行级改写所需结构,消除执行链路上的重复解析;以显式深度上限把
-深嵌套 SQL 从不可控 `RecursionError` 变为受控 `DEPTH_EXCEEDED` 拒绝。
+深嵌套 SQL 变为受控 `DEPTH_EXCEEDED` 拒绝。
 
-**纯进程内计算库**:仅依赖 sqlglot(PG 方言),无网络、无凭证、无 DB 访问。
-判定规则与消费方 kongming 的内置实现(sqlfw/datascope)一比一移植,
-行为等价以冻结的对拍 fixture 门禁保证(`tests/fixtures/kongming_baseline.json`)。
+**纯进程内计算库**:解析/判定/改写由原生核心 `liannu._native`(Rust,
+sqlparser-rs PG 方言)承载,经 PyO3 门面暴露,构建链见 ADR-017;
+无网络、无凭证、无 DB 访问。判定规则与消费方 kongming 的内置实现
+(sqlfw/datascope)一比一移植,行为等价以冻结的对拍 fixture 门禁保证
+(`tests/fixtures/kongming_baseline.json`;PARSE_ERROR 明细文本随解析器变化,
+回放按分类前缀比对)。
 
 ## API 一览
 
@@ -34,22 +37,20 @@ art.apply_scope_filter("USER_EQ", "create_by", ["u-1"])
 消费方影子对拍以此为键。唯一新增 reason 是 `DEPTH_EXCEEDED:`(受控拒绝,
 内置路径无此形态——内置路径深嵌套直接 `RecursionError`)。
 
-## 深度上限(实测记录)
+## 深度上限(机制)
 
-sqlglot 解析是递归下降,深嵌套会抛 `RecursionError`(不在 SqlglotError 族)。
-本机实测(Python 3.13.13 / sqlglot 30.17.0,默认递归限 1000):
+深度防护三层,超限一律受控拒绝(`DEPTH_EXCEEDED`,异常永不逃逸):
 
-| 形态 | 实测临界 |
-|---|---|
-| 表达式嵌套 `abs(abs(…))` | 约 44 层爆栈(48 层必炸) |
-| 子查询嵌套 `FROM (…)` | 约 196 层爆栈(200 层必炸) |
-| 深嵌套 AST 渲染 `.sql()` | 同样递归,深 AST 渲染也炸 |
+1. **括号深度预扫描**(词法,不进解析):引号/注释/Dollar 引用内的括号不计数,
+   超过 `max_depth` 直接拒绝;
+2. **AST 深度上限**(解析后):预扫描只看括号,括号外深链(超长算子链、
+   深函数嵌套)由解析产物的树深上限兜底;
+3. **解析器递归上限**:解析器自身递归保护触发的失败同样归入
+   `DEPTH_EXCEEDED` 受控拒绝。
 
-默认上限取 **32**(DEFAULT_MAX_DEPTH):低于最苛刻形态的实测临界并留安全边际,
-又远超 LLM 生成 SQL 的实际形态(通常 ≤10 层)。可配置
-(`parse(sql, max_depth=N)`);超限**不进 sqlglot** 直接受控拒绝。
-预扫描漏掉的括号外病态形态(如超长一元链)由 parse 期 `RecursionError`
-捕获兜底,同样收敛为 `DEPTH_EXCEEDED`,异常永不逃逸。
+默认上限取 **32**(DEFAULT_MAX_DEPTH):远超 LLM 生成 SQL 的实际形态
+(通常 ≤10 层)。可配置(`parse(sql, max_depth=N)`)。原生解析无
+`RecursionError` 爆栈形态,运行时兜底已由显式上限取代(ADR-017)。
 
 ## 对拍 fixture
 
@@ -63,8 +64,12 @@ sqlglot 解析是递归下降,深嵌套会抛 `RecursionError`(不在 SqlglotErr
 
 连弩为 kongming monorepo 共享包(`packages/liannu`),apps/api 与 apps/agent
 以 uv path 依赖引入;lint/type 随 api 门禁覆盖,对拍基线回放走根 `make check`
-的 `liannu-check` 目标。引擎为纯计算库,不触 DB 驱动,满足 kongming agent 面
+的 `liannu-check` 目标(Rust 侧 cargo fmt/clippy/test + Python 侧全量门禁)。
+引擎为纯计算库,不触 DB 驱动,满足 kongming agent 面
 import-linter 契约(禁 asyncpg/sqlalchemy/psycopg/redis)。
 
-升版:改本包 `pyproject.toml` 版本号,同步两进程 `pyproject.toml` 的
-`==` 版本声明(`make check` 全绿后提交)。
+**开发环境需 Rust 工具链(cargo ≥1.85)**:`uv sync` 经 maturin 构建原生扩展;
+CI 的 runner 自带 rustup/stable,Docker 构建期在 deps 阶段安装工具链。
+
+升版:改本包 `pyproject.toml` 与 `Cargo.toml` 版本号,同步两进程
+`pyproject.toml` 的 `==` 版本声明(`make check` 全绿后提交)。

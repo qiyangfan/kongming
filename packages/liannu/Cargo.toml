@@ -1,0 +1,18 @@
+[package]
+name = "liannu"
+version = "0.2.0"
+edition = "2021"
+description = "Kongming SQL 安全引擎原生核心:解析/防火墙判定/行级改写(纯计算零 IO)"
+license = "MIT"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py313"] }
+sqlparser = { version = "0.64", features = ["visitor"] }
+
+[profile.release]
+strip = true
+lto = true

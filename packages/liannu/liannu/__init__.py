@@ -1,4 +1,8 @@
-"""liannu:Kongming SQL 安全引擎(单遍解析,PG 方言,纯计算零 IO)。"""
+"""liannu:Kongming SQL 安全引擎(单遍解析,PG 方言,纯计算零 IO)。
+
+核心计算在原生扩展 liannu._native(Rust,见 ADR-017);本包为 Python 门面,
+公开 API 与纯 Python 版逐字兼容,行为契约见 tests/fixtures/kongming_baseline.json。
+"""
 
 from liannu.artifact import GuardArtifact, GuardError
 from liannu.depth import DEFAULT_MAX_DEPTH, max_paren_depth
@@ -11,7 +15,7 @@ from liannu.rules import (
 )
 from liannu.verdict import Verdict
 
-__version__ = "0.1.4"
+__version__ = "0.2.0"
 
 __all__ = [
     "DEFAULT_MAX_DEPTH",
@@ -33,7 +37,7 @@ __all__ = [
 def parse(
     sql: str, *, dialect: str = "postgres", max_depth: int = DEFAULT_MAX_DEPTH
 ) -> GuardArtifact:
-    """单遍解析入口:深度预扫描 → sqlglot 一次 parse → 可复用产物。"""
+    """单遍解析入口:深度预扫描 → 原生一次 parse → 可复用产物。"""
     return GuardArtifact.parse(sql, dialect=dialect, max_depth=max_depth)
 
 

@@ -215,6 +215,22 @@ jobs:
         with:
           python-version: "3.13"
           enable-cache: true
+      # runner 预装 rustup/stable;liannu 为 maturin 构建的 Rust 原生扩展(ADR-017)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/liannu
+      - run: cargo fmt --check
+        working-directory: packages/liannu
+      - run: cargo clippy -q --all-targets -- -D warnings
+        working-directory: packages/liannu
+      - run: cargo test -q
+        working-directory: packages/liannu
+      # Rust 依赖审计(RustSec 漏洞/许可证/来源;deny.toml 为策略单源)
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny check advisories bans licenses sources
+        working-directory: packages/liannu
       - run: uv sync --frozen
       - run: uv lock --check
       - run: uv run ruff format --check .

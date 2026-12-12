@@ -121,6 +121,26 @@ def test_shadow_builtin_authoritative_on_mismatch() -> None:
     assert stats["mismatch_total"] >= 1
 
 
+def test_lazy_engine_persists_after_startup_self_check() -> None:
+    """真实时序回归:startup 自检消费一次惰性加载后,运行时对拍仍走引擎。
+
+    回归缺陷:_load_engine 成功后只置 _engine_loaded 不存 _engine,
+    后续调用返 None,shadow 对拍静默降级 builtin。
+    """
+    guard.configure("shadow")
+    assert guard.startup_self_check()
+    assert guard.effective_mode() == "shadow"
+    # stats 为进程级累计计数,断言用增量
+    before = guard.snapshot_stats()
+    assert firewall.check(GOOD).passed
+    stats = guard.snapshot_stats()
+    assert stats["shadow_total"] >= before["shadow_total"] + 1, (
+        "启动自检后影子对拍应仍计数(惰性加载须持久)"
+    )
+    assert stats["mismatch_total"] == before["mismatch_total"]
+    assert stats["fallback_total"] == before["fallback_total"]
+
+
 def test_shadow_engine_block_does_not_affect_pass() -> None:
     """引擎误拦 GOOD:影子模式判定不受影响。"""
     guard.configure("shadow", engine=_FakeEngine(verdicts={"check": _FakeVerdict(False, "X")}))
@@ -130,8 +150,10 @@ def test_shadow_engine_block_does_not_affect_pass() -> None:
 def test_shadow_zero_mismatch_when_agree() -> None:
     """引擎未注入(builtin 路径即真实实现)时影子无不一致;计数口径不漂。"""
     guard.configure("shadow", engine=None)  # 引擎不可用:影子退化为纯内置,不告警不计数
+    before = guard.snapshot_stats()
     assert firewall.check(GOOD).passed
-    assert guard.snapshot_stats()["fallback_total"] == 0
+    # 计数器为进程级累计,断言用增量
+    assert guard.snapshot_stats()["fallback_total"] == before["fallback_total"]
 
 
 # ============ 切主模式:引擎权威 + 请求级降级============
@@ -139,9 +161,11 @@ def test_shadow_zero_mismatch_when_agree() -> None:
 
 def test_primary_engine_verdict_authoritative() -> None:
     guard.configure("primary", engine=_FakeEngine(verdicts={"check": _FakeVerdict(False, "ENG")}))
+    before = guard.snapshot_stats()
     v = firewall.check(GOOD)
     assert not v.passed and v.reason == "ENG"
-    assert guard.snapshot_stats()["fallback_total"] == 0
+    # 计数器为进程级累计,断言用增量
+    assert guard.snapshot_stats()["fallback_total"] == before["fallback_total"]
 
 
 def test_primary_engine_exception_request_level_fallback(

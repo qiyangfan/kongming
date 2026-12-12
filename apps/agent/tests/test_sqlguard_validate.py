@@ -9,6 +9,7 @@ from collections.abc import Generator
 
 import pytest
 import sqlglot
+from liannu.rules import READONLY_ROOTS
 from sqlglot import Expr
 
 from kongming_agent import sqlguard
@@ -28,7 +29,7 @@ def _reset() -> Generator[None]:  # pyright: ignore[reportUnusedFunction]
 
 
 class _FakeArtifact:
-    """假引擎产物:解析门三态 + 语句列表(与 liannu.GuardArtifact 同构)。"""
+    """假引擎产物:解析门三态 + 根语句访问(与 liannu.GuardArtifact 同构)。"""
 
     def __init__(
         self,
@@ -38,10 +39,17 @@ class _FakeArtifact:
         depth_exceeded: bool = False,
         depth_reason: str | None = None,
     ) -> None:
-        self.statements = statements
+        self._statements = statements
         self.parse_error = parse_error
         self.depth_exceeded = depth_exceeded
         self.depth_reason = depth_reason
+
+    def validate_roots(self) -> tuple[int, str | None, bool | None]:
+        roots = [st for st in (self._statements or []) if st is not None]
+        if not roots:
+            return 0, None, None
+        first = roots[0]
+        return len(roots), type(first).__name__, isinstance(first, READONLY_ROOTS)
 
 
 class _FakeEngine:
@@ -65,20 +73,43 @@ class _FakeEngine:
 def test_shadow_builtin_authoritative_on_mismatch() -> None:
     """引擎误判(把 GOOD 解析成 DELETE):影子模式判定不受影响,不一致计数。"""
     sqlguard.configure("shadow", engine=_FakeEngine(parse_sql=BAD_ROOT))
+    before = sqlguard.snapshot_stats()
     r = sqlguard.validate(GOOD)
     assert r.passed
-    assert sqlguard.snapshot_stats()["mismatch_total"] == 1
-    assert sqlguard.snapshot_stats()["shadow_total"] == 1
+    stats = sqlguard.snapshot_stats()
+    assert stats["mismatch_total"] == before["mismatch_total"] + 1
+    assert stats["shadow_total"] == before["shadow_total"] + 1
+
+
+def test_lazy_engine_persists_after_startup_self_check() -> None:
+    """真实时序回归:startup 自检消费一次惰性加载后,运行时对拍仍走引擎。
+
+    回归缺陷:_load_engine 成功后只置 _engine_loaded 不存 _engine,
+    后续调用返 None,shadow 对拍静默降级 builtin。
+    """
+    assert sqlguard.startup_self_check("shadow")
+    assert sqlguard.effective_mode() == "shadow"
+    # stats 为进程级累计计数,断言用增量
+    before = sqlguard.snapshot_stats()
+    r = sqlguard.validate(GOOD)
+    stats = sqlguard.snapshot_stats()
+    assert stats["shadow_total"] >= before["shadow_total"] + 1, (
+        "启动自检后影子对拍应仍计数(惰性加载须持久)"
+    )
+    assert stats["mismatch_total"] == before["mismatch_total"]
+    assert stats["fallback_total"] == before["fallback_total"]
+    assert r.passed
 
 
 def test_primary_engine_parse_authoritative() -> None:
     """切主:引擎解析产物权威(本例引擎把 GOOD 判成写根 → 拦截)。"""
     sqlguard.configure("primary", engine=_FakeEngine(parse_sql=BAD_ROOT))
+    before = sqlguard.snapshot_stats()
     r = sqlguard.validate(GOOD)
     assert not r.passed
     assert r.reason == "BLOCKED_ROOT: Delete"
     assert r.permission_block
-    assert sqlguard.snapshot_stats()["fallback_total"] == 0
+    assert sqlguard.snapshot_stats()["fallback_total"] == before["fallback_total"]
 
 
 def test_primary_engine_boom_falls_back(

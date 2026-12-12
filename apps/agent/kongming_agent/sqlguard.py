@@ -57,7 +57,12 @@ def snapshot_stats() -> dict[str, int]:
 
 
 def _load_engine() -> Any:
-    global _engine_loaded
+    """惰性加载 liannu;缺失只告警一次,不阻断(validate 降级内置)。
+
+    加载成功须把模块存入 _engine:一次性标记只用于「缺失只告警一次」,
+    否则 startup 自检消费掉加载机会后,运行时会拿不到引擎而静默降级。
+    """
+    global _engine, _engine_loaded
     if _engine is not None:
         return _engine
     if _engine_loaded:
@@ -65,12 +70,13 @@ def _load_engine() -> Any:
     _engine_loaded = True
     try:
         import liannu
-
-        log.info("SQLGUARD 引擎已加载 version=%s", liannu.__version__)
-        return cast("object", liannu)
     except ImportError as e:
         log.warning("SQLGUARD 引擎不可用,validate 以内置路径运行: %s", e)
         return None
+    else:
+        log.info("SQLGUARD 引擎已加载 version=%s", liannu.__version__)
+        _engine = cast("object", liannu)
+        return _engine
 
 
 def startup_self_check(mode: str = DEFAULT_MODE, engine: object | None = None) -> bool:
@@ -153,8 +159,21 @@ def _from_artifact(artifact: Any) -> ValidationResult:
     parse_error = getattr(artifact, "parse_error", None)
     if parse_error is not None:
         return ValidationResult(passed=False, reason=f"PARSE_ERROR: {parse_error}")
-    statements = cast("list[object]", getattr(artifact, "statements", None) or [])
-    return _from_statements([st for st in statements if st is not None])
+    # 引擎产物不暴露 sqlglot 语句树(ADR-017):根语句经 validate_roots 访问
+    count, root_name, readonly = artifact.validate_roots()
+    if not count:
+        return ValidationResult(passed=False, reason="EMPTY_SQL")
+    if count > 1:
+        # LLM 输出形态问题,值得 selfheal 重试
+        return ValidationResult(passed=False, reason="MULTI_STATEMENT")
+    if not readonly:
+        # 写操作/DDL:权限类,prompt 已明令禁止,重试只会再犯——直接终态
+        return ValidationResult(
+            passed=False,
+            permission_block=True,
+            reason=f"BLOCKED_ROOT: {root_name}",
+        )
+    return ValidationResult(passed=True)
 
 
 def _builtin(sql: str) -> ValidationResult:

@@ -3,6 +3,17 @@
 # 基础镜像按 digest 固定(供应链);tag 仅作可读性,Dependabot docker 会同时更新两者。
 # 解释器版本跟 dev/CI 一致(mise.toml 与 CI 均为 3.13),不跑未测试的 Python
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca AS deps
+# liannu 路径依赖为 maturin 构建的 Rust 原生扩展(ADR-017):构建期需要 cargo 与 C 链接器;
+# 产物是静态 .so,运行时镜像不带工具链
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       build-essential ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
+    && chmod -R a+w /usr/local/rustup /usr/local/cargo
+ENV PATH="/usr/local/cargo/bin:${PATH}"
 WORKDIR /app
 # 路径依赖源(与 apps/api/pyproject.toml 的 ../../packages/liannu 对齐)
 COPY packages/liannu/ packages/liannu/

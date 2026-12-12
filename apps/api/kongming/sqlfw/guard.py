@@ -102,8 +102,12 @@ def observations() -> list[dict[str, object]]:
 
 
 def _load_engine() -> Any:
-    """惰性加载 liannu;缺失只告警一次,不阻断(消费方降级内置)。"""
-    global _engine_loaded
+    """惰性加载 liannu;缺失只告警一次,不阻断(消费方降级内置)。
+
+    加载成功须把模块存入 _engine:一次性标记只用于「缺失只告警一次」,
+    否则 startup 自检消费掉加载机会后,运行时会拿不到引擎而静默降级。
+    """
+    global _engine, _engine_loaded
     if _engine is not None:
         return _engine
     if _engine_loaded:
@@ -111,13 +115,13 @@ def _load_engine() -> Any:
     _engine_loaded = True
     try:
         import liannu
-
-        log.info("SQLGUARD 引擎已加载 version=%s", liannu.__version__)
     except ImportError as e:
         log.warning("SQLGUARD 引擎不可用,管线以内置路径运行: %s", e)
         return None
     else:
-        return liannu
+        log.info("SQLGUARD 引擎已加载 version=%s", liannu.__version__)
+        _engine = liannu
+        return _engine
 
 
 def startup_self_check() -> bool:

@@ -13,3 +13,6 @@ apps/api/var/
 .pytest_cache/
 .coverage
 **/.coverage
+# Rust 构建产物(liannu 原生扩展):本地 target 与 macOS 编译的 .so 不进构建上下文
+**/target/
+*.so

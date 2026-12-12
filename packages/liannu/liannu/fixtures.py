@@ -49,6 +49,23 @@ def _verdict_tuple(v: Any) -> tuple[bool, str | None]:
     return bool(v["passed"]), v.get("reason")
 
 
+def _verdict_matches(expected: tuple[bool, str | None], got: tuple[bool, str | None]) -> bool:
+    """冻结期望与引擎判定一致?
+
+    PARSE_ERROR 的明细文本是解析器实现细节(ADR-017):分类前缀与拦截方向
+    一致即视为一致;其余 reason 逐字比对。
+    """
+    if expected == got:
+        return True
+    return (
+        expected[0] == got[0]
+        and expected[1] is not None
+        and got[1] is not None
+        and expected[1].startswith("PARSE_ERROR")
+        and got[1].startswith("PARSE_ERROR")
+    )
+
+
 def _run_check(art: GuardArtifact, case: dict[str, Any], key: str) -> tuple[bool, str | None]:
     """执行单个闸,归一化为 (passed, reason) 供冻结期望比对。"""
     if key == "check_schema_scope":
@@ -71,7 +88,7 @@ def _check_mismatches(art: GuardArtifact, case: dict[str, Any]) -> list[Mismatch
             continue  # 该用例未冻结此闸(如未给 allowed_schemas)
         expected = _verdict_tuple(exp_v)
         got = _run_check(art, case, key)
-        if expected != got:
+        if not _verdict_matches(expected, got):
             mismatches.append(Mismatch(cid, key, expected, got))
     return mismatches
 

@@ -14,7 +14,7 @@ dependencies = [
   "httpx>=0.28",             # 回调控制面
   "sqlglot>=30.0",           # validate 节点本地 AST 预检(纯解析,无 IO)
   "starlette>=1.8,<2",       # JSONResponse 直接 import,原为 FastAPI 传递依赖
-  "liannu==0.1.4",           # SQL 安全引擎(validate 预检单遍解析;monorepo 共享包)
+  "liannu==0.2.0",           # SQL 安全引擎(validate 预检单遍解析;monorepo 共享包)
 ]
 
 # liannu 是仓库共享包；版本在 packages/liannu/pyproject.toml 管理，并同步此处依赖。

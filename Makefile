@@ -30,6 +30,8 @@ agent-check:
 
 # 连弩(053 SQL 安全引擎):独立 dev 环境全量门禁(对拍基线回放 + 覆盖率)
 liannu-check:
+	cd packages/liannu && cargo fmt --check && cargo clippy -q --all-targets -- -D warnings && cargo test -q
+	@if command -v cargo-deny >/dev/null 2>&1; then cd packages/liannu && cargo deny check advisories bans licenses sources; else echo "[liannu-check] cargo-deny 未安装,跳过 Rust 依赖审计(cargo install cargo-deny)"; fi
 	cd packages/liannu && uv run ruff format --check . && uv run ruff check . && uv run pylint --disable=all --enable=too-many-lines,too-many-public-methods,too-many-locals,too-many-return-statements,too-many-statements,too-many-ancestors,too-many-boolean-expressions,cyclic-import,E --disable=E1101 --jobs=0 liannu && uv run mypy liannu && uvx deptry==0.25.1 . && uv run pytest -q --cov && cd ../../apps/api && uv run lint-imports --config ../../packages/liannu/pyproject.toml && uv run pyright -p ../../packages/liannu
 
 web-check:

@@ -32,6 +32,64 @@ BLOCK_CASES = [
 ]
 
 
+NESTED_WRITE_CASES = [
+    # 派生表 / 表达式子查询位置的嵌套写与 SELECT INTO(全树遍历回归,内置全拦)
+    ("SELECT * FROM (SELECT 1 INTO t2) d", "BLOCKED_INTO"),
+    ("SELECT (SELECT 1 INTO t2)", "BLOCKED_INTO"),
+    ("SELECT 1 WHERE EXISTS (SELECT 1 INTO t2)", "BLOCKED_INTO"),
+    ("SELECT coalesce((SELECT 1 INTO t2), 1)", "BLOCKED_INTO"),
+    ("SELECT * FROM (DELETE FROM t RETURNING *) d", "BLOCKED_NODE"),
+    ("SELECT * FROM t JOIN (DELETE FROM t2 RETURNING *) d ON true", "BLOCKED_NODE"),
+    ("SELECT * FROM LATERAL (DELETE FROM t RETURNING *) d", "BLOCKED_NODE"),
+    ("SELECT 1 UNION ALL SELECT * FROM (DELETE FROM t RETURNING *) d", "BLOCKED_NODE"),
+    ("SELECT * FROM (WITH w AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM w) d", "BLOCKED_NODE"),
+    # 派生表内的保留 CTE 遮蔽(CTE 遍历同样不能只看顶层)
+    ("SELECT * FROM (WITH sys_x AS (SELECT 1) SELECT * FROM sys_x) d", "RESERVED_TABLE"),
+]
+
+
+def test_nested_write_and_into_full_tree() -> None:
+    """嵌套写/SELECT INTO/保留 CTE 在派生表与表达式子查询位置同样拦截(全树遍历)。"""
+    for sql, reason in NESTED_WRITE_CASES:
+        v = parse(sql).check_firewall() if reason != "RESERVED_TABLE" else parse(sql).check_reserved_tables()
+        assert not v.passed, f"{sql!r} 应拦截,实际放行"
+        assert (v.reason or "").startswith(reason), f"{sql!r} 原因 {v.reason!r} 应以 {reason} 开头"
+
+
+def test_parenthesized_data_modifying_root_blocked() -> None:
+    """括号包裹的数据修改语句(合法 PG 形态):根分类不得因外层括号放行。"""
+    art = parse("(DELETE FROM goods RETURNING 1)")
+    assert art.validate_roots()[1] == "Delete", art.validate_roots()
+    v = art.check_firewall()
+    assert not v.passed and (v.reason or "").startswith("BLOCKED_ROOT")
+
+
+def test_max_depth_boundary_values() -> None:
+    """非法 max_depth 值不抛异常:负数直接受控拒绝,天文数字等价不设限(旧版语义)。"""
+    art = parse("SELECT 1", max_depth=-1)
+    assert art.depth_exceeded
+    assert (art.depth_reason or "").startswith("DEPTH_EXCEEDED")
+    big = parse("SELECT " + " + ".join(["1"] * 300), max_depth=10**30)
+    assert not big.depth_exceeded and big.check_firewall().passed
+
+
+def test_unsupported_dialect_rejected() -> None:
+    """方言只支持 postgres:其他方言显式报错,不静默按 PG 处理。"""
+    import pytest
+    from liannu import GuardArtifact
+
+    with pytest.raises(ValueError, match="postgres"):
+        GuardArtifact.parse("SELECT 1", dialect="mysql")
+
+
+def test_double_trailing_semicolon_is_empty_statement() -> None:
+    """双末尾分号(;)是内部空段形态:内置判 EMPTY_STATEMENT,引擎对齐。"""
+    v = parse("SELECT 1;;").check_firewall()
+    assert not v.passed and (v.reason or "") == "EMPTY_STATEMENT"
+    # 单个末尾分号仍正常放行
+    assert parse("SELECT 1;").check_firewall().passed
+
+
 def test_firewall_pass_cases() -> None:
     for sql in PASS_CASES:
         v = parse(sql).check_firewall()

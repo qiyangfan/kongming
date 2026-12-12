@@ -8,9 +8,9 @@
 
 ### 门禁与工具
 
-- API 全量 2180 passed / 10 skipped(覆盖率 78%)、agent 全量 882 passed
-  (覆盖率 88.15%)、liannu 23 passed(覆盖率 90.08%);ruff/pyright/mypy/pylint/
-  import-linter/deptry 全绿;`openspec validate --all --strict` 63/63(CLI 由 mise
+- API 全量 2181 passed / 10 skipped(覆盖率 78.24%)、agent 全量 883 passed
+  (覆盖率 88.15%)、liannu 28 passed(覆盖率 82.22%);ruff/pyright/mypy/pylint/
+  import-linter/deptry 全绿;`openspec validate --all --strict` 全量通过(CLI 由 mise
   提供)。契约产物由 `make contracts` 产出并入库,改路由/模型后必跑(二次导出须零漂移)。
 - 用户端 257 单测 + 3 e2e、管理台 9 单测 + 4 e2e,以及死代码、重复代码、依赖审计、
   许可、锁文件、compose、security-cov 各模块下限、gitleaks 均通过。
@@ -23,6 +23,15 @@
   pnpm 11 只认 `pnpm-workspace.yaml` 的 overrides,`package.json` 里的 `pnpm.overrides`
   会被静默忽略;且默认有发布冷静期,最新补丁版不显式 override 解析不到。
 - `compose-check` 用的 podman 在 `/opt/podman/bin`,不在默认 PATH,需补上再跑。
+- liannu 引擎核心为 Rust 原生扩展(ADR-017,maturin + PyO3,sqlparser-rs):开发机
+  需 cargo ≥1.85 在 PATH(`uv sync` 构建扩展;本机已装 1.98.1)。原生扩展与
+  Rust 源码在 `packages/liannu/src`,Python 包是薄门面,常量唯一定义处仍在
+  `liannu.rules`;`make liannu-check` 先跑 cargo fmt/clippy/test 再跑 Python 门禁。
+  已知行为差异:PARSE_ERROR 明细文本随解析器变化(基线回放按前缀比对);
+  括号外深链兜底为 AST 深度上限(不再有 RecursionError 形态)。Rust 依赖审计走
+  `packages/liannu/deny.toml`(cargo-deny,本地未装则 liannu-check 跳过该步);
+  api/agent 的 `_load_engine` 修复后惰性加载会持久存入 `_engine`,测试断言
+  影子/降级计数一律用增量口径(计数器为进程级累计,configure 不清零)。
 - pnpm/node/openspec 都由 mise 提供(仓内 `mise.toml` 钉 pnpm 11.24.0、node 24、
   python 3.13,全局钉 openspec 2)。坑:非交互 shell 若 PATH 里没有
   `~/.local/share/mise/shims`,`make contracts-check`/`lint-config`/`dead-code`

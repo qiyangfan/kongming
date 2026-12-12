@@ -1,18 +1,19 @@
 [project]
 name = "liannu"
-version = "0.1.4"
+version = "0.2.0"
 description = "Kongming SQL 安全引擎:单遍解析产出防火墙判定/schema 作用域/保留表/行级改写结构(PG 方言,纯计算零 IO)"
 requires-python = ">=3.13"
 dependencies = [
-  "sqlglot>=26.0", # 与消费方 kongming 同族版本;AST 语义即防火墙语义
+  "sqlglot>=26.0", # READONLY_ROOTS 类元组与内置对拍语义;引擎解析已由原生核心承载(ADR-017)
 ]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
 
-[tool.hatch.build.targets.wheel]
-packages = ["liannu"]
+[tool.maturin]
+module-name = "liannu._native"
+python-source = "."
 
 [dependency-groups]
 dev = [
