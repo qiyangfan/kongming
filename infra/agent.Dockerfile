@@ -10,7 +10,9 @@ RUN apt-get update \
        build-essential ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
+RUN curl -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain stable \
+    && rm -f /tmp/rustup-init.sh \
     && chmod -R a+w /usr/local/rustup /usr/local/cargo
 ENV PATH="/usr/local/cargo/bin:${PATH}"
 WORKDIR /app

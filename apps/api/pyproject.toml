@@ -38,7 +38,7 @@ constraint-dependencies = ["av>=19.0.2"]
 
 # liannu 是仓库共享包；升级时同步 packages/liannu/pyproject.toml 中的版本。
 [tool.uv.sources]
-liannu = { path = "../../packages/liannu" }
+liannu = { path = "../../packages/liannu", editable = true }
 
 [dependency-groups]
 dev = [

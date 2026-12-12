@@ -815,7 +815,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.143" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "langgraph", specifier = ">=1.2,<2" },
-    { name = "liannu", directory = "../../packages/liannu" },
+    { name = "liannu", editable = "../../packages/liannu" },
     { name = "openai", specifier = ">=3,<4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.7" },
@@ -957,7 +957,7 @@ wheels = [
 [[package]]
 name = "liannu"
 version = "0.2.0"
-source = { directory = "../../packages/liannu" }
+source = { editable = "../../packages/liannu" }
 dependencies = [
     { name = "sqlglot" },
 ]

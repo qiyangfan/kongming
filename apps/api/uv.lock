@@ -1034,7 +1034,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "httpx2", specifier = ">=2,<3" },
     { name = "jsonschema", specifier = ">=4.23" },
-    { name = "liannu", directory = "../../packages/liannu" },
+    { name = "liannu", editable = "../../packages/liannu" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "mcp-types", specifier = ">=2.3,<3" },
     { name = "numpy", specifier = ">=2.5,<3" },
@@ -1071,7 +1071,7 @@ dev = [
 [[package]]
 name = "liannu"
 version = "0.2.0"
-source = { directory = "../../packages/liannu" }
+source = { editable = "../../packages/liannu" }
 dependencies = [
     { name = "sqlglot" },
 ]

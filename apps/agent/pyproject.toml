@@ -19,7 +19,7 @@ dependencies = [
 
 # liannu 是仓库共享包；版本在 packages/liannu/pyproject.toml 管理，并同步此处依赖。
 [tool.uv.sources]
-liannu = { path = "../../packages/liannu" }
+liannu = { path = "../../packages/liannu", editable = true }
 
 [dependency-groups]
 dev = [
