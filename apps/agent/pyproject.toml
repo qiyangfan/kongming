@@ -109,6 +109,8 @@ addopts = "--strict-markers --strict-config"
 # 警告即错误(agent 侧无 socket/GC 噪声,无需过滤)
 filterwarnings = ["error"]
 asyncio_mode = "auto"
+# pytest-asyncio 1.5 在 pytest 9 下要求显式设置,否则 configure 期告警升级为致命错误
+asyncio_default_fixture_loop_scope = "fixture-scope"
 
 [tool.importlinter]
 root_packages = ["kongming_agent"]
