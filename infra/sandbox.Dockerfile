@@ -1,7 +1,7 @@
 # 数据分析沙箱镜像，使用最小运行环境、非 root 用户并内置启动脚本。
 # 构建:podman build -f infra/sandbox.Dockerfile -t kongming-sandbox:dev infra/
 # 基础镜像按 digest 固定(供应链);Dependabot docker 同时更新 tag 与 digest
-FROM docker.io/library/python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
+FROM docker.io/library/python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 
 # 基础镜像发布时的 Debian 包已有可修复漏洞(实测 16 HIGH),
 # 构建期升到当前安全补丁;与 api/agent 镜像同一做法
