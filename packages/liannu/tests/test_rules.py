@@ -1,6 +1,8 @@
 """规则判定测试:与消费方 kongming 内置测试资产同源(一比一移植的自证)。"""
 
-from liannu import parse
+import pytest
+
+from liannu import GuardArtifact, parse
 from liannu.rules import RESERVED_TABLE_NAMES, RESERVED_TABLE_PREFIXES
 
 PASS_CASES = [
@@ -42,7 +44,10 @@ NESTED_WRITE_CASES = [
     ("SELECT * FROM t JOIN (DELETE FROM t2 RETURNING *) d ON true", "BLOCKED_NODE"),
     ("SELECT * FROM LATERAL (DELETE FROM t RETURNING *) d", "BLOCKED_NODE"),
     ("SELECT 1 UNION ALL SELECT * FROM (DELETE FROM t RETURNING *) d", "BLOCKED_NODE"),
-    ("SELECT * FROM (WITH w AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM w) d", "BLOCKED_NODE"),
+    (
+        "SELECT * FROM (WITH w AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM w) d",
+        "BLOCKED_NODE",
+    ),
     # 派生表内的保留 CTE 遮蔽(CTE 遍历同样不能只看顶层)
     ("SELECT * FROM (WITH sys_x AS (SELECT 1) SELECT * FROM sys_x) d", "RESERVED_TABLE"),
 ]
@@ -51,7 +56,11 @@ NESTED_WRITE_CASES = [
 def test_nested_write_and_into_full_tree() -> None:
     """嵌套写/SELECT INTO/保留 CTE 在派生表与表达式子查询位置同样拦截(全树遍历)。"""
     for sql, reason in NESTED_WRITE_CASES:
-        v = parse(sql).check_firewall() if reason != "RESERVED_TABLE" else parse(sql).check_reserved_tables()
+        v = (
+            parse(sql).check_firewall()
+            if reason != "RESERVED_TABLE"
+            else parse(sql).check_reserved_tables()
+        )
         assert not v.passed, f"{sql!r} 应拦截,实际放行"
         assert (v.reason or "").startswith(reason), f"{sql!r} 原因 {v.reason!r} 应以 {reason} 开头"
 
@@ -75,9 +84,6 @@ def test_max_depth_boundary_values() -> None:
 
 def test_unsupported_dialect_rejected() -> None:
     """方言只支持 postgres:其他方言显式报错,不静默按 PG 处理。"""
-    import pytest
-    from liannu import GuardArtifact
-
     with pytest.raises(ValueError, match="postgres"):
         GuardArtifact.parse("SELECT 1", dialect="mysql")
 

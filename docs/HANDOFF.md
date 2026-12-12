@@ -32,6 +32,9 @@
   `packages/liannu/deny.toml`(cargo-deny,本地未装则 liannu-check 跳过该步);
   api/agent 的 `_load_engine` 修复后惰性加载会持久存入 `_engine`,测试断言
   影子/降级计数一律用增量口径(计数器为进程级累计,configure 不清零)。
+  orjson 3.13.0(langgraph-sdk 传递依赖,agent 代码无直接使用)有 4 条 PYSEC
+  通告且上游暂无修复版,supply-chain/Makefile 以 `--ignore-vuln` 显式豁免;
+  修复版发布后须移除豁免并复跑审计。
 - pnpm/node/openspec 都由 mise 提供(仓内 `mise.toml` 钉 pnpm 11.24.0、node 24、
   python 3.13,全局钉 openspec 2)。坑:非交互 shell 若 PATH 里没有
   `~/.local/share/mise/shims`,`make contracts-check`/`lint-config`/`dead-code`

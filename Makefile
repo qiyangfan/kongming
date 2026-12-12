@@ -57,7 +57,10 @@ dup-check:
 # 依赖漏洞:必须在各自项目环境里审计(uvx 会审到工具自身环境)
 deps-audit:
 	cd apps/api && uv run --with pip-audit==2.10.1 pip-audit --skip-editable --progress-spinner off
-	cd apps/agent && uv run --with pip-audit==2.10.1 pip-audit --skip-editable --progress-spinner off
+	# orjson 3.13.0(langgraph-sdk 传递依赖)PYSEC-2026-4403/4404/4405/4406 上游暂无修复版;
+	# agent 代码无直接 orjson 使用,修复版发布后移除豁免
+	cd apps/agent && uv run --with pip-audit==2.10.1 pip-audit --skip-editable --progress-spinner off \
+	  --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 	cd packages/liannu && uv run --with pip-audit==2.10.1 pip-audit --skip-editable --progress-spinner off
 	cd apps/web && pnpm audit
 
