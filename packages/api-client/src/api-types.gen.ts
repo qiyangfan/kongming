@@ -3735,7 +3735,10 @@ export interface components {
         };
         /** Body_create_import_system_document_imports_post */
         Body_create_import_system_document_imports_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Datasource Key */
             datasource_key: string;
@@ -3749,25 +3752,35 @@ export interface components {
         Body_transcribe_audio_chat_stt_post: {
             /**
              * File
+             * Format: binary
              * @description 音频文件(webm/opus/mp3/wav/m4a)
              */
             file: string;
         };
         /** Body_upload_attachment_chat_attachments_post */
         Body_upload_attachment_chat_attachments_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_upload_doc_system_document_upload_post */
         Body_upload_doc_system_document_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Datasource Key */
             datasource_key: string;
         };
         /** Body_upload_document_system_rag_documents_upload_post */
         Body_upload_document_system_rag_documents_upload_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
             /** Datasource Key */
             datasource_key: string;

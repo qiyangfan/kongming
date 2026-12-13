@@ -149,6 +149,7 @@ const schema31 = {
       properties: {
         file: {
           type: "string",
+          format: "binary",
           contentMediaType: "application/octet-stream",
           title: "File",
         },
@@ -171,6 +172,7 @@ const schema31 = {
       properties: {
         file: {
           type: "string",
+          format: "binary",
           contentMediaType: "application/octet-stream",
           title: "File",
           description: "音频文件(webm/opus/mp3/wav/m4a)",
@@ -184,6 +186,7 @@ const schema31 = {
       properties: {
         file: {
           type: "string",
+          format: "binary",
           contentMediaType: "application/octet-stream",
           title: "File",
         },
@@ -196,6 +199,7 @@ const schema31 = {
       properties: {
         file: {
           type: "string",
+          format: "binary",
           contentMediaType: "application/octet-stream",
           title: "File",
         },
@@ -213,6 +217,7 @@ const schema31 = {
       properties: {
         file: {
           type: "string",
+          format: "binary",
           contentMediaType: "application/octet-stream",
           title: "File",
         },
