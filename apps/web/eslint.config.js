@@ -26,6 +26,9 @@ export default tseslint.config(
       "react-refresh": reactRefresh,
     },
     rules: {
+      // v7 recommended(16 条)并入 Compiler 系 14 条诊断(refs/purity/immutability/
+      // set-state-* 等,12 error + 2 warn),与 vite 构建期 React Compiler 的
+      // Rules of React 合同同源;recommended-latest 仅多试验性 void-use-memo,不采纳
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": "off",
       // 结构体积门禁(ESLint 核心规则无内置默认值,取业界常用口径):
