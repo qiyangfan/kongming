@@ -83,17 +83,20 @@ class GuardArtifact:
 
     def validate_roots(self) -> tuple[int, str | None, bool | None]:
         """(语句数, 首语句根名, 首语句是否只读根);空产物后两项为 None。"""
-        return self._native.validate_roots()
+        roots: tuple[int, str | None, bool | None] = self._native.validate_roots()
+        return roots
 
     def statement_count(self) -> int:
         """语句数(空段不计,与内置「过滤 None 后计数」一致)。"""
-        return self._native.statement_count()
+        count: int = self._native.statement_count()
+        return count
 
     # ── 行级改写结构(复用同一产物)─────────────────────────────
 
     def main_table_ref(self) -> tuple[str, str | None] | None:
         """最外层裸表引用;解析门未过/取不到均返 None(内置 extract 语义)。"""
-        return self._native.main_table_ref()
+        ref: tuple[str, str | None] | None = self._native.main_table_ref()
+        return ref
 
     def apply_scope_filter(
         self, *, filter_type: str, column: str | None, values: list[object]
