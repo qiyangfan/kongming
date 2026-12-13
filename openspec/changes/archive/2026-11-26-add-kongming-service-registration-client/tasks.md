@@ -8,7 +8,10 @@
 
 ## 2. 契约
 
-- [ ] 2.1 与锦官 service-registry envelope/能力键契约测试。验证：跨仓契约测试必跑（X-01）。
+- [x] 2.1 与锦官 service-registry envelope/能力键契约测试。验证：跨仓契约测试必跑（X-01）。
+  - 2026-12-13 补:锦官 X-01 harness 已产出 v1 冻结契约,孔明侧 vendor 至
+    `tests/control_contracts/` 并落 `test_control_contracts.py`——注册/心跳/健康
+    载荷按锦官 schema 对拍、能力/权益键单一来源逐字 pin,随 make api-check 全量跑。
 - [x] 2.2 能力/版本单一来源。验证：发布后心跳可见；契约漂移即红。
 
 ## 3. 验收与独立运行

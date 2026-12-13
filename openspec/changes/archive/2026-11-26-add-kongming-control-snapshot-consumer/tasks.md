@@ -10,7 +10,11 @@
 ## 2. 安全与契约
 
 - [x] 2.1 安全类 fail-closed。验证：缺失/非法拒绝。
-- [ ] 2.2 契约测试。验证：快照 envelope 一致。
+- [x] 2.2 契约测试。验证：快照 envelope 一致。
+  - 2026-12-13 补:锦官 X-01 v1 冻结契约 vendor 至 `tests/control_contracts/`,
+    `test_control_contracts.py` 用锦官金样例(snapshot-kongming.json)双向对拍——
+    样例合 snapshot schema,孔明 parse_snapshot 验签解析出一致记录;
+    schema 版本 pin v1,随 make api-check 全量跑。
 
 ## 3. 验收与独立运行
 
