@@ -48,6 +48,48 @@ NESTED_WRITE_CASES = [
         "SELECT * FROM (WITH w AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM w) d",
         "BLOCKED_NODE",
     ),
+    # MERGE 是第四种数据修改查询体:藏在 CTE、派生表、表达式子查询里同样拦截
+    (
+        "WITH c AS (MERGE INTO u USING s ON u.id = s.id "
+        "WHEN MATCHED THEN UPDATE SET a = s.a RETURNING *) SELECT * FROM c",
+        "BLOCKED_NODE",
+    ),
+    (
+        "WITH a AS (SELECT 1 AS x), c AS (MERGE INTO u USING s ON true "
+        "WHEN MATCHED THEN DO NOTHING) SELECT * FROM a",
+        "BLOCKED_NODE",
+    ),
+    (
+        "SELECT * FROM (WITH c AS (MERGE INTO u USING s ON true "
+        "WHEN MATCHED THEN DO NOTHING) SELECT * FROM c) d",
+        "BLOCKED_NODE",
+    ),
+    (
+        "SELECT * FROM t WHERE EXISTS (WITH c AS (MERGE INTO u USING s ON true "
+        "WHEN MATCHED THEN DO NOTHING) SELECT * FROM c)",
+        "BLOCKED_NODE",
+    ),
+    (
+        "SELECT coalesce((WITH c AS (MERGE INTO u USING s ON true "
+        "WHEN MATCHED THEN DO NOTHING) SELECT 1 FROM c), 1)",
+        "BLOCKED_NODE",
+    ),
+    # EXISTS / IN 子查询里的写节点(含直接包裹的写语句):同样拦截
+    (
+        "SELECT * FROM t WHERE EXISTS (WITH c AS (DELETE FROM t RETURNING *) SELECT * FROM c)",
+        "BLOCKED_NODE",
+    ),
+    (
+        "SELECT * FROM t WHERE a IN (WITH c AS (DELETE FROM t RETURNING *) SELECT a FROM c)",
+        "BLOCKED_NODE",
+    ),
+    (
+        "SELECT * FROM t WHERE EXISTS (WITH c AS (INSERT INTO t VALUES (1) RETURNING *) "
+        "SELECT * FROM c)",
+        "BLOCKED_NODE",
+    ),
+    ("SELECT * FROM t WHERE EXISTS (DELETE FROM t RETURNING *)", "BLOCKED_NODE"),
+    ("SELECT * FROM t WHERE a IN (DELETE FROM t RETURNING *)", "BLOCKED_NODE"),
     # 派生表内的保留 CTE 遮蔽(CTE 遍历同样不能只看顶层)
     ("SELECT * FROM (WITH sys_x AS (SELECT 1) SELECT * FROM sys_x) d", "RESERVED_TABLE"),
 ]
@@ -71,6 +113,14 @@ def test_parenthesized_data_modifying_root_blocked() -> None:
     assert art.validate_roots()[1] == "Delete", art.validate_roots()
     v = art.check_firewall()
     assert not v.passed and (v.reason or "").startswith("BLOCKED_ROOT")
+
+
+def test_parenthesized_merge_root_blocked() -> None:
+    """括号包裹的 MERGE 整条语句:根分类不得把它当成只读 Subquery 放行。"""
+    art = parse("(MERGE INTO u USING s ON u.id = s.id WHEN MATCHED THEN DO NOTHING)")
+    assert art.validate_roots()[1] == "Merge", art.validate_roots()
+    v = art.check_firewall()
+    assert not v.passed and (v.reason or "") == "BLOCKED_ROOT: Merge"
 
 
 def test_max_depth_boundary_values() -> None:

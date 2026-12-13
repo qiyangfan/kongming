@@ -283,6 +283,72 @@ mod tests {
     }
 
     #[test]
+    fn nested_merge_blocked() {
+        // 对抗回归:MERGE 是第四种数据修改查询体,藏在任意深度都不得放行
+        for (sql, reason) in [
+            (
+                "WITH c AS (MERGE INTO u USING s ON u.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a RETURNING *) SELECT * FROM c",
+                "BLOCKED_NODE: Merge",
+            ),
+            (
+                "WITH a AS (SELECT 1 AS x), c AS (MERGE INTO u USING s ON true WHEN MATCHED THEN DO NOTHING) SELECT * FROM a",
+                "BLOCKED_NODE: Merge",
+            ),
+            (
+                "SELECT * FROM (WITH c AS (MERGE INTO u USING s ON true WHEN MATCHED THEN DO NOTHING) SELECT * FROM c) d",
+                "BLOCKED_NODE: Merge",
+            ),
+            (
+                "SELECT * FROM t WHERE EXISTS (WITH c AS (MERGE INTO u USING s ON true WHEN MATCHED THEN DO NOTHING) SELECT * FROM c)",
+                "BLOCKED_NODE: Merge",
+            ),
+            (
+                "SELECT coalesce((WITH c AS (MERGE INTO u USING s ON true WHEN MATCHED THEN DO NOTHING) SELECT 1 FROM c), 1)",
+                "BLOCKED_NODE: Merge",
+            ),
+            (
+                "(MERGE INTO u USING s ON u.id = s.id WHEN MATCHED THEN DO NOTHING)",
+                "BLOCKED_ROOT: Merge",
+            ),
+        ] {
+            let v = parse(sql).check_firewall();
+            assert!(!v.0, "{sql:?} 应拦截,实际 {v:?}");
+            assert_eq!(v.1.as_deref(), Some(reason), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn nested_write_in_exists_and_in_subquery_blocked() {
+        // 对抗回归:EXISTS / IN 子查询也是子查询,藏在里面的写节点不得放行
+        for (sql, reason) in [
+            (
+                "SELECT * FROM t WHERE EXISTS (WITH c AS (DELETE FROM t RETURNING *) SELECT * FROM c)",
+                "BLOCKED_NODE: Delete",
+            ),
+            (
+                "SELECT * FROM t WHERE a IN (WITH c AS (DELETE FROM t RETURNING *) SELECT a FROM c)",
+                "BLOCKED_NODE: Delete",
+            ),
+            (
+                "SELECT * FROM t WHERE EXISTS (WITH c AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM c)",
+                "BLOCKED_NODE: Insert",
+            ),
+            (
+                "SELECT * FROM t WHERE EXISTS (DELETE FROM t RETURNING *)",
+                "BLOCKED_NODE: Delete",
+            ),
+            (
+                "SELECT * FROM t WHERE a IN (DELETE FROM t RETURNING *)",
+                "BLOCKED_NODE: Delete",
+            ),
+        ] {
+            let v = parse(sql).check_firewall();
+            assert!(!v.0, "{sql:?} 应拦截,实际 {v:?}");
+            assert_eq!(v.1.as_deref(), Some(reason), "{sql:?}");
+        }
+    }
+
+    #[test]
     fn forbidden_functions_blocked() {
         for sql in [
             "SELECT pg_read_file('/etc/passwd')",

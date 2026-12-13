@@ -4,12 +4,14 @@
 //! 只读根 Select/Union/Subquery,其余一律拒绝;未收录语句形态按
 //! sqlglot 的兜底语义归为 Command。
 //!
-//! 遍历纪律:内置路径的 `find`/`find_all` 是全树扫描,判定所需的
-//! Query/Select 覆盖面必须是全树——结构下钻(根/CTE/集合链/派生表/
-//! 嵌套 join)+ visitor 收集表达式层子查询(标量/EXISTS/IN/函数参数/
-//! UNNEST/VALUES 等位置),漏掉任何出现位置都会让嵌套写/SELECT INTO/
-//! CTE 遮蔽在该位置漏检(方向翻转向 fail-open)。visitor 钩子的引用
-//! 生命周期短于语句借用,表达式子查询以自有克隆承载后再递归下钻。
+//! 遍历纪律:内置路径的 `find`/`find_all` 是全树扫描,判定所需的所有
+//! Query/Select/TableFactor 必须全树覆盖。一律交给解析器的通用遍历器
+//! (`Visitor`),钩子里只做分类或记录,不手工点名节点可能出现的位置——
+//! 漏掉任何位置都会让嵌套写/SELECT INTO/CTE 遮蔽在该位置漏检(方向
+//! 翻转向 fail-open)。第 1 代的双轨遍历(结构下钻 + 表达式子查询克隆)
+//! 只认 `Expr::Subquery` 一种形态,藏在 EXISTS / IN 子查询里的写节点
+//! 与 MERGE 查询体均被放行。查询体分类逐项点名解析器的全部种类,
+//! 不用通配分支:解析器新增种类时编译失败。
 
 use std::collections::HashSet;
 
@@ -58,13 +60,11 @@ impl RootKind {
 fn root_from_query_body(body: &SetExpr) -> RootKind {
     match body {
         SetExpr::Select(_) => RootKind::Select,
-        SetExpr::Query(inner) => match &*inner.body {
-            // 括号包裹的数据修改((DELETE … RETURNING …) 是合法 PG 形态):
-            // 只看最外层括号会误判成只读 Subquery 放行
-            SetExpr::Insert(_) => RootKind::Blocked("Insert".into()),
-            SetExpr::Update(_) => RootKind::Blocked("Update".into()),
-            SetExpr::Delete(_) => RootKind::Blocked("Delete".into()),
-            SetExpr::Values(_) => RootKind::Blocked("Values".into()),
+        // 括号包裹的语句按括号内的查询体递归分类:(DELETE … RETURNING …)、(MERGE …)
+        // 是合法 PG 形态,只看最外层括号会误判成只读 Subquery 放行;只读的括号查询
+        // (多层括号、集合运算、TABLE 简写)整体按 Subquery 计
+        SetExpr::Query(inner) => match root_from_query_body(&inner.body) {
+            RootKind::Blocked(name) => RootKind::Blocked(name),
             _ => RootKind::Subquery,
         },
         SetExpr::SetOperation { op, .. } => match op {
@@ -78,7 +78,10 @@ fn root_from_query_body(body: &SetExpr) -> RootKind {
         SetExpr::Insert(_) => RootKind::Blocked("Insert".into()),
         SetExpr::Update(_) => RootKind::Blocked("Update".into()),
         SetExpr::Delete(_) => RootKind::Blocked("Delete".into()),
-        _ => RootKind::Blocked("Command".into()),
+        SetExpr::Merge(_) => RootKind::Blocked("Merge".into()),
+        // TABLE 简写不作只读根,与未建模形态同归 Command;同样逐项点名,
+        // 解析器新增查询体种类时编译失败
+        SetExpr::Table(_) => RootKind::Blocked("Command".into()),
     }
 }
 
@@ -104,140 +107,6 @@ pub fn classify_root(stmt: &Statement) -> RootKind {
     }
 }
 
-// ── 全树遍历(结构层,借用引用)──────────────────────────────
-
-fn walk_body_tree<'b>(body: &'b SetExpr, visit: &mut impl FnMut(&'b Query)) {
-    match body {
-        SetExpr::Select(s) => {
-            for twj in &s.from {
-                walk_table_with_joins(twj, visit);
-            }
-            // selection/group/having/sort/limit 里的表达式子查询由克隆层收
-        }
-        SetExpr::Query(q) => walk_query_tree(q, visit),
-        SetExpr::SetOperation { left, right, .. } => {
-            walk_body_tree(left, visit);
-            walk_body_tree(right, visit);
-        }
-        _ => {}
-    }
-}
-
-fn walk_table_with_joins<'b>(
-    twj: &'b sqlparser::ast::TableWithJoins,
-    visit: &mut impl FnMut(&'b Query),
-) {
-    match &twj.relation {
-        TableFactor::Derived { subquery, .. } => walk_query_tree(subquery, visit),
-        TableFactor::NestedJoin {
-            table_with_joins, ..
-        } => {
-            walk_table_with_joins(table_with_joins, visit);
-        }
-        _ => {}
-    }
-    for join in &twj.joins {
-        match &join.relation {
-            TableFactor::Derived { subquery, .. } => walk_query_tree(subquery, visit),
-            TableFactor::NestedJoin {
-                table_with_joins, ..
-            } => {
-                walk_table_with_joins(table_with_joins, visit);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn walk_query_tree<'b>(q: &'b Query, visit: &mut impl FnMut(&'b Query)) {
-    visit(q);
-    if let Some(with) = &q.with {
-        for cte in &with.cte_tables {
-            walk_query_tree(&cte.query, visit);
-        }
-    }
-    walk_body_tree(&q.body, visit);
-}
-
-// ── 全树遍历(表达式层,自有克隆)────────────────────────────
-
-/// 表达式层子查询:visitor 全树收集后以自有克隆承载(hook 引用生命周期
-/// 短于语句借用,自有克隆让后续递归下钻不受生命周期方差限制)。
-#[derive(Default)]
-struct ExprSubqueryClones {
-    found: Vec<Query>,
-}
-
-impl Visitor for ExprSubqueryClones {
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expr: &sqlparser::ast::Expr) -> std::ops::ControlFlow<()> {
-        if let sqlparser::ast::Expr::Subquery(q) = expr {
-            self.found.push((**q).clone());
-        }
-        std::ops::ControlFlow::Continue(())
-    }
-}
-
-/// 克隆出的子查询内部还可能含 CTE/派生表/更深层子查询/嵌套集合链,递归扫描。
-fn scan_owned_queries(q: &Query, visit: &mut impl FnMut(&Query)) {
-    visit(q);
-    if let Some(with) = &q.with {
-        for cte in &with.cte_tables {
-            scan_owned_queries(&cte.query, visit);
-        }
-    }
-    scan_owned_body(&q.body, visit);
-    let mut sub = ExprSubqueryClones::default();
-    let _ = q.visit(&mut sub);
-    for inner in &sub.found {
-        scan_owned_queries(inner, visit);
-    }
-}
-
-fn scan_owned_body(body: &SetExpr, visit: &mut impl FnMut(&Query)) {
-    match body {
-        SetExpr::Select(s) => {
-            let mut visit_derived = |subquery: &Query| scan_owned_queries(subquery, visit);
-            for twj in &s.from {
-                visit_derived_twj(twj, &mut visit_derived);
-            }
-        }
-        SetExpr::Query(inner) => scan_owned_queries(inner, visit),
-        SetExpr::SetOperation { left, right, .. } => {
-            scan_owned_body(left, visit);
-            scan_owned_body(right, visit);
-        }
-        _ => {}
-    }
-}
-
-fn visit_derived_twj<'b>(
-    twj: &'b sqlparser::ast::TableWithJoins,
-    visit: &mut impl FnMut(&'b Query),
-) {
-    if let TableFactor::Derived { subquery, .. } = &twj.relation {
-        visit(subquery);
-    }
-    if let TableFactor::NestedJoin {
-        table_with_joins, ..
-    } = &twj.relation
-    {
-        visit_derived_twj(table_with_joins, visit);
-    }
-    for join in &twj.joins {
-        if let TableFactor::Derived { subquery, .. } = &join.relation {
-            visit(subquery);
-        }
-        if let TableFactor::NestedJoin {
-            table_with_joins, ..
-        } = &join.relation
-        {
-            visit_derived_twj(table_with_joins, visit);
-        }
-    }
-}
-
 // ── 判定用收集器 ────────────────────────────────────────────
 
 /// 语句内是否存在 SELECT INTO(PG 建表写,任何嵌套位置都拦)。
@@ -259,78 +128,69 @@ pub fn find_select_into(stmt: &Statement) -> bool {
     f.hit
 }
 
+/// 查询体的数据修改类别。逐项点名解析器的全部查询体种类,不用通配分支:
+/// 解析器新增种类时编译失败,不会被静默当作非写(第 1 代曾因此漏掉 Merge,
+/// 藏在 WITH 子句、派生表、表达式子查询里的 MERGE 均被放行)。
 fn dml_body_flag(body: &SetExpr) -> Option<&'static str> {
     match body {
         SetExpr::Insert(_) => Some("Insert"),
         SetExpr::Update(_) => Some("Update"),
         SetExpr::Delete(_) => Some("Delete"),
-        _ => None,
+        SetExpr::Merge(_) => Some("Merge"),
+        SetExpr::Select(_)
+        | SetExpr::Query(_)
+        | SetExpr::SetOperation { .. }
+        | SetExpr::Table(_)
+        | SetExpr::Values(_) => None,
     }
 }
 
-/// 语句内嵌套的写/DDL 节点(数据修改 CTE/派生表/LATERAL/表达式子查询等
-/// 形态);返回内置词表节点名。
+/// 语句内嵌套的写节点(数据修改 CTE/派生表/LATERAL/表达式子查询等任意位置);
+/// 返回内置词表节点名。
+///
+/// 遍历交给解析器的通用遍历器:每到达一条查询就按查询体分类,不手工点名
+/// 子查询可能出现的位置。
 pub fn find_nested_write(stmt: &Statement) -> Option<&'static str> {
-    if let Statement::Query(q) = stmt {
-        let mut hit: Option<&'static str> = None;
-        {
-            let mut visit = |nested: &Query| {
-                if hit.is_none() {
-                    hit = dml_body_flag(&nested.body);
-                }
-            };
-            walk_query_tree(q, &mut visit);
-        }
-        if hit.is_some() {
-            return hit;
-        }
+    struct NestedWriteFinder {
+        hit: Option<&'static str>,
     }
-    let mut sub = ExprSubqueryClones::default();
-    let _ = stmt.visit(&mut sub);
-    let mut hit: Option<&'static str> = None;
-    {
-        let mut visit = |q: &Query| {
-            if hit.is_none() {
-                hit = dml_body_flag(&q.body);
+    impl Visitor for NestedWriteFinder {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> std::ops::ControlFlow<()> {
+            // 先序遍历:先到的写节点即命中,命中后提前收工
+            if let Some(kind) = dml_body_flag(&query.body) {
+                self.hit = Some(kind);
+                return std::ops::ControlFlow::Break(());
             }
-        };
-        for q in &sub.found {
-            scan_owned_queries(q, &mut visit);
+            std::ops::ControlFlow::Continue(())
         }
     }
-    hit
+    let mut finder = NestedWriteFinder { hit: None };
+    let _ = stmt.visit(&mut finder);
+    finder.hit
 }
 
-/// 语句内全部 CTE 别名(小写折叠;含派生表/表达式子查询内的嵌套 CTE)。
+/// 语句内全部 CTE 别名(小写折叠;含任意嵌套位置的 CTE)。
 pub fn collect_cte_names(stmt: &Statement) -> HashSet<String> {
-    let mut out = HashSet::new();
-    if let Statement::Query(q) = stmt {
-        {
-            let mut visit = |nested: &Query| {
-                if let Some(with) = &nested.with {
-                    for cte in &with.cte_tables {
-                        out.insert(cte.alias.name.value.to_lowercase());
-                    }
-                }
-            };
-            walk_query_tree(q, &mut visit);
-        }
+    struct CteNameCollector {
+        out: HashSet<String>,
     }
-    let mut sub = ExprSubqueryClones::default();
-    let _ = stmt.visit(&mut sub);
-    {
-        let mut visit = |q: &Query| {
-            if let Some(with) = &q.with {
+    impl Visitor for CteNameCollector {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> std::ops::ControlFlow<()> {
+            if let Some(with) = &query.with {
                 for cte in &with.cte_tables {
-                    out.insert(cte.alias.name.value.to_lowercase());
+                    self.out.insert(cte.alias.name.value.to_lowercase());
                 }
             }
-        };
-        for q in &sub.found {
-            scan_owned_queries(q, &mut visit);
+            std::ops::ControlFlow::Continue(())
         }
     }
-    out
+    let mut collector = CteNameCollector {
+        out: HashSet::new(),
+    };
+    let _ = stmt.visit(&mut collector);
+    collector.out
 }
 
 /// 表引用分段([schema,] name,含引号形态);表函数(带 args)不计。
