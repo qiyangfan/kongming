@@ -1,6 +1,6 @@
 /* 管理数据源：支持分页、搜索、创建、编辑、启停、删除和连接测试。编辑密码留空时沿用已保存的凭证；行级过滤依赖目标库的 create_by 列，注册账号应使用只读账号。 */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@kongming/ui/button";
@@ -40,20 +40,26 @@ export default function DatasourcesPage() {
   const [toggleId, setToggleId] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState("");
 
-  const datasources = useQuery({
+  const raw = useQuery({
     queryKey: ["admin", "datasources", page, search],
     queryFn: () => datasourceApi.page(page, PAGE_SIZE, search),
   });
   // 租户下拉(创建时显式指定归属;复用租户只读清单)
   const tenants = useQuery({ queryKey: ["admin", "tenants"], queryFn: systemApi.listTenants });
 
-  // 越界自愈:删除末页条目/过滤后总页数收缩时,回退到最后有效页
-  useEffect(() => {
-    const data = datasources.data;
-    if (!data) return;
-    const lastPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-    if (page > lastPage) setPage(lastPage);
-  }, [datasources.data, page]);
+  // 越界自愈:删除末页条目/过滤后总页数收缩时,钳回最后有效页;
+  // 钳制页由补拉查询承载,原始键不随 total 变化,避免「键↔total」循环振荡
+  const total = raw.data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const effectivePage = Math.min(page, pageCount);
+  const clamped = effectivePage !== page;
+  const fixed = useQuery({
+    queryKey: ["admin", "datasources", effectivePage, search],
+    queryFn: () => datasourceApi.page(effectivePage, PAGE_SIZE, search),
+    enabled: clamped,
+  });
+  const data = clamped ? fixed.data : raw.data;
+  const isPending = clamped ? fixed.isPending : raw.isPending;
 
   const mutations = useDatasourceMutations({
     form,
@@ -99,8 +105,6 @@ export default function DatasourcesPage() {
     else update.mutate();
   };
 
-  const total = datasources.data?.total ?? 0;
-
   return (
     <div className="space-y-3">
       <PageHeader
@@ -121,13 +125,11 @@ export default function DatasourcesPage() {
         }}
       />
 
-      {datasources.isError && (
-        <ErrorAlert text={`数据源列表加载失败:${datasources.error.message}`} />
-      )}
+      {raw.isError && <ErrorAlert text={`数据源列表加载失败:${raw.error.message}`} />}
 
       <DatasourcesTable
-        rows={datasources.data?.items ?? []}
-        isPending={datasources.isPending}
+        rows={data?.items ?? []}
+        isPending={isPending}
         togglePending={toggle.isPending}
         toggleId={toggleId}
         toggleError={toggleError}
@@ -136,12 +138,7 @@ export default function DatasourcesPage() {
         onDelete={setDeleting}
       />
 
-      <Pagination
-        page={page}
-        pageCount={Math.max(1, Math.ceil(total / PAGE_SIZE))}
-        total={total}
-        onPageChange={setPage}
-      />
+      <Pagination page={effectivePage} pageCount={pageCount} total={total} onPageChange={setPage} />
 
       <DatasourceFormDialog
         open={creating || editing !== null}

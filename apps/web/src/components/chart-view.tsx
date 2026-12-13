@@ -1,6 +1,6 @@
 /* 图表引擎通过动态导入按需加载；主题切换重挂渲染器时保留用户选择的图表类型。 */
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
 import { Skeleton } from "@kongming/ui/skeleton";
 import { useTheme } from "@kongming/api-client/theme-store";
@@ -31,20 +31,19 @@ export function ChartView({
   const { theme } = useTheme();
   // 首候选类型(零候选回落柱状;渲染前已拦截零候选)
   const first = candidates[0];
-  const [activeType, setActiveType] = useState<ChartType>(() =>
-    first ? normalizeType(first.type) : "bar",
-  );
-  // 回落语义(spec):新结果进入/组件实例复用时重置回后端首候选。
-  // 依赖取基元(首候选类型+绑定指纹)+react-query 缓存内稳定数组引用
-  // (structural sharing),不能依赖外层内联组装的包装对象——否则父组件
-  // 无关重渲染(如输入框逐键)会误重置
   const firstType = first ? normalizeType(first.type) : "bar";
   const fingerprint = candidates
     .map((c) => `${c.type}:${c.x ?? ""}:${c.y.join(",")}:${c.series ?? ""}`)
     .join("|");
-  useEffect(() => {
+  // 回落语义(spec):新结果进入/组件实例复用时重置回后端首候选。
+  // 渲染期比对信号元组(首候选类型+绑定指纹),数据变化才重置,无关重渲染
+  // (如输入框逐键)不误重置;信号取基元,不依赖外层内联包装对象的引用
+  const [signal, setSignal] = useState({ firstType, fingerprint });
+  const [activeType, setActiveType] = useState<ChartType>(firstType);
+  if (signal.firstType !== firstType || signal.fingerprint !== fingerprint) {
+    setSignal({ firstType, fingerprint });
     setActiveType(firstType);
-  }, [firstType, fingerprint]);
+  }
 
   if (candidates.length === 0) return null; // 零候选:表格即答案
   return (

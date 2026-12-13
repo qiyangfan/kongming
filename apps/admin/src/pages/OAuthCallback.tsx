@@ -10,19 +10,18 @@ export default function OAuthCallback() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const acceptTokens = useAuth((s) => s.acceptTokens);
-  const [error, setError] = useState<string | null>(null);
+  const code = params.get("code") ?? "";
+  const state = params.get("state") ?? "";
+  // 非法参数态渲染期推导;异步失败仍走 setError(.catch 是合规异步位)
+  const invalid = !code || !state;
+  const [asyncError, setAsyncError] = useState<string | null>(null);
   const called = useRef(false);
 
   useEffect(() => {
     // StrictMode 双挂载会重放副作用;state 只能消费一次
     if (called.current) return;
     called.current = true;
-    const code = params.get("code") ?? "";
-    const state = params.get("state") ?? "";
-    if (!code || !state) {
-      setError("回调缺少 code/state,请重新登录。");
-      return;
-    }
+    if (invalid) return;
     void (async () => {
       try {
         const resp = await fetch("/api/admin-auth/keycloak/callback", {
@@ -46,10 +45,12 @@ export default function OAuthCallback() {
         await acceptTokens({ ...pair, token_type: pair.token_type ?? "Bearer" });
         void navigate("/", { replace: true });
       } catch (e) {
-        setError(e instanceof Error ? e.message : "登录失败");
+        setAsyncError(e instanceof Error ? e.message : "登录失败");
       }
     })();
-  }, [params, acceptTokens, navigate]);
+  }, [params, acceptTokens, navigate, invalid, code, state]);
+
+  const error = invalid ? "回调缺少 code/state,请重新登录。" : asyncError;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">

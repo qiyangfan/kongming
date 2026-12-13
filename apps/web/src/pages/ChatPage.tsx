@@ -1,6 +1,6 @@
 /* 对话页展示历史消息、接收流式回答，并在新会话时提供建议问题。sessionId 决定当前会话；请求失败时保留输入草稿。 */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, AudioLines } from "lucide-react";
 import { useParams } from "react-router";
@@ -44,21 +44,28 @@ export default function ChatPage() {
   // navigate/invalidate 回调读最新值的稳定引用;sid 归一 null(useParams
   // 无参数时为 undefined,与流发起上下文的 null 归一比对,否则守卫恒 false)
   const sessionIdRef = useRef<string | null>(sessionId ?? null);
-  sessionIdRef.current = sessionId ?? null;
   const tenantRef = useRef(current);
-  tenantRef.current = current;
   const dsRef = useRef(datasource);
-  dsRef.current = datasource;
+  // 赋值放每渲染 effect 保持渲染纯性;声明序先于消费这些 ref 的下游 hook effect
+  useEffect(() => {
+    sessionIdRef.current = sessionId ?? null;
+    tenantRef.current = current;
+    dsRef.current = datasource;
+  });
 
-  const scroll = useChatScroll();
+  // 滚动 API 解构消费:渲染期对象属性访问会旗标 refs 规则,本地绑定可静态分析
+  const { scrollRootRef, viewportRef, followBottom, setFollowBottom, scrollToBottom } =
+    useChatScroll();
   const { attachments, setAttachments, uploading, fileRef, onPickFile } =
     useChatAttachments(setAskError);
   const recorder = useRecording(setDraft, setAskError);
   const stream = useChatStream(
     { sessionIdRef, tenantRef, dsRef, cancelRecording: recorder.cancelRecording },
     qc,
-    { setDraft, setAskError, setAttachments, setFollowBottom: scroll.setFollowBottom },
+    { setDraft, setAskError, setAttachments, setFollowBottom },
   );
+  // 意图函数同理解构(渲染期属性访问会旗标 refs 规则)
+  const { markForceBottom, setTraceId } = stream;
   const report = useReportDialog(datasource, sessionIdRef);
 
   const { messages, suggestions, finalizedMsg } = useChatSession({
@@ -67,12 +74,11 @@ export default function ChatPage() {
     datasource,
     askError,
     stream,
-    scroll,
+    scroll: { viewportRef, followBottom, setFollowBottom },
   });
 
-  useForceBottomOnSessionChange(sessionId, stream, scroll);
+  useForceBottomOnSessionChange(sessionId, stream, { setFollowBottom });
 
-  const submit = () => stream.submit(undefined, { draft, uploading, agentMode, attachments });
   const streaming = stream.streaming;
 
   const voice = useVoiceCallPage({
@@ -86,7 +92,7 @@ export default function ChatPage() {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <MobileHeader />
-      <ScrollArea ref={scroll.scrollRootRef} className="min-h-0 flex-1">
+      <ScrollArea ref={scrollRootRef} className="min-h-0 flex-1">
         <ChatThread
           sessionId={sessionId}
           messagesLoading={messages.isLoading}
@@ -105,18 +111,16 @@ export default function ChatPage() {
           }
           onReplayFailed={stream.cancelReplay}
           onAllResolved={() => stream.setPendingConfirm(null)}
-          onTraceId={(traceId) => {
-            stream.traceIdRef.current = traceId;
-          }}
+          onTraceId={setTraceId}
         />
       </ScrollArea>
 
-      {!scroll.followBottom && (
+      {!followBottom && (
         <ScrollToBottomFab
           onClick={() => {
-            stream.forceBottomRef.current = true;
-            scroll.setFollowBottom(true);
-            scroll.scrollToBottom("smooth");
+            markForceBottom();
+            setFollowBottom(true);
+            scrollToBottom("smooth");
           }}
         />
       )}
@@ -145,9 +149,7 @@ export default function ChatPage() {
               }
               aria-label="语音通话"
               title="语音通话(与助手语音对话)"
-              onClick={() => {
-                if (voice.voiceEnabled) voice.start();
-              }}
+              onClick={() => voice.voiceEnabled && voice.start()}
             >
               <AudioLines aria-hidden />
             </Button>
@@ -167,7 +169,7 @@ export default function ChatPage() {
         fileRef={fileRef}
         report={report}
         onPickFile={onPickFile}
-        onSubmit={submit}
+        onSubmit={() => stream.submit(undefined, { draft, uploading, agentMode, attachments })}
         onStop={stream.stopStreaming}
       />
     </div>

@@ -1,6 +1,6 @@
 /* 管理 HTTP 连接器的声明、凭证掩码、启停和测试调用；凭证只写入，不回显。 */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 
@@ -38,13 +38,16 @@ export default function ConnectorsPage() {
   const [testError, setTestError] = useState("");
   // mutation 回调里读最新值,避免闭包捕获旧状态
   const formRef = useRef(form);
-  formRef.current = form;
   const deletingRef = useRef(deleting);
-  deletingRef.current = deleting;
   const snapRef = useRef(testSnap);
-  snapRef.current = testSnap;
   const argsRef = useRef(testArgs);
-  argsRef.current = testArgs;
+  // 赋值放每渲染 effect 保持渲染纯性;mutation 回调读 .current 快照不受影响
+  useEffect(() => {
+    formRef.current = form;
+    deletingRef.current = deleting;
+    snapRef.current = testSnap;
+    argsRef.current = testArgs;
+  });
 
   const connectors = useQuery({ queryKey: ["admin", "connectors"], queryFn: listConnectors });
   const invalidate = useConnectorInvalidate();

@@ -1,6 +1,6 @@
 /* 管理知识库条目：按数据源和归属筛选，支持上传、编辑说明、删除、扫描及重建索引。 */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 
 import { Button } from "@kongming/ui/button";
@@ -145,31 +145,30 @@ export default function RagPage() {
   // 归属变更确认框(target=条目;dest=框内选择的目标归属)
   const [ownershipTarget, setOwnershipTarget] = useState<KnowledgeItemOut | null>(null);
   const [ownershipDest, setOwnershipDest] = useState<string>("public");
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const q = useRagQueries({ page, dsFilter, teamScope, uploadDs });
   const m = useRagMutations({ setNotice, setError }, () => setReindexOpen(false));
 
   useUploadSchemaFallback(q.schemas.data?.schemas, uploadSchema, setUploadSchema);
 
-  // 数据源动作下拉缺省对齐筛选
-  useEffect(() => {
-    if (!actionDs && dsFilter) setActionDs(dsFilter);
-  }, [actionDs, dsFilter]);
+  // 动作下拉未显式选择时缺省对齐筛选(渲染期派生,不回写状态)
+  const effectiveActionDs = actionDs || dsFilter;
 
   const total = q.list.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  // 删除末页唯一条目后重新计算页码，避免显示空页。
-  useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
+  // 删除末页唯一条目后钳回有效页,避免显示空页;
+  // 钳制页由补拉查询承载,原始键不随 total 变化,避免「键↔total」循环振荡
+  const effectivePage = Math.min(page, totalPages);
+  const clamped = effectivePage !== page;
+  const fixedList = useRagQueries({ page: effectivePage, dsFilter, teamScope, uploadDs }).list;
+  const list = clamped ? fixedList : q.list;
 
   const changeScope = (setter: (v: TeamScope) => void) => (v: TeamScope) => {
     setter(v);
     setPage(1);
   };
-  const items = q.list.data?.items ?? [];
+  const items = list.data?.items ?? [];
 
   return (
     <div className="space-y-4">
@@ -178,12 +177,12 @@ export default function RagPage() {
         onClearLocate={() => setSearchParams({}, { replace: true })}
         header={
           <HeaderActions
-            actionDs={actionDs}
+            actionDs={effectiveActionDs}
             options={q.options.data}
             fetchPending={m.fetchMeta.isPending}
             reindexPending={m.reindex.isPending}
             onActionDsChange={setActionDs}
-            onScan={() => m.fetchMeta.mutate(actionDs || "default")}
+            onScan={() => m.fetchMeta.mutate(effectiveActionDs || "default")}
             onReindex={() => setReindexOpen(true)}
           />
         }
@@ -201,7 +200,6 @@ export default function RagPage() {
         uploadTeamId={uploadTeamId}
         onUploadTeamIdChange={setUploadTeamId}
         writableTeams={q.writableTeams}
-        fileRef={fileRef}
         uploading={m.upload.isPending}
         onUploadFile={(file) =>
           m.upload.mutate({ file, ds: uploadDs, schema: uploadSchema, teamId: uploadTeamId })
@@ -213,8 +211,8 @@ export default function RagPage() {
 
       <RagTable
         items={items}
-        isLoading={q.list.isPending}
-        isEmpty={!q.list.isPending && items.length === 0}
+        isLoading={list.isPending}
+        isEmpty={!list.isPending && items.length === 0}
         options={q.options.data}
         dsFilter={dsFilter}
         onDsFilterChange={changeScope(setDsFilter)}
@@ -222,7 +220,7 @@ export default function RagPage() {
         onTeamScopeChange={changeScope(setTeamScope)}
         myTeams={q.myTeams.data ?? []}
         total={total}
-        page={page}
+        page={effectivePage}
         totalPages={totalPages}
         onPageChange={setPage}
         locateTable={locateTable}
@@ -253,7 +251,7 @@ export default function RagPage() {
           setDeleteTarget,
           reindexOpen,
           setReindexOpen,
-          actionDs,
+          actionDs: effectiveActionDs,
           ownershipTarget,
           setOwnershipTarget,
           ownershipDest,
@@ -263,7 +261,7 @@ export default function RagPage() {
       />
 
       {/* 业务文档区:政策/流程类文档上传与维护(与表知识双通道隔离) */}
-      <DocumentsSection datasource={actionDs || "default"} />
+      <DocumentsSection datasource={effectiveActionDs || "default"} />
     </div>
   );
 }

@@ -14,28 +14,31 @@ export default function OAuthCallback() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const acceptTokens = useAuth((s) => s.acceptTokens);
-  const [error, setError] = useState<string | null>(null);
+  const code = params.get("code");
+  const state = params.get("state");
+  // 非法参数态渲染期推导;异步失败仍走 setError(.catch 是合规异步位)
+  const invalid = !provider || !code || !state;
+  const [asyncError, setAsyncError] = useState<string | null>(null);
   const called = useRef(false);
 
   useEffect(() => {
     if (called.current) return;
     called.current = true;
-    const code = params.get("code");
-    const state = params.get("state");
-    if (!provider || !code || !state) {
-      setError("登录未完成,请返回登录页重试");
-      return;
-    }
+    if (invalid) return;
     void (async () => {
       try {
         const pair = await api.post<TokenPairOut>(`/auth/${provider}/callback`, { code, state });
         await acceptTokens(pair);
         void navigate("/", { replace: true });
       } catch (err) {
-        setError(err instanceof Error ? humanizeErrorText(err.message) : "登录未完成,请稍后再试");
+        setAsyncError(
+          err instanceof Error ? humanizeErrorText(err.message) : "登录未完成,请稍后再试",
+        );
       }
     })();
-  }, [provider, params, acceptTokens, navigate]);
+  }, [provider, params, acceptTokens, navigate, invalid, code, state]);
+
+  const error = invalid ? "登录未完成,请返回登录页重试" : asyncError;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-grad-from via-grad-mid to-grad-end">

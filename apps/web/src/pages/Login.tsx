@@ -22,7 +22,7 @@ export default function Login() {
     setError(null);
     try {
       const { authorize_url } = await api.get<StartOut>(`/auth/${provider}/start`);
-      window.location.href = authorize_url;
+      window.location.assign(authorize_url);
     } catch (err) {
       setError(
         err instanceof Error

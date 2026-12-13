@@ -1,6 +1,6 @@
 /* 知识库上传区:数据源/schema/归属选择与文件上传入口。 */
 
-import type { RefObject } from "react";
+import { useRef } from "react";
 
 import { Button } from "@kongming/ui/button";
 import { Label } from "@kongming/ui/label";
@@ -27,7 +27,6 @@ type RagUploadSectionProps = {
   uploadTeamId: string;
   onUploadTeamIdChange: (v: string) => void;
   writableTeams: TeamItem[];
-  fileRef: RefObject<HTMLInputElement | null>;
   uploading: boolean;
   onUploadFile: (file: File) => void;
 };
@@ -53,6 +52,8 @@ function schemaPlaceholder(schemas: QueryLike<SchemasOut>): string {
 
 export function RagUploadSection(props: RagUploadSectionProps) {
   const { schemas } = props;
+  // 隐藏 file input 的引用在本组件内自建自用,不跨组件借用
+  const fileRef = useRef<HTMLInputElement>(null);
   return (
     <section className="rounded-lg border p-4 space-y-3">
       <div className="flex items-center gap-1">
@@ -153,7 +154,7 @@ export function RagUploadSection(props: RagUploadSectionProps) {
           </Label>
           {/* 隐藏 file input 仅作 Button 触发的管道,不作为可见交互件(样式铁律豁免) */}
           <input
-            ref={props.fileRef}
+            ref={fileRef}
             id="rag-upload-file"
             type="file"
             accept=".md,.markdown,.txt,.pdf,.docx"
@@ -167,7 +168,7 @@ export function RagUploadSection(props: RagUploadSectionProps) {
           />
           <Button
             variant="outline"
-            onClick={() => props.fileRef.current?.click()}
+            onClick={() => fileRef.current?.click()}
             disabled={props.uploading || schemas.isPending || !props.uploadSchema}
           >
             {props.uploading ? "上传中…" : "选择文件并上传"}

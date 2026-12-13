@@ -1,6 +1,6 @@
 /* 用量页的查询、筛选与汇总计算;页面只负责组装。 */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { usagePage, usageSummary, usageTimeline, usageTrend } from "@kongming/api-client/usage-api";
@@ -37,19 +37,18 @@ export function useUsagePageState() {
     queryKey: ["admin", "tenants"],
     queryFn: systemApi.listTenants,
   });
-  const list = useQuery({
+  const listArgs = {
+    size: PAGE_SIZE,
+    ...(modelQ ? { model: modelQ } : {}),
+    ...(taskQ ? { task: taskQ } : {}),
+    ...(status ? { status: status as "SUCCESS" | "ERROR" } : {}),
+    ...(traceIdQ ? { trace_id: traceIdQ } : {}),
+    ...(tenantId ? { tenant_id: tenantId } : {}),
+    ...(protocol ? { protocol } : {}),
+  };
+  const rawList = useQuery({
     queryKey: ["usage", "page", page, modelQ, taskQ, status, traceIdQ, tenantId, protocol],
-    queryFn: () =>
-      usagePage({
-        page,
-        size: PAGE_SIZE,
-        ...(modelQ ? { model: modelQ } : {}),
-        ...(taskQ ? { task: taskQ } : {}),
-        ...(status ? { status: status as "SUCCESS" | "ERROR" } : {}),
-        ...(traceIdQ ? { trace_id: traceIdQ } : {}),
-        ...(tenantId ? { tenant_id: tenantId } : {}),
-        ...(protocol ? { protocol } : {}),
-      }),
+    queryFn: () => usagePage({ page, ...listArgs }),
   });
   const timeline = useQuery({
     queryKey: ["usage", "timeline", timelineTrace],
@@ -57,15 +56,20 @@ export function useUsagePageState() {
     enabled: timelineTrace !== null,
   });
 
-  // 筛选结果变少后重新计算页码，避免显示空页。
-  // 筛选 onChange 已同步 setPage(1)(防抖值到达时 page 已归 1,
-  // 单请求无「旧页一次+页 1 一次」双发窗口),此处不再挂回页 effect。
-  const { data: listData } = list;
-  useEffect(() => {
-    if (listData && listData.rows.length === 0 && listData.total > 0 && page > 1) {
-      setPage((p) => Math.max(1, p - 1));
-    }
-  }, [listData, page]);
+  // 空页回退:行空但筛选全集仍有数据(total 为全集口径,与页码无关)时钳回最后有效页,
+  // 避免显示空页;钳制页由补拉查询承载,原始键不随数据变化。筛选 onChange 已同步
+  // setPage(1),正常操作不会进入该分支。
+  const listData = rawList.data;
+  const lastPage = listData ? Math.max(1, Math.ceil(listData.total / PAGE_SIZE)) : 1;
+  const stepBack =
+    !!listData && listData.rows.length === 0 && listData.total > 0 && lastPage < page;
+  const effectivePage = stepBack ? lastPage : page;
+  const fixedList = useQuery({
+    queryKey: ["usage", "page", effectivePage, modelQ, taskQ, status, traceIdQ, tenantId, protocol],
+    queryFn: () => usagePage({ page: effectivePage, ...listArgs }),
+    enabled: stepBack,
+  });
+  const list = stepBack ? fixedList : rawList;
 
   // 模型/任务筛选项取自已加载的汇总数据,避免额外请求。
   const modelOptions = useMemo(
@@ -100,7 +104,7 @@ export function useUsagePageState() {
     setTenantId,
     protocol,
     setProtocol,
-    page,
+    page: effectivePage,
     setPage,
     timelineTrace,
     setTimelineTrace,

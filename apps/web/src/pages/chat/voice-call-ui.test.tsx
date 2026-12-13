@@ -3,7 +3,7 @@
 
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef } from "react";
+import { createRef, useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ComposerBar } from "./composer-bar";
@@ -218,15 +218,18 @@ describe("useVoiceCallPage 闭包新鲜度与卸载清理", () => {
         stopStreaming,
         streaming,
       });
-      capturedOnTurn = () => {
-        pushWsMessage?.(
-          JSON.stringify({
-            type: "turn.request",
-            token: "vt-2",
-            question: "第二问",
-          }),
-        );
-      };
+      // 渲染期不写模块变量(渲染纯性,StrictMode 下也成立):挂载 effect 里捕获驱动钩子
+      useEffect(() => {
+        capturedOnTurn = () => {
+          pushWsMessage?.(
+            JSON.stringify({
+              type: "turn.request",
+              token: "vt-2",
+              question: "第二问",
+            }),
+          );
+        };
+      }, []);
       return (
         <button type="button" onClick={voice.start}>
           start

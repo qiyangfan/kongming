@@ -1,6 +1,6 @@
 /* 展示问答轮次的汇总、趋势、切片和明细；NO_DATA 单独呈现，trace_id 可打开用量时间线。 */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 
@@ -55,17 +55,23 @@ export default function QualityPage() {
     queryKey: ["quality", "summary", days],
     queryFn: () => qualitySummary(days),
   });
-  const list = useQuery({
+  const rawList = useQuery({
     queryKey: ["quality", "page", page, status, datasourceKey, fallback],
     queryFn: () => qualityPage({ page, size: PAGE_SIZE, ...filterParams(filters) }),
   });
 
-  // 当前页被清空时退回上一页,避免落在空页。
-  useEffect(() => {
-    if (list.data && list.data.items.length === 0 && list.data.total > 0 && page > 1) {
-      setPage((p) => Math.max(1, p - 1));
-    }
-  }, [list.data, page]);
+  // 当前页被清空时钳回最后有效页,避免落在空页(total 为全集口径,与页码无关);
+  // 钳制页由补拉查询承载,原始键不随数据变化,避免「键↔total」循环振荡
+  const lastPage = rawList.data ? Math.max(1, Math.ceil(rawList.data.total / PAGE_SIZE)) : 1;
+  const stepBack =
+    !!rawList.data && rawList.data.items.length === 0 && rawList.data.total > 0 && lastPage < page;
+  const effectivePage = stepBack ? lastPage : page;
+  const fixedList = useQuery({
+    queryKey: ["quality", "page", effectivePage, status, datasourceKey, fallback],
+    queryFn: () => qualityPage({ page: effectivePage, size: PAGE_SIZE, ...filterParams(filters) }),
+    enabled: stepBack,
+  });
+  const list = stepBack ? fixedList : rawList;
 
   const dsOptions = useDatasourceOptions(summary);
   const totalPages = Math.max(1, Math.ceil((list.data?.total ?? 0) / PAGE_SIZE));
@@ -125,7 +131,7 @@ export default function QualityPage() {
         filters={filters}
         dsOptions={dsOptions}
         onFilterChange={onFilterChange}
-        page={page}
+        page={effectivePage}
         totalPages={totalPages}
         onPageChange={setPage}
         rowActions={rowActions}

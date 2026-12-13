@@ -18,7 +18,10 @@ interface UseVoiceCallPageOptions {
 
 export function useVoiceCallPage(options: UseVoiceCallPageOptions) {
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  // 赋值放每渲染 effect 保持渲染纯性;消费点全在通话事件回调,读到 commit 后快照
+  useEffect(() => {
+    optionsRef.current = options;
+  });
   const localAudioRef = useRef<HTMLAudioElement | null>(null);
   const [muted] = useState(false);
   // 部署未配置实时语音模型时入口置灰;null=探测未完成,暂置灰防闪动
@@ -95,11 +98,6 @@ export function useVoiceCallPage(options: UseVoiceCallPageOptions) {
     };
   }, []);
 
-  // 建立失败且原因确为未启用:入口置灰
-  useEffect(() => {
-    if (failure === "not_enabled") setVoiceEnabled(false);
-  }, [failure]);
-
   const start = (): void => {
     void startCall();
   };
@@ -108,5 +106,16 @@ export function useVoiceCallPage(options: UseVoiceCallPageOptions) {
     void hangUpCall();
   };
 
-  return { phase, failure, muted, voiceEnabled, start, hangUp, sampleAudioLevels };
+  // 建立失败且原因确为未启用:入口置灰(探测谎报或配置被热改的兜底);
+  // 渲染期派生判定,失败清除(重拨成功)即恢复,不回写探测状态
+  const voiceEnabledDerived = failure === "not_enabled" ? false : voiceEnabled;
+  return {
+    phase,
+    failure,
+    muted,
+    voiceEnabled: voiceEnabledDerived,
+    start,
+    hangUp,
+    sampleAudioLevels,
+  };
 }

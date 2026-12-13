@@ -317,7 +317,10 @@ async function connectVoicePeer(
 
 export function useVoiceCall(options: UseVoiceCallOptions) {
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  // 赋值放每渲染 effect 保持渲染纯性;消费点在模型事件回调,读到 commit 后快照
+  useEffect(() => {
+    optionsRef.current = options;
+  });
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [failure, setFailure] = useState<FailureReason | null>(null);
   const peerRef = useRef<PeerAndChannel | null>(null);

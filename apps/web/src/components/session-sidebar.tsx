@@ -192,6 +192,27 @@ function RenameDialog({
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>重命名会话</DialogTitle>
+          <DialogDescription>为「{session.title}」起个新名字。</DialogDescription>
+        </DialogHeader>
+        {/* 表单态挂在 Radix Content 子树内:关闭即卸载,每次打开以现值初始化,无残留 */}
+        {open && <RenameForm session={session} onOpenChange={onOpenChange} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RenameForm({
+  session,
+  onOpenChange,
+}: {
+  session: SessionItemOut;
+  onOpenChange: (o: boolean) => void;
+}) {
   const [title, setTitle] = useState(session.title);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -199,14 +220,9 @@ function RenameDialog({
   const qc = useQueryClient();
   const { current } = useTenant();
 
-  // 每次打开回填当前标题(上次成功/失败的残留不带入)
   useEffect(() => {
-    if (open) {
-      setTitle(session.title);
-      setError(null);
-      titleRef.current?.focus();
-    }
-  }, [open, session.title]);
+    titleRef.current?.focus();
+  }, []);
 
   async function submit(e: React.SubmitEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
@@ -229,37 +245,29 @@ function RenameDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>重命名会话</DialogTitle>
-          <DialogDescription>为「{session.title}」起个新名字。</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(e) => void submit(e)} className="space-y-3">
-          <Input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            maxLength={200}
-            ref={titleRef}
-            aria-label="会话标题"
-          />
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
-            <Button type="submit" disabled={busy || !title.trim()}>
-              {busy && <Loader2 className="animate-spin" aria-hidden />}
-              保存
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form onSubmit={(e) => void submit(e)} className="space-y-3">
+      <Input
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        maxLength={200}
+        ref={titleRef}
+        aria-label="会话标题"
+      />
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          取消
+        </Button>
+        <Button type="submit" disabled={busy || !title.trim()}>
+          {busy && <Loader2 className="animate-spin" aria-hidden />}
+          保存
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 

@@ -11,9 +11,9 @@ import type { StopNotice } from "@kongming/api-client/turn-stop";
 import {
   buildStreamBody,
   makeFinalizeError,
-  makeFinalizeOk,
-  makeOriginGuard,
-  makeStopTurn,
+  useFinalizeOk,
+  useOriginGuard,
+  useStopTurn,
 } from "./chat-stream-actions";
 import type {
   ChatCtx,
@@ -27,7 +27,7 @@ import type {
 export type { PendingConfirm, StreamingTurnStart } from "./chat-stream-types";
 
 /** 上下文切换/卸载时的流回收动作(不触发无关状态更新)。 */
-function makeContextResetters(env: {
+function useStreamResetters(env: {
   abortRef: RefObject<AbortController | null>;
   streamCtxRef: RefObject<StreamCtx | null>;
   stopSeqRef: RefObject<number>;
@@ -64,7 +64,7 @@ function makeContextResetters(env: {
 }
 
 /** 发起流:冻结请求体、创建在途态;防重复提交与上下文守卫在提交前收口。 */
-function makeSubmit(env: {
+function useStreamSubmit(env: {
   streaming: StreamingTurnStart | null;
   sessionIdRef: RefObject<string | null>;
   tenantRef: RefObject<string | null>;
@@ -130,7 +130,7 @@ function makeSubmit(env: {
 }
 
 /** 重看控制:单次补看当前轮;不可用时静默清态,由有界回查兜底。 */
-function makeReplayControls(env: {
+function useStreamReplay(env: {
   streaming: StreamingTurnStart | null;
   finalized: { question: string; out: ChatQueryOut } | null;
   abortRef: RefObject<AbortController | null>;
@@ -138,16 +138,21 @@ function makeReplayControls(env: {
   traceIdRef: RefObject<string | null>;
   turnSeqRef: RefObject<number>;
   forceBottomRef: RefObject<boolean>;
+  tenantRef: RefObject<string | null>;
+  dsRef: RefObject<string | null>;
   setStreaming: (value: StreamingTurnStart | null) => void;
   setFollowBottom: (value: boolean) => void;
-  tenant: string | null;
-  ds: string | null;
 }) {
   function resumeSession(sessionId: string, question: string): void {
     if (env.streaming !== null || env.finalized !== null) return;
     const ac = new AbortController();
     env.abortRef.current = ac;
-    env.streamCtxRef.current = { sid: sessionId, tenant: env.tenant, ds: env.ds };
+    // 守卫基准取事件期 ref 快照:与 submit 的发起上下文同口径
+    env.streamCtxRef.current = {
+      sid: sessionId,
+      tenant: env.tenantRef.current,
+      ds: env.dsRef.current,
+    };
     env.traceIdRef.current = null;
     env.setStreaming({
       id: ++env.turnSeqRef.current,
@@ -171,6 +176,34 @@ function makeReplayControls(env: {
   }
 
   return { resumeSession, cancelReplay };
+}
+
+/** 对外意图封装:ref 所有权留在本域,组件/兄弟 hook 只经这些函数读写。 */
+function useStreamIntents(refs: {
+  forceBottomRef: RefObject<boolean>;
+  traceIdRef: RefObject<string | null>;
+  selfNavigatedRef: RefObject<string | null>;
+}) {
+  const { forceBottomRef, traceIdRef, selfNavigatedRef } = refs;
+  const markForceBottom = (): void => {
+    forceBottomRef.current = true;
+  };
+  /** 读取并清除强制贴底标记(取即清,跟随 effect 单次消费)。 */
+  const takeForceBottom = (): boolean => {
+    const value = forceBottomRef.current;
+    forceBottomRef.current = false;
+    return value;
+  };
+  const setTraceId = (traceId: string | null): void => {
+    traceIdRef.current = traceId;
+  };
+  /** 自建导航标记:命中 sessionId 消费并返回 true(取消闸豁免);无论命中与否都清空。 */
+  const consumeSelfNavigated = (sessionId: string | null | undefined): boolean => {
+    const marker = selfNavigatedRef.current;
+    selfNavigatedRef.current = null;
+    return marker !== null && marker === sessionId;
+  };
+  return { markForceBottom, takeForceBottom, setTraceId, consumeSelfNavigated };
 }
 
 /** 在途流、终态快照与待确认卡等状态及其引用。 */
@@ -228,7 +261,6 @@ export function useChatStream(
 ): ChatStreamApi {
   const { setDraft, setAskError, setAttachments, setFollowBottom } = callbacks;
   const navigate = useNavigate();
-  const { sessionIdRef, tenantRef, dsRef } = ctx;
   const [
     streaming,
     setStreaming,
@@ -246,10 +278,15 @@ export function useChatStream(
     forceBottomRef,
     turnSeqRef,
   ] = useStreamState();
+  const { markForceBottom, takeForceBottom, setTraceId, consumeSelfNavigated } = useStreamIntents({
+    forceBottomRef,
+    traceIdRef,
+    selfNavigatedRef,
+  });
 
-  const inOriginCtx = makeOriginGuard(streamCtxRef, ctx);
+  const inOriginCtx = useOriginGuard(streamCtxRef, ctx);
 
-  const finalizeOk = makeFinalizeOk({
+  const finalizeOk = useFinalizeOk({
     ctx,
     qc,
     navigate,
@@ -270,11 +307,11 @@ export function useChatStream(
     setAttachments,
   });
 
-  const submit = makeSubmit({
+  const submit = useStreamSubmit({
     streaming,
-    sessionIdRef,
-    tenantRef,
-    dsRef,
+    sessionIdRef: ctx.sessionIdRef,
+    tenantRef: ctx.tenantRef,
+    dsRef: ctx.dsRef,
     abortRef,
     streamCtxRef,
     traceIdRef,
@@ -290,7 +327,7 @@ export function useChatStream(
     setFollowBottom,
   });
 
-  const stopTurn = makeStopTurn({ traceIdRef, stopSeqRef, setStoppedNotice, setDraft });
+  const stopTurn = useStopTurn({ traceIdRef, stopSeqRef, setStoppedNotice, setDraft });
 
   /** 停止:中止读取并立即释放输入;取消请求与结果提示由 stopTurn 收口。 */
   function stopStreaming(options?: { restoreDraft?: boolean }): void {
@@ -302,7 +339,7 @@ export function useChatStream(
     stopTurn(s, options);
   }
 
-  const { resumeSession, cancelReplay } = makeReplayControls({
+  const { resumeSession, cancelReplay } = useStreamReplay({
     streaming,
     finalized,
     abortRef,
@@ -310,13 +347,13 @@ export function useChatStream(
     traceIdRef,
     turnSeqRef,
     forceBottomRef,
+    tenantRef: ctx.tenantRef,
+    dsRef: ctx.dsRef,
     setStreaming,
     setFollowBottom,
-    tenant: tenantRef.current,
-    ds: dsRef.current,
   });
 
-  const { resetStream, shutdown } = makeContextResetters({
+  const { resetStream, shutdown } = useStreamResetters({
     abortRef,
     streamCtxRef,
     stopSeqRef,
@@ -337,7 +374,10 @@ export function useChatStream(
     setStoppedNotice,
     pendingConfirm,
     setPendingConfirm,
-    forceBottomRef,
+    markForceBottom,
+    takeForceBottom,
+    setTraceId,
+    consumeSelfNavigated,
     finalizeOk,
     finalizeError,
     submit,
@@ -346,9 +386,5 @@ export function useChatStream(
     stopStreaming,
     resetStream,
     shutdown,
-    abortRef,
-    traceIdRef,
-    streamCtxRef,
-    selfNavigatedRef,
   };
 }

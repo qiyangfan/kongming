@@ -42,13 +42,17 @@ export function StreamingTurn({
   const [toolCalls, setToolCalls] = useState<StreamToolCallOut[]>([]);
   // 回调进 ref:effect 单次发起([]),调用时取最新渲染周期闭包,防陈旧捕获
   const onResultRef = useRef(onResult);
-  onResultRef.current = onResult;
   const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
   const onTraceIdRef = useRef(onTraceId);
-  onTraceIdRef.current = onTraceId;
   const onReplayFailedRef = useRef(onReplayFailed);
-  onReplayFailedRef.current = onReplayFailed;
+  // 赋值放每渲染 effect:渲染期写 ref 违反渲染纯性;同组件 effect 按声明序执行,
+  // 本 effect 先于下方发起流的 effect,首渲染即就绪,流回调读到的一直是最新闭包
+  useEffect(() => {
+    onResultRef.current = onResult;
+    onErrorRef.current = onError;
+    onTraceIdRef.current = onTraceId;
+    onReplayFailedRef.current = onReplayFailed;
+  });
   // 存活标志提为 ref:开发模式严格模式会把挂载效应跑两遍(挂→卸→挂),
   // 若用闭包变量,第二次挂载会再发一次请求——同一问句跑两轮模型、双倍 token;
   // 提为 ref 后清理与二次挂载共享同一标志,请求仍只发一次(fired 门禁),

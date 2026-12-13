@@ -12,8 +12,8 @@ import {
 
 import type { ChatCtx, StreamCtx, StreamInputs, StreamingTurnStart } from "./chat-stream-types";
 
-/** 生成上下文守卫:流回调仅在「流的发起上下文 == 当前上下文」时生效(迟到即丢弃)。 */
-export function makeOriginGuard(
+/** 上下文守卫:流回调仅在「流的发起上下文 == 当前上下文」时生效(迟到即丢弃)。 */
+export function useOriginGuard(
   streamCtxRef: React.RefObject<StreamCtx | null>,
   ctx: ChatCtx,
 ): () => boolean {
@@ -43,8 +43,8 @@ interface FinalizeOkDeps {
   selfNavigatedRef: React.RefObject<string | null>;
 }
 
-/** 生成成功终态接管函数：清在途态、留待确认入口、导航到会话并失效侧栏与消息缓存。 */
-export function makeFinalizeOk(deps: FinalizeOkDeps) {
+/** 成功终态接管：清在途态、留待确认入口、导航到会话并失效侧栏与消息缓存。 */
+export function useFinalizeOk(deps: FinalizeOkDeps) {
   const { ctx, qc, navigate, inOriginCtx, selfNavigatedRef } = deps;
   const { sessionIdRef, tenantRef, dsRef } = ctx;
   return (out: ChatQueryOut, question: string): void => {
@@ -111,8 +111,8 @@ interface StopDeps {
   setDraft: React.Dispatch<React.SetStateAction<string>>;
 }
 
-/** 生成停止收口函数:手动停止时按需回填问句;本轮标识已知即向控制面发起取消,提示随取消结果如实变化。 */
-export function makeStopTurn(deps: StopDeps) {
+/** 停止收口:手动停止时按需回填问句;本轮标识已知即向控制面发起取消,提示随取消结果如实变化。 */
+export function useStopTurn(deps: StopDeps) {
   return (turn: { question: string } | null, options?: { restoreDraft?: boolean }): void => {
     if (!turn) return;
     if (options?.restoreDraft !== false) {

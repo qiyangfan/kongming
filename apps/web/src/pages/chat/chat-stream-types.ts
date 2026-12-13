@@ -45,7 +45,14 @@ export interface ChatStreamApi {
   setStoppedNotice: React.Dispatch<React.SetStateAction<StopNotice | null>>;
   pendingConfirm: PendingConfirm | null;
   setPendingConfirm: React.Dispatch<React.SetStateAction<PendingConfirm | null>>;
-  forceBottomRef: React.RefObject<boolean>;
+  /** 强制贴底标记置位(切会话/用户点浮标);跟随 effect 消费前一直生效 */
+  markForceBottom: () => void;
+  /** 读取并清除强制贴底标记(取即清,单次消费) */
+  takeForceBottom: () => boolean;
+  /** 写本轮标识(X-Trace-Id):响应头到达时由会话页写入;停止时据此向控制面发起取消 */
+  setTraceId: (traceId: string | null) => void;
+  /** 消费自建导航标记:命中 sessionId 返回 true(取消闸豁免),无论命中与否都清空 */
+  consumeSelfNavigated: (sessionId: string | null | undefined) => boolean;
   finalizeOk: (out: ChatQueryOut, question: string) => void;
   finalizeError: (
     message: string,
@@ -60,12 +67,7 @@ export interface ChatStreamApi {
   stopStreaming: (options?: { restoreDraft?: boolean }) => void;
   /** 取消闸：中止在途流并清空残留呈现（上下文切换/卸载时调用）。 */
   resetStream: () => void;
-  selfNavigatedRef: React.RefObject<string | null>;
   shutdown: () => void;
-  abortRef: React.RefObject<AbortController | null>;
-  /** 本轮标识(X-Trace-Id),响应头到达后写入;停止时据此向控制面发起取消 */
-  traceIdRef: React.RefObject<string | null>;
-  streamCtxRef: React.RefObject<StreamCtx | null>;
 }
 
 export interface StreamInputs {

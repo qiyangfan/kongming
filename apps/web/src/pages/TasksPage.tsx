@@ -1,7 +1,7 @@
 /* 展示任务列表和步骤状态，并提供暂停、恢复、取消与审批操作。 */
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 
 import { DataView, type DataViewColumn } from "@kongming/ui/data-view";
@@ -22,17 +22,24 @@ export default function TasksPage() {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<string>("all");
   const statusParam = status === "all" ? undefined : status;
-  const { data, isLoading, isError } = useQuery({
+  const raw = useQuery({
     queryKey: ["tasks", tenant, page, statusParam],
     queryFn: () => listTasks(page, PAGE_SIZE, statusParam),
   });
-
-  const total = data?.total ?? 0;
+  const total = raw.data?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  // 末页行被清空时钳回有效页(否则滞留空页且分页器已消失,无入口返回)
-  useEffect(() => {
-    if (page > pageCount) setPage(pageCount);
-  }, [page, pageCount]);
+  // 末页行被清空时钳回有效页(否则滞留空页且分页器已消失,无入口返回);
+  // 钳制页由补拉查询承载,原始键不随 total 变化,避免「键↔total」循环振荡
+  const effectivePage = Math.min(page, pageCount);
+  const clamped = effectivePage !== page;
+  const fixed = useQuery({
+    queryKey: ["tasks", tenant, effectivePage, statusParam],
+    queryFn: () => listTasks(effectivePage, PAGE_SIZE, statusParam),
+    enabled: clamped,
+  });
+  const data = clamped ? fixed.data : raw.data;
+  const isLoading = clamped ? fixed.isLoading : raw.isLoading;
+  const isError = clamped ? fixed.isError : raw.isError;
 
   const columns: DataViewColumn<TaskItem>[] = [
     {
@@ -80,7 +87,12 @@ export default function TasksPage() {
         actions={[{ label: "查看", onSelect: (r) => void navigate(`/tasks/${r.id}`) }]}
       />
       {total > PAGE_SIZE && (
-        <Pagination page={page} pageCount={pageCount} total={total} onPageChange={setPage} />
+        <Pagination
+          page={effectivePage}
+          pageCount={pageCount}
+          total={total}
+          onPageChange={setPage}
+        />
       )}
     </div>
   );

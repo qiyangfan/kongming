@@ -31,7 +31,11 @@ interface ChatSessionParams {
 }
 
 /** 订阅会话消息与冷启动建议，并驱动与流状态联动的副作用（删除收敛、取消闸、恢复回查、快照退位）。 */
-export function useChatSession(params: ChatSessionParams & { scroll: ChatScrollApi }) {
+export function useChatSession(
+  params: ChatSessionParams & {
+    scroll: Pick<ChatScrollApi, "viewportRef" | "followBottom" | "setFollowBottom">;
+  },
+) {
   const { sessionId, current, datasource, askError, stream, scroll } = params;
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -80,7 +84,7 @@ export function useChatSession(params: ChatSessionParams & { scroll: ChatScrollA
   useFollowBottom({
     viewportRef: scroll.viewportRef,
     followBottom: scroll.followBottom,
-    forceBottomRef: stream.forceBottomRef,
+    takeForceBottom: stream.takeForceBottom,
     deps: [messages.data, stream.streaming, scroll.followBottom, sessionId],
   });
 
@@ -97,10 +101,10 @@ export function useChatSession(params: ChatSessionParams & { scroll: ChatScrollA
 export function useForceBottomOnSessionChange(
   sessionId: string | undefined,
   stream: ChatStreamApi,
-  scroll: ChatScrollApi,
+  scroll: Pick<ChatScrollApi, "setFollowBottom">,
 ): void {
   useEffect(() => {
-    stream.forceBottomRef.current = true;
+    stream.markForceBottom();
     scroll.setFollowBottom(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
@@ -113,13 +117,9 @@ export function useForceBottomOnSessionChange(
  */
 function useContextReset({ sessionId, current, datasource, stream }: ChatSessionParams): void {
   useEffect(() => {
-    const selfNavigated = stream.selfNavigatedRef;
-    if (selfNavigated.current !== null && selfNavigated.current === sessionId) {
-      selfNavigated.current = null;
-      return; // 本流自己的导航:流已终止,呈现交给快照/历史
+    if (!stream.consumeSelfNavigated(sessionId)) {
+      stream.resetStream();
     }
-    selfNavigated.current = null;
-    stream.resetStream();
     // 只随上下文键触发；resetStream 内部的 ref/state 不参与判定
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, current, datasource]);

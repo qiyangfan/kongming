@@ -58,15 +58,14 @@ export function useChatScroll(): ChatScrollApi {
 export function useFollowBottom(follow: {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   followBottom: boolean;
-  forceBottomRef: React.RefObject<boolean>;
+  takeForceBottom: () => boolean;
   deps: unknown[];
 }): void {
-  const { viewportRef, followBottom, forceBottomRef, deps } = follow;
+  const { viewportRef, followBottom, takeForceBottom, deps } = follow;
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
-    const force = forceBottomRef.current;
-    forceBottomRef.current = false;
+    const force = takeForceBottom();
     if (!followBottom && !force) return;
     let inner = 0;
     const outer = requestAnimationFrame(() => {

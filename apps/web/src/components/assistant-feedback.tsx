@@ -1,6 +1,6 @@
 /* 问答卡片内的反馈行与指正弹窗；反馈写入后同步所有消息缓存。 */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, ThumbsDown, ThumbsUp } from "lucide-react";
 
@@ -138,28 +138,17 @@ export function FeedbackActions({ msg }: { msg: SessionMessageOut }) {
   );
 }
 
-/* 弹窗打开时按消息现值回填留言与 SQL；每次打开都重置「留言已触碰」标记。 */
-function useFeedbackDraft(
-  msg: SessionMessageOut,
-  open: boolean,
-): {
+/* 表单态由挂载点承载:每次打开(挂载)按消息现值初始化,留言触碰标记同步归零。 */
+function useFeedbackDraft(msg: SessionMessageOut): {
   comment: string;
   sql: string;
   commentTouched: boolean;
   setComment: (v: string) => void;
   setSql: (v: string) => void;
 } {
-  const [comment, setComment] = useState("");
-  const [sql, setSql] = useState("");
+  const [comment, setComment] = useState(msg.feedback_comment ?? "");
+  const [sql, setSql] = useState(msg.corrected_sql ?? msg.sql ?? "");
   const [commentTouched, setCommentTouched] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setComment(msg.feedback_comment ?? "");
-      setSql(msg.corrected_sql ?? msg.sql ?? "");
-      setCommentTouched(false);
-    }
-  }, [open, msg.feedback_comment, msg.corrected_sql, msg.sql]);
 
   function onComment(v: string): void {
     setComment(v);
@@ -183,14 +172,6 @@ function FeedbackDialog({
   onOpenChange: (open: boolean) => void;
   onSubmit: (comment: string | null, correctedSql: string) => Promise<void>;
 }) {
-  const draft = useFeedbackDraft(msg, open);
-
-  function handleSubmit(e: React.SubmitEvent<HTMLFormElement>): void {
-    e.preventDefault();
-    // comment 未触碰传 null=保持现值;触碰后按显式值(空串=清空)
-    void onSubmit(draft.commentTouched ? draft.comment : null, draft.sql);
-  }
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -200,41 +181,64 @@ function FeedbackDialog({
             留下指正,军师会记住——纠错 SQL 将作为同类问题的参考。
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-3" onSubmit={handleSubmit}>
-          <div className="space-y-1.5">
-            <label htmlFor="fb-comment" className="text-sm text-muted-foreground">
-              留言(可留空)
-            </label>
-            <Textarea
-              id="fb-comment"
-              value={draft.comment}
-              onChange={(e) => draft.setComment(e.target.value)}
-              placeholder="哪里不对?"
-              rows={2}
-              maxLength={500}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label htmlFor="fb-sql" className="text-sm text-muted-foreground">
-              正确的 SQL(清空即撤销纠错)
-            </label>
-            <Textarea
-              id="fb-sql"
-              value={draft.sql}
-              onChange={(e) => draft.setSql(e.target.value)}
-              rows={4}
-              maxLength={4000}
-              className="font-mono text-xs"
-            />
-          </div>
-          <DialogFooter>
-            <Button type="submit" disabled={busy}>
-              {busy && <Loader2 className="animate-spin" aria-hidden />}
-              提交指正
-            </Button>
-          </DialogFooter>
-        </form>
+        {/* 表单态挂在 Radix Content 子树内:关闭即卸载,每次打开以消息现值初始化 */}
+        {open && <FeedbackForm msg={msg} busy={busy} onSubmit={onSubmit} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function FeedbackForm({
+  msg,
+  busy,
+  onSubmit,
+}: {
+  msg: SessionMessageOut;
+  busy: boolean;
+  onSubmit: (comment: string | null, correctedSql: string) => Promise<void>;
+}) {
+  const draft = useFeedbackDraft(msg);
+
+  function handleSubmit(e: React.SubmitEvent<HTMLFormElement>): void {
+    e.preventDefault();
+    // comment 未触碰传 null=保持现值;触碰后按显式值(空串=清空)
+    void onSubmit(draft.commentTouched ? draft.comment : null, draft.sql);
+  }
+
+  return (
+    <form className="space-y-3" onSubmit={handleSubmit}>
+      <div className="space-y-1.5">
+        <label htmlFor="fb-comment" className="text-sm text-muted-foreground">
+          留言(可留空)
+        </label>
+        <Textarea
+          id="fb-comment"
+          value={draft.comment}
+          onChange={(e) => draft.setComment(e.target.value)}
+          placeholder="哪里不对?"
+          rows={2}
+          maxLength={500}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <label htmlFor="fb-sql" className="text-sm text-muted-foreground">
+          正确的 SQL(清空即撤销纠错)
+        </label>
+        <Textarea
+          id="fb-sql"
+          value={draft.sql}
+          onChange={(e) => draft.setSql(e.target.value)}
+          rows={4}
+          maxLength={4000}
+          className="font-mono text-xs"
+        />
+      </div>
+      <DialogFooter>
+        <Button type="submit" disabled={busy}>
+          {busy && <Loader2 className="animate-spin" aria-hidden />}
+          提交指正
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }

@@ -107,7 +107,7 @@ export default function ChartViewImpl({
   activeType,
   onActiveTypeChange,
 }: ChartViewProps) {
-  const palette = useMemo(chartPalette, []);
+  const palette = useMemo(() => chartPalette(), []);
   const axisColor = useMemo(() => cssVar("--muted-foreground"), []);
   const lineColor = useMemo(() => cssVar("--border"), []);
   const chartRef = useRef<EChart>(null);

@@ -1,6 +1,6 @@
 /* 记忆页的分区部件:团队记忆写入卡与偏好设置区(查看/编辑/单项清除/全部清空)。 */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, SlidersHorizontal, X } from "lucide-react";
 
@@ -128,10 +128,14 @@ function useTenantPrefs(tenantKey: string | null) {
   });
   const server: PrefsMap = prefs.data?.prefs ?? {};
 
-  // 草稿随服务端数据重置:切租户/读取成功/写回后回到服务端确认值
-  useEffect(() => {
-    setDraft(draftFromPrefs(prefs.data?.prefs ?? {}));
-  }, [prefs.data]);
+  // 草稿随服务端数据重置:切租户/读取成功/写回后回到服务端确认值。
+  // 渲染期比对数据引用(react-query structural sharing 保无关重渲染引用不变,
+  // 不误重置草稿)
+  const [draftSignal, setDraftSignal] = useState(prefs.data);
+  if (draftSignal !== prefs.data) {
+    setDraftSignal(prefs.data);
+    setDraft(draftFromPrefs(server));
+  }
 
   // setQueryData 放在请求链内:租户在触发时被闭包固化,不会写到新租户缓存
   const withCache = (p: Promise<{ prefs: PrefsMap }>) =>
