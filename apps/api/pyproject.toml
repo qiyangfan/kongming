@@ -22,7 +22,7 @@ dependencies = [
   "python-multipart>=0.0.32",
   "openpyxl>=3.1.5",
   "jsonschema>=4.23",         # 校验工具参数。
-  "liannu==2.0.0",            # 独立 Liannu 项目的本地工作区依赖。
+  "liannu==2.0.0",            # SQL 安全引擎(PyPI 正式来源)。
   "faster-whisper>=1.0",
   "mcp>=2.3,<3",              # adopt-mcp-sdk2:MCP 官方 SDK 2.x(双向协议载体;dev→prod 迁移)
   "httpx2>=2,<3",             # mcp 2.x 的 HTTP 栈,kongming/mcp/client.py 直接 import(直接导入须直接声明)
@@ -35,10 +35,6 @@ dependencies = [
 # av 19.0.1 已被官方撤回(解码内存破坏,19.0.2 修复);faster-whisper 传递依赖,约束收口不加直接依赖
 [tool.uv]
 constraint-dependencies = ["av>=19.0.2"]
-
-# 本地联调源；发布前改为 Liannu 的正式分发来源。
-[tool.uv.sources]
-liannu = { path = "../../../liannu", editable = true }
 
 [dependency-groups]
 dev = [

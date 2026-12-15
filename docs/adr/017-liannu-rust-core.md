@@ -114,6 +114,7 @@ liannu 的核心计算(深度预扫描、SQL 解析、防火墙三闸、schema �
   过滤可安全应用；返回给执行层的 SQL 和 `km_ds_N` 绑定参数继续由既有 SQLGlot
   改写器生成，以保持当前 SQL 文本和参数名契约。Agent 通过 `Engine.check` 做
   只读根预检；两端仍保留 builtin / shadow / primary 与 SQLGlot 回退。
-- 当前 `apps/api`、`apps/agent` 通过相对路径引用同工作区的 Liannu 2.0 checkout，
-  仅用于本地联调，不代表可独立安装或容器构建。Liannu 发布后另行切换分发来源，
-  并验证独立 checkout 与镜像构建。
+- 2026-12-15 起 `apps/api`、`apps/agent` 直接消费 PyPI 正式来源的 `liannu==2.0.0`
+  （wheel 安装），本地工作区路径依赖已移除；独立 checkout 安装已验证（独立 clone
+  后 `uv sync` 与契约测试通过）。仓库暂无应用级 Dockerfile，「容器构建」待容器化
+  立项时以 PyPI 来源自然满足。
