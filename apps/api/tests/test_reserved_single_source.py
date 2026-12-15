@@ -1,7 +1,5 @@
 """覆盖保留表清单共享、引擎判定和降级行为。"""
 
-from types import SimpleNamespace
-
 import pytest
 
 from kongming.sqlfw import firewall, guard
@@ -10,32 +8,31 @@ from kongming.sqlfw.firewall import check, check_reserved_tables
 # ============ 1.1 / 1.2 对象恒等(不是值相等) ============
 
 
-def test_reserved_constants_are_liannu_objects() -> None:
-    """api 防火墙与 liannu 引擎必须读到同一常量对象(第二处定义即红)。"""
-    from liannu import rules as liannu_rules
+def test_reserved_constants_are_policy_objects() -> None:
+    """防火墙规则与 Liannu 2.0 策略适配必须共用同一对象。"""
+    from kongming.sqlfw import liannu_policy
 
-    assert firewall.RESERVED_TABLE_PREFIXES is liannu_rules.RESERVED_TABLE_PREFIXES
-    assert firewall.RESERVED_TABLE_NAMES is liannu_rules.RESERVED_TABLE_NAMES
-    assert firewall.RESERVED_SCHEMA_NAMES is liannu_rules.RESERVED_SCHEMA_NAMES
-    assert firewall._READONLY_ROOTS is liannu_rules.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
-    assert firewall._FORBIDDEN_FUNCS is liannu_rules.FORBIDDEN_FUNCS  # pyright: ignore[reportPrivateUsage]
+    assert firewall.RESERVED_TABLE_PREFIXES is liannu_policy.RESERVED_TABLE_PREFIXES
+    assert firewall.RESERVED_TABLE_NAMES is liannu_policy.RESERVED_TABLE_NAMES
+    assert firewall.RESERVED_SCHEMA_NAMES is liannu_policy.RESERVED_SCHEMA_NAMES
+    assert firewall._READONLY_ROOTS is liannu_policy.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
+    assert firewall._FORBIDDEN_FUNCS is liannu_policy.FORBIDDEN_FUNCS  # pyright: ignore[reportPrivateUsage]
 
 
 def test_reserved_list_covers_skill_and_user_prefs() -> None:
-    from liannu import rules as liannu_rules
+    from kongming.sqlfw import liannu_policy
 
-    assert "skill_" in liannu_rules.RESERVED_TABLE_PREFIXES
-    assert "user_prefs" in liannu_rules.RESERVED_TABLE_NAMES
+    assert "skill_" in liannu_policy.RESERVED_TABLE_PREFIXES
+    assert "user_prefs" in liannu_policy.RESERVED_TABLE_NAMES
 
 
 def test_identity_assertion_has_teeth() -> None:
     """防回归:影子常量内容相等但不是同一对象时,恒等断言必须失败。"""
-    from liannu import rules as liannu_rules
+    from kongming.sqlfw import liannu_policy
 
-    # 注意:frozenset(已有 frozenset) 会返回同一对象,须走 list 强制新对象
-    shadow = frozenset(list(liannu_rules.RESERVED_TABLE_NAMES))
-    assert shadow == liannu_rules.RESERVED_TABLE_NAMES
-    assert shadow is not liannu_rules.RESERVED_TABLE_NAMES
+    shadow = frozenset(list(liannu_policy.RESERVED_TABLE_NAMES))
+    assert shadow == liannu_policy.RESERVED_TABLE_NAMES
+    assert shadow is not liannu_policy.RESERVED_TABLE_NAMES
 
 
 # ============ 1.3 / 1.4 三态拦截与防误伤 ============
@@ -89,21 +86,18 @@ def test_business_tables_not_falsely_blocked(mode: str) -> None:
 # ============ 1.5 引擎窄清单 → 降级 ============
 
 
-def test_narrow_engine_list_degrades_to_builtin() -> None:
-    """引擎导出的清单窄于权威即视为不可用:请求级降级 + ENGINE_FALLBACK。"""
-    from liannu import rules as liannu_rules
+def test_liannu_policy_keeps_kongming_lists_explicit() -> None:
+    from kongming.sqlfw.liannu_policy import firewall_policy_doc, reserved_policy_doc
 
-    # 构造「旧版引擎」:自检能过(冒烟 SQL 用不到 skill_/user_prefs),但清单窄
-    narrow = SimpleNamespace(
-        __version__="0.0.1-old",
-        RESERVED_TABLE_PREFIXES=("sys_", "chat_"),
-        RESERVED_TABLE_NAMES=frozenset({"alembic_version", "user_identities", "user_memory"}),
-        RESERVED_SCHEMA_NAMES=frozenset({"rag"}),
-        READONLY_ROOTS=liannu_rules.READONLY_ROOTS,
-        FORBIDDEN_FUNCS=liannu_rules.FORBIDDEN_FUNCS,
-    )
-
-    assert guard._reserved_lists_match(narrow) is False  # pyright: ignore[reportPrivateUsage]
-
-    # 宽清单(当前权威)自检通过
-    assert guard._reserved_lists_match(liannu_rules) is True  # pyright: ignore[reportPrivateUsage]
+    policy = firewall_policy_doc()
+    assert policy["use_dialect_defaults"] is False
+    assert not {
+        "reserved_table_prefixes",
+        "reserved_table_names",
+        "reserved_schemas",
+    }.intersection(policy)
+    assert set(policy["forbidden_functions"]) == set(firewall._FORBIDDEN_FUNCS)  # pyright: ignore[reportPrivateUsage]
+    reserved_policy = reserved_policy_doc()
+    assert set(reserved_policy["reserved_table_prefixes"]) == set(firewall.RESERVED_TABLE_PREFIXES)
+    assert set(reserved_policy["reserved_table_names"]) == set(firewall.RESERVED_TABLE_NAMES)
+    assert set(reserved_policy["reserved_schemas"]) == set(firewall.RESERVED_SCHEMA_NAMES)

@@ -1,10 +1,9 @@
-"""agent 面只读根与 liannu 单源恒等(禁止字面值拷贝)。"""
+"""Agent 的 SQLGlot 回退与 Liannu 2.0 只读根保持一致。"""
 
-from liannu.rules import READONLY_ROOTS
+from sqlglot import exp
 
 from kongming_agent import sqlguard
 
 
-def test_readonly_roots_is_liannu_object() -> None:
-    # 模块内 _READONLY_ROOTS 与公开导入同源(禁止第二处字面值)
-    assert sqlguard._READONLY_ROOTS is READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
+def test_readonly_roots_are_the_agent_fallback_set() -> None:
+    assert (exp.Select, exp.Union, exp.Subquery) == sqlguard._READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]

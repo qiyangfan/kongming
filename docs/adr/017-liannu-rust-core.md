@@ -1,4 +1,4 @@
-# ADR-017: liannu 引擎核心 Rust 化(PyO3 门面,Python 调用面不变)
+# ADR-017: Liannu Rust 核心与 Python 调用面
 
 日期: 2026-12-12
 状态: 已接受
@@ -103,3 +103,17 @@ liannu 的核心计算(深度预扫描、SQL 解析、防火墙三闸、schema �
   两消费方的内置权威路径继续直接依赖 sqlglot——「摆脱 sqlglot 供应链」
   不是本决策的效果,勿误记。
 - 本决策是包级决策,不动摇 ADR-001 的语言定案(业务后端仍是 Python 双进程)。
+
+## 修订记录
+
+- **2026-12-14：接入 Liannu 2.0。** API 与 Agent 从 `parse()` / 解析产物迁移到
+  可复用的 `Engine`、显式 `Policy` 与结构化报告；策略构造及报告映射由 Kongming
+  适配层负责。Liannu 2.0 不再提供 `liannu.rules` 常量模块，Kongming 保留对象、
+  schema 与危险函数清单集中在 API 的 `sqlfw/liannu_policy.py`。
+- API 将 `USER_EQ` / `DEPT_IN` 映射为 `Engine.guard` 过滤规格。guard 负责检查
+  过滤可安全应用；返回给执行层的 SQL 和 `km_ds_N` 绑定参数继续由既有 SQLGlot
+  改写器生成，以保持当前 SQL 文本和参数名契约。Agent 通过 `Engine.check` 做
+  只读根预检；两端仍保留 builtin / shadow / primary 与 SQLGlot 回退。
+- 当前 `apps/api`、`apps/agent` 通过相对路径引用同工作区的 Liannu 2.0 checkout，
+  仅用于本地联调，不代表可独立安装或容器构建。Liannu 发布后另行切换分发来源，
+  并验证独立 checkout 与镜像构建。

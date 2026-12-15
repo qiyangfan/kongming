@@ -6,11 +6,10 @@
 
 import logging
 from collections.abc import Generator
+from typing import Any
 
 import pytest
 import sqlglot
-from liannu.rules import READONLY_ROOTS
-from sqlglot import Expr
 
 from kongming_agent import sqlguard
 from kongming_agent.graph.state import ValidationResult
@@ -28,51 +27,59 @@ def _reset() -> Generator[None]:  # pyright: ignore[reportUnusedFunction]
     sqlguard.configure("builtin")
 
 
-class _FakeArtifact:
-    """假引擎产物:解析门三态 + 根语句访问(与 liannu.GuardArtifact 同构)。"""
+class _FakeEngine:
+    """假 Liannu 2.0 模块:按 SQL 返回报告或模拟检查失败。"""
+
+    __version__ = "2.0.0-fake"
 
     def __init__(
         self,
         *,
-        statements: list[Expr | None] | None = None,
-        parse_error: str | None = None,
-        depth_exceeded: bool = False,
-        depth_reason: str | None = None,
+        verdict_sql: str | None = None,
+        verdict: str = "BLOCKED",
+        boom: bool = False,
+        self_check_ok: bool = True,
     ) -> None:
-        self._statements = statements
-        self.parse_error = parse_error
-        self.depth_exceeded = depth_exceeded
-        self.depth_reason = depth_reason
-
-    def validate_roots(self) -> tuple[int, str | None, bool | None]:
-        roots = [st for st in (self._statements or []) if st is not None]
-        if not roots:
-            return 0, None, None
-        first = roots[0]
-        return len(roots), type(first).__name__, isinstance(first, READONLY_ROOTS)
-
-
-class _FakeEngine:
-    """假引擎模块:按给定 SQL 出产物(parse 期 boom 可编排)。"""
-
-    def __init__(self, *, parse_sql: str | None = None, boom: bool = False) -> None:
-        self._parse_sql = parse_sql
+        self._verdict_sql = verdict_sql
+        self._verdict = verdict
         self._boom = boom
+        self._self_check_ok = self_check_ok
 
-    def parse(self, sql: str, *, dialect: str = "postgres", max_depth: int = 32) -> _FakeArtifact:
+    def Engine(self, dialect: str) -> Any:
+        assert dialect == "postgres"
+        return self
+
+    def Policy(self, doc: dict[str, Any], *, dialect: str) -> dict[str, Any]:
+        assert dialect == "postgres"
+        return doc
+
+    def check(self, sql: str, policy: dict[str, Any]) -> dict[str, Any]:
         if self._boom:
             raise RuntimeError("engine boom")
-        target = self._parse_sql if self._parse_sql is not None else sql
-        return _FakeArtifact(statements=list(sqlglot.parse(target, dialect="postgres")))
+        target = self._verdict_sql if self._verdict_sql is not None else sql
+        statements = [
+            statement for statement in sqlglot.parse(target, dialect="postgres") if statement
+        ]
+        is_readonly = bool(statements) and all(
+            isinstance(statement, (sqlglot.exp.Select, sqlglot.exp.Union, sqlglot.exp.Subquery))
+            for statement in statements
+        )
+        verdict = "PASS" if is_readonly else self._verdict
+        return {
+            "verdict": verdict,
+            "code": "" if verdict == "PASS" else "BLOCKED_ROOT",
+            "reason": "" if verdict == "PASS" else "BLOCKED_ROOT: Delete",
+            "statement_count": len(statements),
+            "findings": [],
+        }
 
-    @staticmethod
-    def self_check() -> tuple[bool, str]:
-        return True, "0.0.0-fake"
+    def self_check(self) -> bool:
+        return self._self_check_ok
 
 
 def test_shadow_builtin_authoritative_on_mismatch() -> None:
     """引擎误判(把 GOOD 解析成 DELETE):影子模式判定不受影响,不一致计数。"""
-    sqlguard.configure("shadow", engine=_FakeEngine(parse_sql=BAD_ROOT))
+    sqlguard.configure("shadow", engine=_FakeEngine(verdict_sql=BAD_ROOT))
     before = sqlguard.snapshot_stats()
     r = sqlguard.validate(GOOD)
     assert r.passed
@@ -103,7 +110,7 @@ def test_lazy_engine_persists_after_startup_self_check() -> None:
 
 def test_primary_engine_parse_authoritative() -> None:
     """切主:引擎解析产物权威(本例引擎把 GOOD 判成写根 → 拦截)。"""
-    sqlguard.configure("primary", engine=_FakeEngine(parse_sql=BAD_ROOT))
+    sqlguard.configure("primary", engine=_FakeEngine(verdict_sql=BAD_ROOT))
     before = sqlguard.snapshot_stats()
     r = sqlguard.validate(GOOD)
     assert not r.passed
@@ -141,9 +148,8 @@ def test_invalid_mode_falls_to_builtin() -> None:
 
 def test_self_check_failure_downgrades(caplog: pytest.LogCaptureFixture) -> None:
     class _Sick(_FakeEngine):
-        @staticmethod
-        def self_check() -> tuple[bool, str]:  # type: ignore[misc]
-            return False, "boom"
+        def self_check(self) -> bool:
+            return False
 
     with caplog.at_level(logging.WARNING, logger="kongming_agent.sqlguard"):
         ok = sqlguard.startup_self_check("primary", engine=_Sick())

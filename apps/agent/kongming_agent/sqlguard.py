@@ -11,13 +11,13 @@ from collections.abc import Sequence
 from typing import Any, cast
 
 import sqlglot
-from liannu.rules import READONLY_ROOTS
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from kongming_agent.graph.state import ValidationResult
 
 log = logging.getLogger(__name__)
+_READONLY_ROOTS = (exp.Select, exp.Union, exp.Subquery)
 
 MODE_BUILTIN = "builtin"
 MODE_SHADOW = "shadow"
@@ -25,25 +25,52 @@ MODE_PRIMARY = "primary"
 _MODES = (MODE_BUILTIN, MODE_SHADOW, MODE_PRIMARY)
 DEFAULT_MODE = MODE_SHADOW
 
-# 只读根清单唯一定义在 liannu.rules(上方 import);公开 re-export 供恒等断言
-_READONLY_ROOTS = READONLY_ROOTS
-
 _lock = threading.Lock()
 _mode = DEFAULT_MODE
 _engine: object | None = None
+_client: _LiannuClient | None = None
 _engine_loaded = False
 _stats = {"shadow_total": 0, "mismatch_total": 0, "fallback_total": 0}
 
 
+class _LiannuClient:
+    """复用 Liannu 2.0 PostgreSQL 引擎与只读根策略。"""
+
+    def __init__(self, module: Any) -> None:
+        self.module = module
+        self.engine = module.Engine("postgres")
+        self.policy = module.Policy({"use_dialect_defaults": False}, dialect="postgres")
+
+    @property
+    def version(self) -> str:
+        return str(self.module.__version__)
+
+    def self_check(self) -> tuple[bool, str]:
+        """检查原生绑定和 Agent 只读策略。"""
+        if not self.module.self_check():
+            return False, "binding self-check failed"
+        report = self.engine.check("SELECT 1", self.policy)
+        if report.get("verdict") != "PASS":
+            return False, str(
+                report.get("reason") or report.get("code") or "policy smoke check failed"
+            )
+        return True, self.version
+
+    def check(self, sql: str) -> dict[str, Any]:
+        """按只读策略检查 Agent 生成的 SQL。"""
+        return cast("dict[str, Any]", self.engine.check(sql, self.policy))
+
+
 def configure(mode: str, engine: object | None = None) -> None:
     """设置预检模式(进程级;非法值安全回落 builtin)。"""
-    global _mode, _engine, _engine_loaded
+    global _mode, _engine, _client, _engine_loaded
     if mode not in _MODES:
         log.warning("SQLGUARD 非法模式 %r,回落 builtin", mode)
         mode = MODE_BUILTIN
     with _lock:
         _mode = mode
         _engine = engine
+        _client = None
         _engine_loaded = engine is not None
 
 
@@ -57,26 +84,26 @@ def snapshot_stats() -> dict[str, int]:
 
 
 def _load_engine() -> Any:
-    """惰性加载 liannu;缺失只告警一次,不阻断(validate 降级内置)。
-
-    加载成功须把模块存入 _engine:一次性标记只用于「缺失只告警一次」,
-    否则 startup 自检消费掉加载机会后,运行时会拿不到引擎而静默降级。
-    """
-    global _engine, _engine_loaded
-    if _engine is not None:
-        return _engine
-    if _engine_loaded:
+    """惰性加载 Liannu 2.0;缺失或策略初始化失败时由调用方降级。"""
+    global _engine, _client, _engine_loaded
+    if _client is not None:
+        return _client
+    if _engine_loaded and _engine is None:
         return None
-    _engine_loaded = True
     try:
-        import liannu
-    except ImportError as e:
+        if _engine is None:
+            import liannu
+
+            _engine = liannu
+        _client = _LiannuClient(_engine)
+        _engine_loaded = True
+    except Exception as e:  # noqa: BLE001
+        _engine = None
+        _engine_loaded = True
         log.warning("SQLGUARD 引擎不可用,validate 以内置路径运行: %s", e)
         return None
-    else:
-        log.info("SQLGUARD 引擎已加载 version=%s", liannu.__version__)
-        _engine = cast("object", liannu)
-        return _engine
+    log.info("SQLGUARD 引擎已加载 version=%s", _client.version)
+    return _client
 
 
 def startup_self_check(mode: str = DEFAULT_MODE, engine: object | None = None) -> bool:
@@ -118,8 +145,7 @@ def validate(sql: str) -> ValidationResult:
     if engine is None:
         return _builtin(sql)
     try:
-        artifact = engine.parse(sql)
-        engine_result = _from_artifact(artifact)
+        engine_result = _from_report(engine.check(sql))
     except Exception as e:  # noqa: BLE001
         with _lock:
             _stats["fallback_total"] += 1
@@ -151,29 +177,26 @@ def validate(sql: str) -> ValidationResult:
     return builtin_result
 
 
-def _from_artifact(artifact: Any) -> ValidationResult:
-    if getattr(artifact, "depth_exceeded", False):
-        reason = getattr(artifact, "depth_reason", None) or "DEPTH_EXCEEDED"
-        # 深嵌套受控拒绝:语法形态类,非权限问题 → 可重试
-        return ValidationResult(passed=False, reason=reason)
-    parse_error = getattr(artifact, "parse_error", None)
-    if parse_error is not None:
-        return ValidationResult(passed=False, reason=f"PARSE_ERROR: {parse_error}")
-    # 引擎产物不暴露 sqlglot 语句树(ADR-017):根语句经 validate_roots 访问
-    count, root_name, readonly = artifact.validate_roots()
-    if not count:
-        return ValidationResult(passed=False, reason="EMPTY_SQL")
-    if count > 1:
-        # LLM 输出形态问题,值得 selfheal 重试
+def _from_report(report: dict[str, Any]) -> ValidationResult:
+    """把 Liannu 2.0 三态报告映射为 Agent validate 结果。"""
+    code = report.get("code")
+    reason = str(report.get("reason") or code or "LIANNU_INVALID_REPORT")
+    count = report.get("statement_count")
+    if isinstance(count, int) and count > 1:
         return ValidationResult(passed=False, reason="MULTI_STATEMENT")
-    if not readonly:
-        # 写操作/DDL:权限类,prompt 已明令禁止,重试只会再犯——直接终态
+    if isinstance(count, int) and count == 0 and code not in {"PARSE_ERROR", "DEPTH_EXCEEDED"}:
+        return ValidationResult(passed=False, reason="EMPTY_SQL")
+    if code == "DEPTH_EXCEEDED":
+        return ValidationResult(passed=False, reason=reason)
+    if report.get("verdict") == "PASS":
+        return ValidationResult(passed=True)
+    if code == "PARSE_ERROR" or report.get("verdict") == "ERROR":
+        prefix = "PARSE_ERROR"
         return ValidationResult(
             passed=False,
-            permission_block=True,
-            reason=f"BLOCKED_ROOT: {root_name}",
+            reason=reason if reason.startswith(prefix) else f"{prefix}: {reason}",
         )
-    return ValidationResult(passed=True)
+    return ValidationResult(passed=False, permission_block=True, reason=reason)
 
 
 def _builtin(sql: str) -> ValidationResult:

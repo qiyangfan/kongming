@@ -1,17 +1,16 @@
-"""以 sqlglot AST 校验 Agent 生成的 PostgreSQL 查询,判定结果写入审计。
-规则单点在 `liannu.rules`;执行模式与引擎降级由 `guard.py` 管理。"""
+"""以 sqlglot AST 校验 PostgreSQL 查询;执行模式与引擎降级由 `guard.py` 管理。"""
 
-from liannu import rules as _rules
 from sqlglot import Expr, exp
 
+from kongming.sqlfw import liannu_policy as _policy
 from kongming.sqlfw.guard import parse_guarded
 
-# 清单唯一定义在 liannu.rules;此处显式 re-export(消费方引用面零改动)
-RESERVED_TABLE_PREFIXES = _rules.RESERVED_TABLE_PREFIXES
-RESERVED_TABLE_NAMES = _rules.RESERVED_TABLE_NAMES
-RESERVED_SCHEMA_NAMES = _rules.RESERVED_SCHEMA_NAMES
-_READONLY_ROOTS = _rules.READONLY_ROOTS
-_FORBIDDEN_FUNCS = _rules.FORBIDDEN_FUNCS
+# Kongming 策略由 liannu_policy 单点定义;此处维持现有消费方引用。
+RESERVED_TABLE_PREFIXES = _policy.RESERVED_TABLE_PREFIXES
+RESERVED_TABLE_NAMES = _policy.RESERVED_TABLE_NAMES
+RESERVED_SCHEMA_NAMES = _policy.RESERVED_SCHEMA_NAMES
+_READONLY_ROOTS = _policy.READONLY_ROOTS
+_FORBIDDEN_FUNCS = _policy.FORBIDDEN_FUNCS
 
 
 class Verdict:

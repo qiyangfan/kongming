@@ -1,9 +1,6 @@
-"""SQL 安全引擎接入测试:影子对拍/降级 fallback/深嵌套受控/单遍复用。
+"""SQL 安全引擎接入测试:影子对拍/降级 fallback/深嵌套受控/单遍复用。"""
 
-验证影子模式判定、降级、深嵌套和单遍解析行为。
-引擎以 duck-typing 假件注入(仅需 .passed/.reason 与
-liannu.Verdict 同构)。
-"""
+from __future__ import annotations
 
 import logging
 import uuid
@@ -26,64 +23,55 @@ class _FakeVerdict:
         self.reason = reason
 
 
-class _FakeArtifact:
-    """可编排判定的假引擎产物(duck-typing:仅引擎 Verdict 形态)。"""
-
-    def __init__(
-        self, sql: str, *, verdicts: dict[str, _FakeVerdict] | None = None, boom: bool = False
-    ) -> None:
-        self.sql = sql
-        self._verdicts = verdicts or {}
-        self._boom = boom
-
-    def check_firewall(self) -> _FakeVerdict:
-        if self._boom:
-            raise RuntimeError("engine boom")
-        return self._verdicts.get("check", _FakeVerdict(True))
-
-    def check_schema_scope(self, allowed: set[str]) -> _FakeVerdict:
-        if self._boom:
-            raise RuntimeError("engine boom")
-        return self._verdicts.get("scope", _FakeVerdict(True))
-
-    def check_reserved_tables(self) -> _FakeVerdict:
-        if self._boom:
-            raise RuntimeError("engine boom")
-        return self._verdicts.get("reserved", _FakeVerdict(True))
-
-    def main_table_ref(self) -> tuple[str, str | None] | None:
-        if self._boom:
-            raise RuntimeError("engine boom")
-        return ("customer", None)
-
-    def apply_scope_filter(
-        self, *, filter_type: str, column: str | None, values: list[object]
-    ) -> tuple[str, dict[str, object]]:
-        if self._boom:
-            raise RuntimeError("engine boom")
-        params = {f"km_ds_{i}": v for i, v in enumerate(values)}
-        return (f"-- engine {filter_type} {column}", params)
-
-
 class _FakeEngine:
-    """假引擎模块:按 SQL 前缀返回可编排产物。"""
+    """按 Liannu 2.0 模块与报告接口工作的假引擎。"""
 
-    __version__ = "0.0.0-fake"
+    __version__ = "2.0.0-fake"
 
     def __init__(
-        self, *, verdicts: dict[str, _FakeVerdict] | None = None, boom: bool = False
+        self,
+        *,
+        verdicts: dict[str, _FakeVerdict] | None = None,
+        boom: bool = False,
+        self_check_ok: bool = True,
     ) -> None:
         self._verdicts = verdicts
         self._boom = boom
-        self.parsed: list[str] = []
+        self._self_check_ok = self_check_ok
+        self.checked: list[tuple[str, dict[str, object]]] = []
 
-    def parse(self, sql: str, *, dialect: str = "postgres", max_depth: int = 32) -> _FakeArtifact:
-        self.parsed.append(sql)
-        return _FakeArtifact(sql, verdicts=self._verdicts, boom=self._boom)
+    def Engine(self, dialect: str) -> _FakeEngine:
+        assert dialect == "postgres"
+        return self
 
-    @staticmethod
-    def self_check() -> tuple[bool, str]:
-        return True, "0.0.0-fake"
+    def Policy(self, doc: dict[str, object], *, dialect: str) -> dict[str, object]:
+        assert dialect == "postgres"
+        return doc
+
+    def self_check(self) -> bool:
+        return self._self_check_ok
+
+    def check(self, sql: str, policy: dict[str, object]) -> dict[str, object]:
+        if self._boom:
+            raise RuntimeError("engine boom")
+        self.checked.append((sql, policy))
+        if "allowed_schemas" in policy:
+            key = "scope"
+        elif "reserved_table_names" in policy and "forbidden_functions" not in policy:
+            key = "reserved"
+        else:
+            key = "check"
+        verdict = (self._verdicts or {}).get(key, _FakeVerdict(True))
+        return {
+            "verdict": "PASS" if verdict.passed else "BLOCKED",
+            "reason": verdict.reason or "",
+        }
+
+    def guard(self, sql: str, filter_spec: str, policy: dict[str, object]) -> dict[str, object]:
+        if self._boom:
+            raise RuntimeError("engine boom")
+        count = int(filter_spec.rsplit(":", 1)[-1]) if ":in:" in filter_spec else 1
+        return {"status": "execute", "sql": sql, "params": [f"ds_{i}" for i in range(count)]}
 
 
 @pytest.fixture(autouse=True)
@@ -187,9 +175,7 @@ def test_primary_engine_parse_boom_falls_back(
     """引擎解析期抛异常:同样请求级降级,BAD 由内置兜底拦截而非异常逃逸成 500。"""
 
     class _ParseBoom(_FakeEngine):
-        def parse(
-            self, sql: str, *, dialect: str = "postgres", max_depth: int = 32
-        ) -> _FakeArtifact:
+        def check(self, sql: str, policy: dict[str, object]) -> dict[str, object]:
             raise RuntimeError("parse boom")
 
     guard.configure("primary", engine=_ParseBoom())
@@ -265,9 +251,8 @@ def test_self_check_failure_downgrades(caplog: pytest.LogCaptureFixture) -> None
     """引擎自检失败:告警降级内置,不阻断启动。"""
 
     class _SickEngine(_FakeEngine):
-        @staticmethod
-        def self_check() -> tuple[bool, str]:  # type: ignore[misc]
-            return False, "冒烟解析异常"
+        def __init__(self) -> None:
+            super().__init__(self_check_ok=False)
 
     guard.configure("primary", engine=_SickEngine())
     with caplog.at_level(logging.WARNING, logger="kongming.sqlfw.guard"):
