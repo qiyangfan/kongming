@@ -21,7 +21,7 @@ dev = [
   "pytest>=8.3",
   "pytest-cov>=7.0",
   "ruff>=0.9",
-  "pylint>=3.3",
+  "pylint>=4.2.0",
 ]
 
 # 覆盖率门禁(JaCoCo 同位):branch 模式 + fail_under 一票否决,阈值只升不降
