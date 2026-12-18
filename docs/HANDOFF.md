@@ -6,23 +6,35 @@
 
 ## 当前口径与现值
 
+### muniu 可选出口(本机当前)
+
+- 主模型 `qwen-plus` 与注册表同名条目指向 `http://127.0.0.1:8787/v1`,出口归因 `via=muniu`;其余注册表条目仍直连。
+- embedding 维持独立直连端点;原主 key 被显式固定为 `KM_AGENT_EMBEDDING_API_KEY`,避免主 key 切为网关 key 后破坏 embedding 回退。
+- 回滚快照位于本机 `~/.config/kongming/muniu-t5.2-rollback.json`(权限 `0600`)。
+- T5.2 评测闭环(2026-12-17):单轮宽松 101/102、严格 80/102、表命中 99/102、动态 4/4
+  (指纹 `45570e5e` 与 12-08 基线同指纹可比)——宽松/严格低于基线,按「不低于已登记
+  基线」口径 T5.2 未通过,待 owner 裁决(唯一宽松失败 `olist_016` FILTER,有采样
+  前科;详见 evals README 2026-12-17 注记);多轮 15/16 跨指纹不可比(基线 16/16 @
+  `13997606`)。计量对账零差异:评测时段 muniu `usage_logs` 与 `sys_llm_usage`
+  via=muniu 增量三维一致(1018 行/prompt +1,564,420/completion +79,661),
+  via=direct qwen-plus 增量 0,`via=muniu` 不生成计费/控制事件
+  (`llmusage/events.py` 仅 direct+SUCCESS 入队)。裁决前切换保持现状。
+- 评测栈配方:API 须加 `KM_CHAT_RATE_PER_MINUTE=0 KM_CHAT_QUOTA_DAILY_CALLS=0
+  KM_CHAT_QUOTA_MONTHLY_CALLS=0`(默认 20 次/分钟+日 500 次,批量评测会 429 雪崩);
+  跑批带 `-rA` 否则 `-q` 吞统计块;agent 用 `KM_AGENT_INTERNAL_TOKEN`,API/评测用
+  `KM_INTERNAL_TOKEN`,两值不同不能混。
+
 ### 门禁与工具
 
-- API 全量 2181 passed / 10 skipped(覆盖率 78.24%)、agent 全量 883 passed
-  (覆盖率 88.15%)、liannu 28 passed(覆盖率 82.22%);ruff/pyright/mypy/pylint/
+- API 全量 2198 passed / 10 skipped(覆盖率 78.57%)、agent 全量 886 passed
+  (覆盖率 88.10%)、liannu 18+29 passed(覆盖率 82.02%);ruff/pyright/mypy/pylint/
   import-linter/deptry 全绿;`openspec validate --all --strict` 全量通过(CLI 由 mise
   提供)。契约产物由 `make contracts` 产出并入库,改路由/模型后必跑(二次导出须零漂移)。
 - 用户端 257 单测 + 3 e2e、管理台 9 单测 + 4 e2e,以及死代码、重复代码、依赖审计、
-  许可、锁文件、compose、security-cov 各模块下限、gitleaks 均通过。
-  `make contracts-check` 使用 `git diff` 对比已记录版本,生成物正确但与已记录版本
-  不同时也会返回非零;判断生成漂移可重复生成并逐字节比较。`deps-audit` 的 `pnpm audit`
-  曾报 eslint 链两条告警(devDependencies 的
-  cross-spawn 高、minimatch 低),已用 `pnpm-workspace.yaml` overrides 收掉:cross-spawn
-  钉 7.1.2,minimatch 按依赖自身区间 `>=11.0.6 <=11.0.9` 钉 11.0.10(不影响 3.x/5.x/9.x
-  消费方),`eslint-plugin-sonarjs>minimatch` 同步;生产依赖 `--prod` 本来即干净。
-  pnpm 11 只认 `pnpm-workspace.yaml` 的 overrides,`package.json` 里的 `pnpm.overrides`
-  会被静默忽略;且默认有发布冷静期,最新补丁版不显式 override 解析不到。
-- `compose-check` 用的 podman 在 `/opt/podman/bin`,不在默认 PATH,需补上再跑。
+  许可、锁文件、compose、security-cov 各模块下限、gitleaks 均通过。生产依赖
+  `--prod` 本来即干净。
+- `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
+  OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
 - liannu 引擎核心为 Rust 原生扩展(ADR-017,maturin + PyO3,sqlparser-rs):开发机
   需 cargo ≥1.85 在 PATH(`uv sync` 构建扩展;本机已装 1.98.1)。原生扩展与
   Rust 源码在 `packages/liannu/src`,Python 包是薄门面,常量唯一定义处仍在
@@ -39,6 +51,14 @@
   python 3.13,全局钉 openspec 2)。坑:非交互 shell 若 PATH 里没有
   `~/.local/share/mise/shims`,`make contracts-check`/`lint-config`/`dead-code`
   会误报 pnpm 缺失、spec-check 误判 openspec 未安装而跳过;先补 shims 再跑。
+- `deps-audit` 的 `pnpm audit` 通告统一用 `pnpm-workspace.yaml` overrides 收口
+  (区间键限定,不影响健康消费方):cross-spawn 钉 7.1.2,minimatch 11.x 钉 11.0.10,
+  vite 8.3.0–8.3.6 钉 8.3.7(GHSA-p4f5-76q4-ffq7),semver <7.8.6 钉 7.8.6
+  (GHSA-rfgr-cjwv-66j6);orjson 3.13.0 豁免见 Makefile 注释。pnpm 11 只认
+  `pnpm-workspace.yaml` 的 overrides,`package.json` 里的 `pnpm.overrides`
+  会被静默忽略;且默认有发布冷静期,最新补丁版不显式 override 解析不到。
+- `lint-config` 的 yamllint 扫仓库根全部 YAML:浏览器工具的 `.playwright-mcp/`
+  页面快照目录已在 `.yamllint.yml` ignore,再出现同类工具残留目录照此加。
 - 结构门禁走 pylint 默认阈值:模块 1000 行、类公有方法 20、局部变量 15、返回 6、
   语句 50。超限要拆模块或抽函数,不要用 disable 绕过(`rag/router.py` 因此拆出
   `doc_paging.py` 与 `doc_upload.py`)。
@@ -187,6 +207,12 @@
 
 ## 常见坑与可复现配方
 
+- 契约门禁与容器 CLI(2026-12-18):`contracts-check` 已改「快照→按源码重生成→与快照
+  比对」口径——合法的 OpenAPI+类型配套改动在未暂存时不再被 `git diff` 误报(同 muniu
+  web-check),改路由后仍须 `make contracts` 并配套提交;容器命令参数化
+  `CONTAINER_CLI ?= docker`,本机 docker CLI 默认 context 已切 **OrbStack**(env-* 环境栈
+  实际宿主,9000 端口归它),podman CLI 本机不存在。`make check` 全量 EXIT=0
+  (openspec strict 63/63);api/agent Pyright 0 错误,12-17 记录的「未改动文件报错」不复现。
 - 评测栈:`/tmp/km-fix` 下的启动脚本已被系统清掉(2026-12-08 核实);现役
   18010/18011 进程用手动方式重启到当前代码:旧进程 `ps eww <pid>` 导出环境
   (多行 PEM 会按行截断,JWT 密钥对直接 `openssl genpkey` 新生成,令牌自签自验
