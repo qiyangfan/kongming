@@ -1,5 +1,11 @@
 version: 2
 updates:
+  # npm 生态必须指仓库根:pnpm workspace 与 pnpm-lock.yaml 都在根,
+  # 指子目录(apps/web)会因找不到锁文件而静默失败
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
   - package-ecosystem: uv
     directory: /apps/api
     schedule:
@@ -12,15 +18,15 @@ updates:
     directory: /packages/liannu
     schedule:
       interval: weekly
-  - package-ecosystem: npm
-    directory: /apps/web
-    schedule:
-      interval: weekly
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
   - package-ecosystem: docker
+    directory: /infra
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
     directory: /infra
     schedule:
       interval: weekly
