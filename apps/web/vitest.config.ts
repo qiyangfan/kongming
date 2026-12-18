@@ -9,9 +9,28 @@ const WEB_SRC = fileURLToPath(new URL("./src", import.meta.url));
 export default defineConfig({
   root: REPO_ROOT,
   resolve: {
-    alias: {
-      "@": WEB_SRC,
-    },
+    alias: [
+      {
+        find: "@/components/empty-state",
+        replacement: fileURLToPath(
+          new URL("../../packages/ui/src/empty-state.tsx", import.meta.url),
+        ),
+      },
+      {
+        find: "@/components/ui",
+        replacement: fileURLToPath(new URL("../../packages/ui/src", import.meta.url)),
+      },
+      {
+        find: "@/lib/utils",
+        replacement: fileURLToPath(
+          new URL("../../packages/api-client/src/utils.ts", import.meta.url),
+        ),
+      },
+      {
+        find: "@",
+        replacement: WEB_SRC,
+      },
+    ],
   },
   test: {
     environment: "node",

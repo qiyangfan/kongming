@@ -102,10 +102,28 @@ export default defineConfig({
     adminRedirectPlugin(),
   ],
   resolve: {
-    alias: {
-      // ESM 没有 __dirname；从 import.meta.url 解析项目路径。
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
-    },
+    alias: [
+      {
+        find: "@/components/empty-state",
+        replacement: fileURLToPath(
+          new URL("../../packages/ui/src/empty-state.tsx", import.meta.url),
+        ),
+      },
+      {
+        find: "@/components/ui",
+        replacement: fileURLToPath(new URL("../../packages/ui/src", import.meta.url)),
+      },
+      {
+        find: "@/lib/utils",
+        replacement: fileURLToPath(
+          new URL("../../packages/api-client/src/utils.ts", import.meta.url),
+        ),
+      },
+      {
+        find: "@",
+        replacement: fileURLToPath(new URL("./src", import.meta.url)),
+      },
+    ],
   },
   server: {
     port: 5173,

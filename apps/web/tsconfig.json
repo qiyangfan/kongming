@@ -16,6 +16,9 @@
     "moduleDetection": "force",
     "noEmit": true,
     "paths": {
+      "@/components/empty-state": ["../../packages/ui/src/empty-state.tsx"],
+      "@/components/ui/*": ["../../packages/ui/src/*"],
+      "@/lib/utils": ["../../packages/api-client/src/utils.ts"],
       "@/*": ["./src/*"]
     },
     "exactOptionalPropertyTypes": true,
