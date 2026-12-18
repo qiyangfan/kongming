@@ -7,21 +7,17 @@ packages:
 allowBuilds:
   esbuild: true
 
+minimumReleaseAgeExclude:
+  - '@isaacs/nonrecursive-glob-match@1.1.8'
+  - minimatch@11.0.18
+
 overrides:
   "@redocly/openapi-core>js-yaml": 4.3.2
-  # GHSA-g3hv-75wg-m249 固定到 11.0.1 后新增长通配符编译告警
   # GHSA-cf2h-pxjq-68xw(11.0.0-11.0.6)、GHSA-3924-r96c-gp9w(11.0.6-11.0.9):
-  # eslint 链的 11.x 统一固定到已修复的 11.0.10;按依赖自身版本区间限定,
-  # 不影响仍用 3.x/5.x/9.x 的消费方(eslint-plugin-jsx-a11y、@redocly、glob)
-  "minimatch@>=11.0.6 <=11.0.9": 11.0.10
-  # sonarjs 自身声明 ^10.2.6,区间键不覆盖,保留父包限定并同步到已修复版本
-  "eslint-plugin-sonarjs>minimatch": 11.0.10
+  # 只把漏洞区间升到已修复线,不影响 3.x/5.x/9.x 与 11.x 健康消费方的自然升级
+  "minimatch@>=11.0.6 <=11.0.9": 11.0.18
+  # sonarjs 自身声明 ^10.2.6 而 10.x 无修复版,父包限定跨 major 升到 11.x 已修复线
+  "eslint-plugin-sonarjs>minimatch": 11.0.18
   # GHSA-ghv9-86vm-4v8m(<=7.0.6)、GHSA-w3gc-668g-rf8f(<=7.1.0):
-  # eslint 传递依赖,固定到已修复的 7.1.2
-  "cross-spawn": 7.1.2
-  # GHSA-p4f5-76q4-ffq7(8.3.0–8.3.6): vite dev server 远程代码执行,
-  # 统一固定到已修复的 8.3.7(direct 声明 ^8.0.0 不变,仅收敛漏洞区间)
-  "vite@>=8.3.0 <8.3.7": 8.3.7
-  # GHSA-rfgr-cjwv-66j6(7.0.0–7.8.5): semver range 解析 ReDoS,
-  # eslint 链传递依赖,按依赖自身版本区间限定到已修复的 7.8.6
-  "semver@>=7.0.0 <7.8.6": 7.8.6
+  # 只收窄 7.x 漏洞区间;裸键会连 8.x 消费方一起冻结,不得再用裸键
+  "cross-spawn@>=7.0.0 <7.1.2": 7.1.2

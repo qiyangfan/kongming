@@ -51,12 +51,17 @@
   python 3.13,全局钉 openspec 2)。坑:非交互 shell 若 PATH 里没有
   `~/.local/share/mise/shims`,`make contracts-check`/`lint-config`/`dead-code`
   会误报 pnpm 缺失、spec-check 误判 openspec 未安装而跳过;先补 shims 再跑。
-- `deps-audit` 的 `pnpm audit` 通告统一用 `pnpm-workspace.yaml` overrides 收口
-  (区间键限定,不影响健康消费方):cross-spawn 钉 7.1.2,minimatch 11.x 钉 11.0.10,
-  vite 8.3.0–8.3.6 钉 8.3.7(GHSA-p4f5-76q4-ffq7),semver <7.8.6 钉 7.8.6
-  (GHSA-rfgr-cjwv-66j6);orjson 3.13.0 豁免见 Makefile 注释。pnpm 11 只认
+- 依赖通告处置口径=能升级就升级,不堆豁免:`pnpm audit` 现为 0 通告(vite 自然升
+  8.4.4、semver 自然落 7.8.6,两者 override 已删);`pnpm-workspace.yaml` overrides
+  只保留漏洞区间键升级(minimatch 11.x 漏洞带→11.0.18、cross-spawn 7.x 漏洞带→
+  7.1.2)与跨 major 修复线(sonarjs 的 minimatch ^10→11.x,10.x 无修复版);
+  禁用裸键 override——会把健康 major 一起冻结(cross-spawn 已有 8.x)。orjson
+  3.13.0 四条 PYSEC 为唯一豁免:PyPI 最新版即漏洞版本身、OSV 四条均无 fixed
+  (上游无修复版;agent 无直接使用),修复版发布后移除豁免。pnpm 11 只认
   `pnpm-workspace.yaml` 的 overrides,`package.json` 里的 `pnpm.overrides`
-  会被静默忽略;且默认有发布冷静期,最新补丁版不显式 override 解析不到。
+  会被静默忽略;发布冷静期放行的新版本由 pnpm 自写的 `minimumReleaseAgeExclude`
+  登记。Dependabot 已开(weekly,uv×3 + npm + actions + docker + compose):
+  npm 生态目录必须指仓库根(pnpm workspace 锁文件在根),指子目录静默失败。
 - `lint-config` 的 yamllint 扫仓库根全部 YAML:浏览器工具的 `.playwright-mcp/`
   页面快照目录已在 `.yamllint.yml` ignore,再出现同类工具残留目录照此加。
 - 结构门禁走 pylint 默认阈值:模块 1000 行、类公有方法 20、局部变量 15、返回 6、
