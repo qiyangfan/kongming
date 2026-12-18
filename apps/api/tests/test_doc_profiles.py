@@ -1,6 +1,8 @@
 # pyright: reportPrivateUsage=false
 """文档画像与实体链接:纯函数选择/合并口径 + 上传落库/级联/计划返回。"""
 
+from typing import cast
+
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +25,140 @@ DOC = """# Service
 
 Service 为 Pod 更新 [EndpointSlice](/docs/endpoint-slices/)。
 """.encode()
+
+
+class _GraphFallbackRepo:
+    def __init__(self) -> None:
+        """建立图回退测试使用的父块与失败开关。"""
+        self.graph_parents: dict[str, dict[str, object]] = {
+            "graph-a": {
+                "id": "p-a",
+                "document_id": "graph-a",
+                "content": "satellite handles blue green payload",
+            },
+            "graph-b": {
+                "id": "p-b",
+                "document_id": "graph-b",
+                "content": "satellite handles blue green item",
+            },
+            "graph-z": {
+                "id": "p-z",
+                "document_id": "graph-z",
+                "content": "satellite handles blue green payload",
+            },
+        }
+        self.fail_graph_parent_read = False
+        self.graph_parent_reads: list[list[str]] = []
+        self.graph_links: list[dict[str, object]] = [
+            {"target_title": "Graph A", "target_key": "grapha"},
+            {"target_title": "Graph B", "target_key": "graphb"},
+            {"target_title": "Graph Z", "target_key": "graphz"},
+        ]
+
+    async def fetch_parents(
+        self, *, tenant_id: str, parent_ids: list[str]
+    ) -> list[dict[str, object]]:
+        """返回初始命中的服务父块。"""
+        return [{"id": "p-service", "document_id": "service"}]
+
+    async def parents_for_documents(
+        self, *, tenant_id: str, document_ids: list[str]
+    ) -> list[dict[str, object]]:
+        """按目标文档返回父块,并可模拟图候选读取失败。"""
+        if any(doc_id.startswith("graph-") for doc_id in document_ids):
+            self.graph_parent_reads.append(document_ids)
+        if self.fail_graph_parent_read and any(
+            doc_id.startswith("graph-") for doc_id in document_ids
+        ):
+            raise RuntimeError("db down")
+        rows: list[dict[str, object]] = [
+            {
+                "id": "p-service-target",
+                "document_id": "service",
+                "content": "service manual guidance",
+            },
+            {"id": "p-weak", "document_id": "weak", "content": "weak profile guidance"},
+        ]
+        rows.extend(
+            self.graph_parents[doc_id] for doc_id in document_ids if doc_id in self.graph_parents
+        )
+        return [row for row in rows if row["document_id"] in document_ids]
+
+    async def profile_aliases(
+        self, *, tenant_id: str, datasource_key: str
+    ) -> list[dict[str, object]]:
+        """返回当前数据源中的服务、画像与图候选别名。"""
+        return [
+            {"document_id": "service", "title": "Service manual", "alias_keys": ["service"]},
+            {"document_id": "weak", "title": "Weak profile", "alias_keys": ["weakprofile"]},
+            {"document_id": "graph-a", "title": "Graph A", "alias_keys": ["grapha"]},
+            {"document_id": "graph-b", "title": "Graph B", "alias_keys": ["graphb"]},
+            {"document_id": "graph-z", "title": "Graph Z", "alias_keys": ["graphz"]},
+        ]
+
+    async def profile_candidates(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        vector: list[float],
+        limit: int,
+    ) -> list[dict[str, object]]:
+        """按子句向量返回弱画像候选。"""
+        score = 0.9 if vector == [0.1] else 0.6
+        return [
+            {
+                "document_id": "weak",
+                "title": "Weak profile",
+                "alias_keys": ["weakprofile"],
+                "score": score,
+            }
+        ]
+
+    async def recall_parents_vector_in_documents(
+        self, **_kwargs: object
+    ) -> list[dict[str, object]]:
+        """模拟没有向量补充命中。"""
+        return []
+
+    async def links_for_documents(
+        self, *, tenant_id: str, datasource_key: str, document_ids: list[str]
+    ) -> list[dict[str, object]]:
+        """返回两个同分最高候选和一个低分候选。"""
+        return self.graph_links
+
+
+class _GraphFallbackEmbedder:
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        """为锚定查询返回测试向量。"""
+        return [[0.3] for _ in texts]
+
+
+async def _run_graph_fallback(
+    repo: _GraphFallbackRepo,
+) -> tuple[list[str], dict[str, object] | None]:
+    """运行固定问句以核对图回退的不同结果。"""
+    from kongming.rag.documents_link_resolution import apply_entity_links
+
+    return await apply_entity_links(
+        repo,  # type: ignore[arg-type]
+        _GraphFallbackEmbedder(),  # type: ignore[arg-type]
+        tenant_id="t",
+        datasource_key="default",
+        clauses=["Service overview?", "Which satellite handles blue green payload?"],
+        clause_vectors=[[0.1], [0.2]],
+        parent_ids=["p-service"],
+        top_k=5,
+    )
+
+
+def _plan_clause(plan: dict[str, object] | None, index: int) -> dict[str, object]:
+    """读取并校验指定子句的检索计划。"""
+    assert plan is not None
+    clauses = cast("list[object]", plan["clauses"])
+    clause: object = clauses[index]
+    assert isinstance(clause, dict)
+    return cast("dict[str, object]", clause)
 
 
 def test_profile_payload_uses_title_aliases_only() -> None:
@@ -247,7 +383,7 @@ async def test_profile_backfill_failure_skipped() -> None:
 
 
 async def test_entity_link_failure_returns_original_sequence() -> None:
-    from kongming.rag.documents_service import _apply_entity_links
+    from kongming.rag.documents_link_resolution import apply_entity_links
 
     class _Repo:
         async def fetch_parents(self, **_kw: object) -> list[dict[str, object]]:
@@ -258,7 +394,7 @@ async def test_entity_link_failure_returns_original_sequence() -> None:
             raise AssertionError("不应走到向量化")
 
     # 链接异常与"无链接"成功路径同形态:原序返回、无计划
-    ids, plan = await _apply_entity_links(
+    ids, plan = await apply_entity_links(
         _Repo(),  # type: ignore[arg-type]
         _Embedder(),  # type: ignore[arg-type]
         tenant_id="t",
@@ -273,7 +409,7 @@ async def test_entity_link_failure_returns_original_sequence() -> None:
 
 
 async def test_entity_link_applies_target_parent() -> None:
-    from kongming.rag.documents_service import _apply_entity_links
+    from kongming.rag.documents_link_resolution import apply_entity_links
 
     class _Repo:
         async def fetch_parents(self, *, tenant_id: str, parent_ids: list[str]):
@@ -305,7 +441,7 @@ async def test_entity_link_applies_target_parent() -> None:
         async def embed(self, texts: list[str]) -> list[list[float]]:
             return [[0.1] for _ in texts]
 
-    ids, plan = await _apply_entity_links(
+    ids, plan = await apply_entity_links(
         _Repo(),  # type: ignore[arg-type]
         _Embedder(),  # type: ignore[arg-type]
         tenant_id="t",
@@ -323,7 +459,7 @@ async def test_entity_link_applies_target_parent() -> None:
 
 
 async def test_entity_link_appends_profile_anchor() -> None:
-    from kongming.rag.documents_service import _apply_entity_links
+    from kongming.rag.documents_link_resolution import apply_entity_links
 
     parent_ids = ["p1"]
 
@@ -359,7 +495,7 @@ async def test_entity_link_appends_profile_anchor() -> None:
         async def embed(self, texts: list[str]) -> list[list[float]]:
             return [[0.1] for _ in texts]
 
-    ids, plan = await _apply_entity_links(
+    ids, plan = await apply_entity_links(
         _Repo(),  # type: ignore[arg-type]
         _Embedder(),  # type: ignore[arg-type]
         tenant_id="t",
@@ -374,6 +510,56 @@ async def test_entity_link_appends_profile_anchor() -> None:
     clauses = plan["clauses"]
     assert isinstance(clauses, list)
     assert clauses[0]["applied"] is True  # type: ignore[index]
+
+
+async def test_entity_link_graph_fallback_ranks_candidates_and_resolves_ties() -> None:
+    """图回退选择词面最高候选,同分时保持文档标识决胜规则。"""
+    repo = _GraphFallbackRepo()
+    ids, plan = await _run_graph_fallback(repo)
+    assert ids == ["p-service", "p-z"]
+    assert repo.graph_parent_reads == [["graph-a", "graph-b", "graph-z"]]
+    assert plan is not None
+    graph_clause = _plan_clause(plan, 1)
+    assert graph_clause["document_id"] == "graph-z"
+    assert graph_clause["source"] == "graph"
+    assert graph_clause["applied"] is True
+    assert plan["rewritten_queries"] == [
+        "Service overview? Service manual",
+        "Which satellite handles blue green payload? Weak profile",
+    ]
+
+
+async def test_entity_link_graph_fallback_without_parent_keeps_original_sequence() -> None:
+    """图目标没有父块时保留原父块序并标记链接未应用。"""
+    repo = _GraphFallbackRepo()
+    repo.graph_parents = {}
+    ids, plan = await _run_graph_fallback(repo)
+    assert ids == ["p-service"]
+    unresolved_clause = _plan_clause(plan, 1)
+    assert unresolved_clause["source"] == "profile"
+    assert unresolved_clause["applied"] is False
+
+
+async def test_entity_link_graph_fallback_read_error_returns_original_sequence() -> None:
+    """图候选父块读取异常时返回原父块序且不返回计划。"""
+    repo = _GraphFallbackRepo()
+    repo.fail_graph_parent_read = True
+    ids, plan = await _run_graph_fallback(repo)
+    assert ids == ["p-service"]
+    assert plan is None
+    assert repo.graph_parent_reads == [["graph-a", "graph-b", "graph-z"]]
+
+
+async def test_entity_link_graph_fallback_without_candidates_skips_parent_read() -> None:
+    """链接图没有可解析目标时不额外读取父块。"""
+    repo = _GraphFallbackRepo()
+    repo.graph_links = []
+    ids, plan = await _run_graph_fallback(repo)
+    assert ids == ["p-service"]
+    assert repo.graph_parent_reads == []
+    unresolved_clause = _plan_clause(plan, 1)
+    assert unresolved_clause["source"] == "profile"
+    assert unresolved_clause["applied"] is False
 
 
 def test_mentions_target_not_truncated_at_512() -> None:

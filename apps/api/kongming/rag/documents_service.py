@@ -13,22 +13,15 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
 from kongming.config import get_settings
 from kongming.rag.chunker import chunk_document, index_text
 from kongming.rag.doc_links import normalize_link_key, normalize_match_text
+from kongming.rag.documents_link_resolution import apply_entity_links as _apply_entity_links
 from kongming.rag.documents_linker import (
-    MAX_LINKS,
-    ClauseLink,
-    ProfileAlias,
-    ProfileHit,
-    lexical_parent_scores,
-    mentions_target,
-    merge_link_parent_ids,
-    select_links,
     title_aliases,
 )
 from kongming.rag.documents_multihop import (
@@ -98,7 +91,6 @@ _DEFAULT_LIMITS = RecallLimits()
 _ENTITY_GRAPH_LIMITS = EntityGraphLimits()
 _EMBED_BATCH = 64  # agent /internal/embedding 单批上限(超限 422 静默死)
 _PROFILE_CHARS = 800  # 画像只取文档名+首父块,控制一次额外 embedding 的输入体量
-_PROFILE_TOP_K = 3  # 每子句画像候选数;目标选择只取最高分
 
 
 def build_profile_payload(
@@ -221,13 +213,6 @@ def build_entity_graph_state(
         reason=reason,
         coverage=merged,
     )
-
-
-def _alias_keys(value: object) -> tuple[str, ...]:
-    """画像行的 text[] 别名 → 字符串元组;缺失/畸形按空集。"""
-    if not isinstance(value, list):
-        return ()
-    return tuple(str(item) for item in cast("list[object]", value))
 
 
 def _title_subject_seed(content: str | None) -> str:
@@ -1433,234 +1418,6 @@ async def _original_parent_ids(
             id_to_parent,
         )
     return fallback, fused, id_to_parent
-
-
-async def _apply_entity_links(  # noqa: C901, PLR0912, PLR0915  # 候选/补检/计划单点编排
-    repo: SqlDocumentRepo,
-    embedder: EmbeddingPort,
-    *,
-    tenant_id: str,
-    datasource_key: str,
-    clauses: list[str],
-    clause_vectors: list[list[float] | None],
-    parent_ids: list[str],
-    top_k: int,
-) -> tuple[list[str], dict[str, object] | None]:
-    """子句实体链接 → 目标文档补充父块 → 检索计划;任何异常回退原序。"""
-    # pylint: disable=too-many-locals,too-many-statements  # 候选/补检/计划单点编排
-    plan: dict[str, object] = {"clauses": [], "rewritten_queries": []}
-    try:
-        parents = await repo.fetch_parents(tenant_id=tenant_id, parent_ids=parent_ids)
-        covered = {str(p["document_id"]) for p in parents if p.get("document_id")}
-        alias_rows = await repo.profile_aliases(tenant_id=tenant_id, datasource_key=datasource_key)
-        aliases = [
-            ProfileAlias(
-                document_id=str(row["document_id"]),
-                title=str(row["title"]),
-                alias_keys=_alias_keys(row.get("alias_keys")),
-            )
-            for row in alias_rows
-        ]
-        alias_map: dict[str, str] = {}
-        alias_titles: dict[str, str] = {}
-        for alias in aliases:
-            alias_titles.setdefault(alias.document_id, alias.title)
-            for key in (*alias.alias_keys, normalize_link_key(alias.title)):
-                if key:
-                    alias_map.setdefault(key, alias.document_id)
-        hits_by_clause: dict[int, list[ProfileHit]] = {}
-        for index, vector in enumerate(clause_vectors):
-            if vector is None:
-                continue
-            try:
-                rows = await repo.profile_candidates(
-                    tenant_id=tenant_id,
-                    datasource_key=datasource_key,
-                    vector=vector,
-                    limit=_PROFILE_TOP_K,
-                )
-            except Exception:
-                log.warning("文档画像候选查询失败(该子句跳过)", exc_info=True)
-                continue
-            hits_by_clause[index] = [
-                ProfileHit(
-                    document_id=str(row["document_id"]),
-                    title=str(row["title"]),
-                    alias_keys=_alias_keys(row.get("alias_keys")),
-                    score=float(row["score"]),
-                )
-                for row in rows
-            ]
-        links = select_links(
-            clauses=clauses,
-            aliases=aliases,
-            profile_hits=hits_by_clause,
-            covered_documents=covered,
-        )
-        link_parents: list[str] = []
-        applied: set[str] = set()
-        rewritten: list[str] = []
-        overrides: dict[int, ClauseLink] = {}
-        ordered = [link for link in links if link.source != "context"]
-        ordered += [link for link in links if link.source == "context"]
-        active_links = ordered[:MAX_LINKS]
-        link_docs = list(dict.fromkeys(link.document_id for link in active_links))
-        parent_rows = await repo.parents_for_documents(tenant_id=tenant_id, document_ids=link_docs)
-        by_document: dict[str, list[tuple[str, str]]] = {}
-        for row in parent_rows:
-            by_document.setdefault(str(row["document_id"]), []).append(
-                (str(row["id"]), str(row["content"]))
-            )
-        pronoun_targets = {link.document_id for link in links if link.source == "pronoun"}
-        for link_pos, link in enumerate(active_links):
-            candidates = by_document.get(link.document_id, [])
-            if not candidates:
-                continue
-            phrase = lexical_parent_scores(link.text, candidates)
-            phrase_map = dict(phrase)
-            pid = ""
-            # 画像答案实体被后续代词消费时,把“提及该实体”的兄弟候选并入证据包;
-            # 两个候选都在同一文档内时保留多个,避免把真正桥接段落在二选一里丢掉。
-            if (
-                link.secondary_document_id
-                and link.secondary_source != "exact"
-                and link.secondary_document_id in pronoun_targets
-            ):
-                keys = [link.secondary_target_key, normalize_link_key(link.secondary_title)]
-                mentions = [
-                    (parent_id, content)
-                    for parent_id, content in candidates
-                    if mentions_target(content, *keys)
-                ]
-                if mentions:
-                    # 稳定排序:同分保留目标文档内 seq 顺序
-                    ranked = sorted(mentions, key=lambda item: -phrase_map.get(item[0], 0.0))
-                    for parent_id, _content in ranked[:2]:
-                        if parent_id not in parent_ids and parent_id not in link_parents:
-                            link_parents.append(parent_id)
-                    # 证据属于二级目标;plan 只投影主目标,不把它记为主目标 applied
-                    continue
-            if not pid:
-                if len(link.target_key) <= 4:
-                    # 短泛标题在单链问题里补画像锚点;多链问题不补,避免挤占原排序,
-                    # 但仍允许后面的链接图回退用强短语证据补下一跳。
-                    if len(active_links) == 1:
-                        pid = candidates[0][0]
-                elif phrase and phrase[0][1] >= 0.10:
-                    pid = phrase[0][0]
-                else:
-                    vector = (
-                        clause_vectors[link.index] if link.index < len(clause_vectors) else None
-                    )
-                    query = f"{link.text} {link.title}".strip()
-                    if query not in rewritten:
-                        rewritten.append(query)
-                    try:
-                        got = await embedder.embed([query])
-                        vector = got[0] if got else vector
-                    except Exception:
-                        log.warning("实体锚定查询向量化失败(复用子句向量)", exc_info=True)
-                    if vector is None:
-                        continue
-                    try:
-                        rows = await repo.recall_parents_vector_in_documents(
-                            tenant_id=tenant_id,
-                            datasource_key=datasource_key,
-                            document_ids=[link.document_id],
-                            vector=vector,
-                            per_doc=1,
-                            limit=1,
-                        )
-                    except Exception:
-                        log.warning("实体锚定目标召回失败(跳过该链接)", exc_info=True)
-                        continue
-                    pid = str(rows[0]["parent_id"]) if rows else ""
-            if pid and pid not in parent_ids and pid not in link_parents:
-                link_parents.append(pid)
-                applied.add(link.document_id)
-            # 弱画像目标且本子句在目标文档无父块证据时,沿前一跳目标的入库链接图
-            # 找下一跳候选,用短语证据选父块(结构链接替代模型猜测)。
-            weak_target = (
-                link_pos > 0
-                and link.document_id not in applied
-                and link.source in ("profile", "context")
-                and link.score < 0.65
-            )
-            if weak_target and (not phrase or phrase[0][1] < 0.10):
-                prev_doc = str(active_links[link_pos - 1].document_id)
-                graph_rows = await repo.links_for_documents(
-                    tenant_id=tenant_id,
-                    datasource_key=datasource_key,
-                    document_ids=[prev_doc],
-                )
-                best: tuple[float, str, str] | None = None
-                for raw_row in graph_rows:
-                    graph_row = cast("dict[str, object]", raw_row)
-                    target_title = str(graph_row.get("target_title") or "")
-                    graph_doc = alias_map.get(normalize_link_key(target_title))
-                    if not graph_doc:
-                        graph_doc = alias_map.get(str(graph_row.get("target_key") or ""))
-                    if not graph_doc or graph_doc == link.document_id:
-                        continue
-                    if graph_doc not in by_document:
-                        more = await repo.parents_for_documents(
-                            tenant_id=tenant_id, document_ids=[graph_doc]
-                        )
-                        by_document[graph_doc] = [
-                            (str(item["id"]), str(item["content"])) for item in more
-                        ]
-                    graph_phrase = lexical_parent_scores(link.text, by_document[graph_doc])
-                    if not graph_phrase or graph_phrase[0][1] < 0.10:
-                        continue
-                    parent_id, score = graph_phrase[0]
-                    candidate = (score, graph_doc, parent_id)
-                    if best is None or candidate > best:
-                        best = candidate
-                if best is not None:
-                    score, graph_doc, parent_id = best
-                    if parent_id not in link_parents:
-                        # 已在池中也可能落在 top_k 之外;提升到链接父块确保最终可见。
-                        link_parents.append(parent_id)
-                        applied.add(graph_doc)
-                        graph_title = alias_titles.get(graph_doc, "")
-                        if graph_title:
-                            overrides[link.index] = ClauseLink(
-                                index=link.index,
-                                text=link.text,
-                                document_id=graph_doc,
-                                title=graph_title,
-                                target_key=normalize_link_key(graph_title),
-                                source="graph",
-                                score=score,
-                            )
-        parent_ids = merge_link_parent_ids(parent_ids, link_parents, top_k=top_k)
-        by_index = {link.index: overrides.get(link.index, link) for link in links}
-        plan["clauses"] = [
-            (
-                {**by_index[index].as_dict(), "applied": by_index[index].document_id in applied}
-                if index in by_index
-                else {
-                    "index": index,
-                    "text": clause,
-                    "document_id": "",
-                    "title": "",
-                    "target_key": "",
-                    "source": "none",
-                    "score": 0.0,
-                    "applied": False,
-                }
-            )
-            for index, clause in enumerate(clauses)
-        ]
-        plan["rewritten_queries"] = rewritten
-        plan_clauses = cast("list[dict[str, object]]", plan["clauses"])
-        if not any(bool(item.get("document_id")) for item in plan_clauses):
-            return parent_ids, None
-        return parent_ids, plan  # noqa: TRY300  # 成功产物与异常回退同点返回
-    except Exception:
-        # 与"无链接"成功路径同形态:计划仅在产生链接时返回
-        log.warning("文档实体链接失败(保持原序)", exc_info=True)
-        return parent_ids[:top_k], None
 
 
 async def _recall_stage(
