@@ -6,6 +6,7 @@ ignore: |
   **/.venv/
   **/node_modules/
   **/dist/
+  .playwright-mcp/
 
 rules:
   # Prettier 行尾注释只留 1 空格,两门禁不得互相打架

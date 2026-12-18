@@ -1,5 +1,8 @@
 .PHONY: check api-check agent-check liannu-check web-check admin-check contracts contracts-check secret-scan dead-code dup-check deps-audit license-check lint-config lock-check compose-check security-cov spec-check up down
 
+# 容器 CLI:本机可用 docker CLI 驱动 podman machine socket;有 podman CLI 的环境以 CONTAINER_CLI=podman 覆盖。
+CONTAINER_CLI ?= docker
+
 check: api-check agent-check liannu-check web-check contracts-check dead-code dup-check deps-audit license-check lint-config lock-check compose-check security-cov secret-scan spec-check
 
 # ruff format 是 black 的兼容实现(单一格式化器,不另引 black);覆盖率经
@@ -93,35 +96,41 @@ lock-check:
 	cd apps/web && pnpm install --frozen-lockfile
 
 compose-check:
-	podman compose --env-file .env -f infra/docker-compose.yml config -q
+	$(CONTAINER_CLI) compose --env-file .env -f infra/docker-compose.yml config -q
 
 # 秘密扫描(gitleaks 默认规则 + 仓内允许项);CI 独立作业强制,本地需自行安装 gitleaks
 secret-scan:
 	gitleaks detect --source . --config .gitleaks.toml --redact --no-banner
 
-# 契约漂移校验(与 CI contracts job 同参,单源=本目标):导出 openapi 并断言
-# 产物无未提交差异——改 api 路由/模型后必跑;漏跑会被此闸拦下(055 教训:
-# 曾只有 CI 兜底,本地全绿仍漂移)
+# 契约漂移校验(与 CI contracts job 同参,单源=本目标):快照产物→按当前源码重生成→
+# 与快照比对——源码与产物同步即过,不依赖 git 暂存状态(合法的 OpenAPI+类型配套修改
+# 在未暂存时不得误报,口径同 muniu web-check);改 api 路由/模型后必跑 make contracts,
+# 漏跑会被此闸拦下(055 教训:曾只有 CI 兜底,本地全绿仍漂移)
 ## spec-check: OpenSpec 规格/变更 strict 校验(工具缺失时跳过)
 spec-check:
 	@if command -v openspec >/dev/null 2>&1; then openspec validate --all --strict; else echo "[spec-check] openspec 未安装,跳过"; fi
 
 contracts-check:
-	cd apps/api && uv run python scripts/export_openapi.py
-	git diff --exit-code contracts/openapi.json
-	# 前端类型由 spec 生成,漏跑契约只拦 spec 不拦产物:再生成一次并断言无差异
-	cd apps/web && pnpm exec openapi-typescript ../../contracts/openapi.json --output ../../packages/api-client/src/api-types.gen.ts
-	# 流事件运行时校验模块同属生成产物:漏生成即拦
-	cd apps/web && node scripts/gen-sse-validator.mjs
-	git diff --exit-code packages/api-client/src/chat-stream-validate.gen.js packages/api-client/src/chat-stream-validate.gen.d.ts
-	git diff --exit-code packages/api-client/src/api-types.gen.ts
+	@tmp=$$(mktemp -d); trap 'rm -rf $$tmp' EXIT; \
+	cp contracts/openapi.json $$tmp/openapi.json && \
+	cp packages/api-client/src/api-types.gen.ts $$tmp/api-types.gen.ts && \
+	cp packages/api-client/src/chat-stream-validate.gen.js $$tmp/chat-stream.gen.js && \
+	cp packages/api-client/src/chat-stream-validate.gen.d.ts $$tmp/chat-stream.gen.d.ts && \
+	cd apps/api && uv run python scripts/export_openapi.py && \
+	cd ../web && pnpm exec openapi-typescript ../../contracts/openapi.json --output ../../packages/api-client/src/api-types.gen.ts && \
+	node scripts/gen-sse-validator.mjs && \
+	{ cmp -s ../../contracts/openapi.json $$tmp/openapi.json || { echo "[contracts-check] contracts/openapi.json 与源码不同步: 跑 make contracts 并配套提交"; exit 1; }; } && \
+	{ cmp -s ../../packages/api-client/src/api-types.gen.ts $$tmp/api-types.gen.ts || { echo "[contracts-check] api-types.gen.ts 漂移: 跑 make contracts"; exit 1; }; } && \
+	{ cmp -s ../../packages/api-client/src/chat-stream-validate.gen.js $$tmp/chat-stream.gen.js || { echo "[contracts-check] chat-stream-validate.gen.js 漂移: 跑 make contracts"; exit 1; }; } && \
+	{ cmp -s ../../packages/api-client/src/chat-stream-validate.gen.d.ts $$tmp/chat-stream.gen.d.ts || { echo "[contracts-check] chat-stream-validate.gen.d.ts 漂移: 跑 make contracts"; exit 1; }; } && \
+	echo "[contracts-check] 契约产物与源码一致"
 
 contracts:
 	cd apps/api && uv run python scripts/export_openapi.py
 	cd apps/web && pnpm contracts:gen
 
 up:
-	podman compose --env-file .env -f infra/docker-compose.yml up -d postgres redis
+	$(CONTAINER_CLI) compose --env-file .env -f infra/docker-compose.yml up -d postgres redis
 
 down:
-	podman compose --env-file .env -f infra/docker-compose.yml stop
+	$(CONTAINER_CLI) compose --env-file .env -f infra/docker-compose.yml stop
