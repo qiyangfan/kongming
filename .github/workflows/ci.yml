@@ -226,7 +226,7 @@ jobs:
       - run: cargo test -q
         working-directory: packages/liannu
       # Rust 依赖审计(RustSec 漏洞/许可证/来源;deny.toml 为策略单源)
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny check advisories bans licenses sources
