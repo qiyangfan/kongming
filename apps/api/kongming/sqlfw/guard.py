@@ -372,9 +372,11 @@ class Guarded:
                     result = engine.guard(self.sql, filter_spec)
                     _validate_guard_result(result, len(values))
                 except Exception as e:
-                    report = getattr(e, "report", None)
-                    if isinstance(report, dict) and report.get("verdict") in {"BLOCKED", "ERROR"}:
-                        raise ValueError(_report_message(report)) from e
+                    report_value: object = getattr(e, "report", None)
+                    if isinstance(report_value, dict):
+                        report = cast(dict[str, object], report_value)
+                        if report.get("verdict") in {"BLOCKED", "ERROR"}:
+                            raise ValueError(_report_message(report)) from e
                     if isinstance(e, ValueError):
                         raise
                     self._engine_failed = True

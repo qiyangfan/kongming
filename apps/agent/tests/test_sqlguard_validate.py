@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 import sqlglot
+from sqlglot import exp
 
 from kongming_agent import sqlguard
 from kongming_agent.graph.state import ValidationResult
@@ -61,8 +62,7 @@ class _FakeEngine:
             statement for statement in sqlglot.parse(target, dialect="postgres") if statement
         ]
         is_readonly = bool(statements) and all(
-            isinstance(statement, (sqlglot.exp.Select, sqlglot.exp.Union, sqlglot.exp.Subquery))
-            for statement in statements
+            isinstance(statement, (exp.Select, exp.Union, exp.Subquery)) for statement in statements
         )
         verdict = "PASS" if is_readonly else self._verdict
         return {

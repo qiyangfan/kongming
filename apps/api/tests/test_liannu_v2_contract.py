@@ -94,6 +94,7 @@ def test_general_firewall_keeps_reserved_objects_as_a_separate_check() -> None:
     reserved = firewall.check_reserved_tables("SELECT * FROM user_prefs")
 
     assert not reserved.passed
+    assert reserved.reason is not None
     assert reserved.reason.startswith("RESERVED_TABLE")
 
 
