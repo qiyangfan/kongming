@@ -13660,67 +13660,6 @@
         }
       }
     },
-    "/service-read/{section}": {
-      "get": {
-        "tags": [
-          "service-read"
-        ],
-        "summary": "Service Read",
-        "description": "服务只读投影(锦官控制台消费)。未知节 404;写方法由框架 405。",
-        "operationId": "service_read_service_read__section__get",
-        "parameters": [
-          {
-            "name": "section",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Section"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Service Read Service Read  Section  Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/service/v1/read-projection": {
       "get": {
         "tags": [

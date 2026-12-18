@@ -949,6 +949,33 @@ async def test_control_client_etag_and_ack_payload() -> None:
     assert all(r.headers["X-Service-Id"] == "kongming" for r in seen)
 
 
+async def test_control_client_returns_not_modified_for_http_304() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.url.path == "/control/v1/snapshot"
+        assert request.headers["If-None-Match"] == "v7"
+        return httpx.Response(304, headers={"ETag": "v7"})
+
+    client = ControlPlaneClient(
+        base_url="http://control.local",
+        service_id="kongming",
+        environment="local",
+        token_provider=StaticTokenProvider("tok"),
+        transport=httpx.MockTransport(handler),
+    )
+
+    result = await client.fetch_snapshot(service_id="kongming", etag="v7")
+
+    assert result.not_modified is True
+    assert result.etag == "v7"
+    assert result.payload is None
+    assert len(seen) == 1
+    assert seen[0].headers["Authorization"] == "Bearer tok"
+    assert seen[0].headers["X-Service-Id"] == "kongming"
+
+
 async def test_control_client_ack_treats_terminal_conflict_as_success() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/control/v1/commands/c1/ack"
@@ -1265,7 +1292,7 @@ async def test_service_read_requires_identity(client: AsyncClient) -> None:
     verifier = runtime.reader_verifier
     if verifier.configured:
         pytest.skip("测试环境已配置读者身份,交由部署侧验收")
-    r = await client.get("/service-read/summary")
+    r = await client.get("/service/v1/read-projection")
     assert r.status_code in (401, 503)
 
 
@@ -1284,18 +1311,12 @@ async def test_service_read_projection_with_local_reader(
     runtime = build_runtime(settings=settings, maker=get_sessionmaker(), redis=_redis())
     install_control_runtime(runtime)
     try:
-        assert (await client.get("/service-read/summary")).status_code == 401
+        assert (await client.get("/service-read/summary")).status_code == 404
         assert (
-            await client.get("/service-read/summary", headers={"Authorization": "Bearer wrong"})
-        ).status_code == 401
-        ok = await client.get(
-            "/service-read/summary", headers={"Authorization": "Bearer reader-secret"}
-        )
-        assert ok.status_code == 200, ok.text
-        body = ok.json()
-        assert body["source"] == "kongming"
-        assert "capabilities" in body
-        assert "password" not in json.dumps(body).lower()
+            await client.get(
+                "/service-read/summary", headers={"Authorization": "Bearer reader-secret"}
+            )
+        ).status_code == 404
         projection = await client.get(
             "/service/v1/read-projection", headers={"Authorization": "Bearer reader-secret"}
         )
@@ -1303,16 +1324,37 @@ async def test_service_read_projection_with_local_reader(
         envelope = projection.json()
         assert envelope["service_id"] == "kongming"
         assert envelope["sections"]["summary"]["source"] == "kongming"
+        assert "capabilities" in envelope["sections"]["summary"]
+        assert "password" not in json.dumps(envelope).lower()
         assert (await client.get("/service/v1/read-projection")).status_code == 401
-        assert (
-            await client.get(
-                "/service-read/nope", headers={"Authorization": "Bearer reader-secret"}
-            )
-        ).status_code == 404
-        write = await client.post(
-            "/service-read/summary", headers={"Authorization": "Bearer reader-secret"}
+    finally:
+        await runtime.stop()
+        install_control_runtime(None)
+
+
+async def test_service_read_projection_does_not_require_control_snapshot(
+    mcp_client: AsyncClient,
+) -> None:
+    from kongming.control.runtime import build_runtime
+
+    runtime = build_runtime(
+        settings=Settings(
+            control_mode="managed",
+            control_base_url="http://127.0.0.1:8090",
+            control_service_token="control-token",
+            control_reader_token="reader-secret",
+            control_readonly_enabled=True,
+        ),
+        maker=get_sessionmaker(),
+        redis=_redis(),
+    )
+    install_control_runtime(runtime)
+    try:
+        response = await mcp_client.get(
+            "/service/v1/read-projection",
+            headers={"Authorization": "Bearer reader-secret"},
         )
-        assert write.status_code in (404, 405), write.text  # 无写入口
+        assert response.status_code == 200, response.text
     finally:
         await runtime.stop()
         install_control_runtime(None)

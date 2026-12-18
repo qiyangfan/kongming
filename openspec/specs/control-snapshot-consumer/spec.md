@@ -32,6 +32,21 @@ kongming SHALL 以服务身份拉取控制快照并验签，缓存 last-known；
 - WHEN 检查快照
 - THEN 无数据源/RAG/工具/key/服务权限码字段
 
+### Requirement: 服务只读投影
+
+Kongming SHALL 通过 `GET /service/v1/read-projection` 向锦官提供只读投影，并独立校验服务身份；该接口 SHALL NOT 依赖控制快照是否已加载；旧路径 `/service-read/{section}` SHALL NOT 提供数据。
+
+#### Scenario: 控制快照尚未加载
+
+- GIVEN 服务身份有效但尚无控制快照
+- WHEN 锦官读取服务投影
+- THEN 返回投影，不因安全类快照缺失而拒绝该只读请求
+
+#### Scenario: 旧投影路径退役
+
+- WHEN 请求旧路径 `/service-read/{section}`
+- THEN 不返回投影数据
+
 ### Requirement: 安全类 fail-closed
 
 租户、RBAC、访问策略等安全类快照缺失或非法时，kongming SHALL 拒绝新的受保护操作；非安全类 SHALL 使用 last-known 并标记陈旧；快照 SHALL NOT 含凭据。
