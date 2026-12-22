@@ -30,7 +30,8 @@ MODE_SHADOW = "shadow"
 MODE_PRIMARY = "primary"
 _MODES = (MODE_BUILTIN, MODE_SHADOW, MODE_PRIMARY)
 
-DEFAULT_MODE = MODE_SHADOW
+# 接入收口:默认权威=安全引擎;内置路径保留为引擎缺失/异常时的降级回退
+DEFAULT_MODE = MODE_PRIMARY
 _OBSERVATION_CAP = 100
 
 _lock = threading.Lock()
@@ -43,7 +44,7 @@ _observations: deque[dict[str, object]] = deque(maxlen=_OBSERVATION_CAP)
 
 
 class _LiannuClient:
-    """复用 2.0 引擎，并把策略报告映射回 Kongming 防火墙接口。"""
+    """复用 Liannu 引擎，并把策略报告映射回 Kongming 防火墙接口。"""
 
     def __init__(self, module: Any) -> None:
         self.module = module
@@ -117,7 +118,7 @@ def observations() -> list[dict[str, object]]:
 
 
 def _load_engine() -> Any:
-    """惰性加载 Liannu 2.0 并构造策略;缺失或初始化失败时由调用方降级。"""
+    """惰性加载 Liannu 引擎并构造策略;缺失或初始化失败时由调用方降级。"""
     global _engine, _engine_module, _engine_loaded
     if _engine is not None:
         return _engine
@@ -283,7 +284,7 @@ class Guarded:
         return engine.check(self.sql)
 
     def _engine_reserved(self, engine: _LiannuClient) -> Verdict:
-        """判定保留对象，并补上 Liannu 2.0 尚未覆盖的 CTE 别名。"""
+        """判定保留对象，并补上引擎尚未覆盖的 CTE 别名。"""
         return self._preserve_reserved_aliases(engine.check_reserved_tables(self.sql))
 
     def _preserve_reserved_aliases(self, verdict: Verdict) -> Verdict:
@@ -373,14 +374,20 @@ class Guarded:
                     _validate_guard_result(result, len(values))
                 except Exception as e:
                     report_value: object = getattr(e, "report", None)
+                    gate_passed = False
                     if isinstance(report_value, dict):
                         report = cast(dict[str, object], report_value)
                         if report.get("verdict") in {"BLOCKED", "ERROR"}:
                             raise ValueError(_report_message(report)) from e
-                    if isinstance(e, ValueError):
-                        raise
-                    self._engine_failed = True
-                    _record_fallback(self.sql, "apply_filter", e)
+                        # liannu 3.0.0 Python 门面缺陷:可执行计划也经
+                        # BlockedError.report 携带(修复见 liannu CHANGELOG
+                        # 未发布节);计划形态即闸通过,产物仍由内置改写生成。
+                        gate_passed = report.get("plan_version") == "plan/1"
+                    if not gate_passed:
+                        if isinstance(e, ValueError):
+                            raise
+                        self._engine_failed = True
+                        _record_fallback(self.sql, "apply_filter", e)
         bp = self._builtin()
         if bp.parse_error is not None:
             raise ValueError(f"PARSE_ERROR: {bp.parse_error}")
@@ -394,7 +401,7 @@ class Guarded:
 
 
 def _filter_spec(filter_type: str, column: str | None, value_count: int) -> str | None:
-    """把 Kongming 范围类型映射为 Liannu 2.0 guard 过滤语法。"""
+    """把 Kongming 范围类型映射为引擎 guard 过滤语法。"""
     if filter_type == "USER_EQ":
         return f"{column}:eq" if column else None
     if filter_type == "DEPT_IN":
@@ -416,10 +423,10 @@ def _report_message(report: dict[str, Any]) -> str:
 
 
 def _validate_guard_result(result: dict[str, Any], value_count: int) -> None:
-    """确认 Liannu 返回可执行计划且过滤参数数量与范围值一致。"""
-    if result.get("status") == "blocked" or result.get("verdict") == "BLOCKED":
+    """确认 Liannu 返回可执行计划(plan/1)且过滤参数数量与范围值一致。"""
+    if result.get("verdict") in {"BLOCKED", "ERROR"}:
         raise ValueError(_report_message(result))
-    if result.get("status") != "execute":
+    if result.get("plan_version") != "plan/1":
         raise RuntimeError("Liannu guard returned an invalid execution plan")
     expected_names = [f"ds_{index}" for index in range(value_count)]
     if result.get("params") != expected_names:

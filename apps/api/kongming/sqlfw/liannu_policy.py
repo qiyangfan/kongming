@@ -1,4 +1,4 @@
-"""Kongming SQL 防火墙在 Liannu 2.0 中使用的策略单源。"""
+"""Kongming SQL 防火墙在 Liannu 引擎中的策略单源。"""
 
 from __future__ import annotations
 

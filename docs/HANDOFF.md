@@ -35,15 +35,25 @@
   `--prod` 本来即干净。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
   OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
-- liannu 引擎核心为 Rust 原生扩展(ADR-017,maturin + PyO3,sqlparser-rs):开发机
-  需 cargo ≥1.85 在 PATH(`uv sync` 构建扩展;本机已装 1.98.1)。原生扩展与
-  Rust 源码在 `packages/liannu/src`,Python 包是薄门面,常量唯一定义处仍在
-  `liannu.rules`;`make liannu-check` 先跑 cargo fmt/clippy/test 再跑 Python 门禁。
-  已知行为差异:PARSE_ERROR 明细文本随解析器变化(基线回放按前缀比对);
-  括号外深链兜底为 AST 深度上限(不再有 RecursionError 形态)。Rust 依赖审计走
-  `packages/liannu/deny.toml`(cargo-deny,本地未装则 liannu-check 跳过该步);
-  api/agent 的 `_load_engine` 修复后惰性加载会持久存入 `_engine`,测试断言
-  影子/降级计数一律用增量口径(计数器为进程级累计,configure 不清零)。
+- SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.0`(Engine/Policy/check/guard),
+  `sqlguard_mode` 默认 **primary**(安全引擎权威判定,内置 SQLGlot 路径为降级回退;
+  引擎缺失/自检失败/请求级异常三级降级均不阻断并留痕;并行对拍观测期可配
+  `KM_SQLGUARD_MODE=shadow` 切回)。策略清单单源在 `apps/api/kongming/sqlfw/liannu_policy.py`
+  (防火墙/Agent 预检/引擎三方以对象恒等断言锁定,`test_reserved_single_source.py`);
+  保留表清单不在引擎包内。已登记坑:liannu 3.0.0 Python 门面 `Engine.guard` 成功路径
+  误抛 `BlockedError`、计划经异常 `.report` 携带(判据过期;上游连弩仓已修复待发布),
+  api 闸层按「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」兼容两种形态——
+  3.0.1 发布升 pin 后应移除该兼容分支并简化为直返判据。列级权限(column_rules/
+  release/catalog)与理解面(advisory/profile/workload)为引擎已就绪、孔明未承接的
+  立项候选。
+- `packages/liannu` 为第 1 代引擎留存(Rust 原生扩展,ADR-017,maturin + PyO3,
+  sqlparser-rs):现仅作基线 fixture 宿主与三方对拍资产(`make liannu-check` 先跑
+  cargo fmt/clippy/test 再跑 Python 门禁);开发机需 cargo 在 PATH。已知行为差异:
+  PARSE_ERROR 明细文本随解析器变化(基线回放按前缀比对);括号外深链兜底为 AST
+  深度上限。Rust 依赖审计走 `packages/liannu/deny.toml`(cargo-deny,本地未装则
+  liannu-check 跳过该步);api/agent 的 `_load_engine` 修复后惰性加载会持久存入
+  `_engine`,测试断言影子/降级计数一律用增量口径(计数器为进程级累计,configure
+  不清零)。
   orjson 3.13.0(langgraph-sdk 传递依赖,agent 代码无直接使用)有 4 条 PYSEC
   通告且上游暂无修复版,supply-chain/Makefile 以 `--ignore-vuln` 显式豁免;
   修复版发布后须移除豁免并复跑审计。

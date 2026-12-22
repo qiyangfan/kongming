@@ -11,7 +11,7 @@ from kongming_agent import sqlguard
 
 
 class _FakeLiannu:
-    __version__ = "2.0.0-fake"
+    __version__ = "3.0.0-fake"
 
     def __init__(self, report: dict[str, Any]) -> None:
         self.report = report

@@ -319,9 +319,9 @@ class Settings(BaseSettings):
     toolgateway_http_quota: int = Field(default=20, ge=1, le=600)
     connector_timeout_max_ms: int = Field(default=15000, ge=100, le=60000)
 
-    # SQL 安全引擎:builtin | shadow | primary;默认影子(内置权威,
-    # 引擎只对拍观测)。切换期行为契约零变更;引擎缺失/异常自动降级不阻断。
-    sqlguard_mode: str = "shadow"
+    # SQL 安全引擎:builtin | shadow | primary;默认 primary(安全引擎权威,
+    # 内置路径为降级回退)。引擎缺失/异常自动降级不阻断;观测期可切 shadow。
+    sqlguard_mode: str = "primary"
 
     # ── 共享控制面(ADR-0005;孔明是服务数据面) ─────────────────────
     # standalone=不连锦官,租户/配额等用本地种子与部署配置(开发/独立部署);

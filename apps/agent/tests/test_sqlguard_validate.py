@@ -182,3 +182,11 @@ def test_self_check_failure_downgrades(caplog: pytest.LogCaptureFixture) -> None
 def test_scalar_aggregate_kind_from_sql_shape(sql: str, kind: str | None) -> None:
     """标量措辞只认 SQL 聚合结构;算术/多聚合/非查询一律 None。"""
     assert sqlguard.scalar_aggregate_kind(sql) == kind
+
+
+def test_default_mode_is_primary() -> None:
+    """接入收口:默认判定权威为安全引擎,内置路径降为降级回退(防回漂钉)。"""
+    assert sqlguard.DEFAULT_MODE == "primary"
+    from kongming_agent.settings import Settings
+
+    assert Settings.model_fields["sqlguard_mode"].default == "primary"

@@ -179,9 +179,9 @@ class Settings(BaseSettings):
     model_routes_json: str = ""
     model_allowed_hosts: str = ""  # 逗号分隔;缺省=主模型 base_url 主机
 
-    # SQL 安全引擎:builtin | shadow | primary;默认影子(内置权威,
-    # 引擎只对拍观测)。validate 预检纯解析无 IO,引擎缺失/异常自动降级不阻断。
-    sqlguard_mode: str = "shadow"
+    # SQL 安全引擎:builtin | shadow | primary;默认 primary(安全引擎权威,
+    # 内置路径为降级回退)。validate 预检纯解析无 IO,引擎缺失/异常自动降级不阻断。
+    sqlguard_mode: str = "primary"
 
     # 确定性 SQL 语义护栏:图缺失/不完整时自动跳过;关闭即回到仅 sqlguard。
     sql_semantic_guard: bool = True

@@ -23,7 +23,8 @@ MODE_BUILTIN = "builtin"
 MODE_SHADOW = "shadow"
 MODE_PRIMARY = "primary"
 _MODES = (MODE_BUILTIN, MODE_SHADOW, MODE_PRIMARY)
-DEFAULT_MODE = MODE_SHADOW
+# 接入收口:默认权威=安全引擎;内置路径保留为降级回退
+DEFAULT_MODE = MODE_PRIMARY
 
 _lock = threading.Lock()
 _mode = DEFAULT_MODE
@@ -34,7 +35,7 @@ _stats = {"shadow_total": 0, "mismatch_total": 0, "fallback_total": 0}
 
 
 class _LiannuClient:
-    """复用 Liannu 2.0 PostgreSQL 引擎与只读根策略。"""
+    """复用 Liannu PostgreSQL 引擎与只读根策略。"""
 
     def __init__(self, module: Any) -> None:
         self.module = module
@@ -84,7 +85,7 @@ def snapshot_stats() -> dict[str, int]:
 
 
 def _load_engine() -> Any:
-    """惰性加载 Liannu 2.0;缺失或策略初始化失败时由调用方降级。"""
+    """惰性加载 Liannu 引擎;缺失或策略初始化失败时由调用方降级。"""
     global _engine, _client, _engine_loaded
     if _client is not None:
         return _client
@@ -178,7 +179,7 @@ def validate(sql: str) -> ValidationResult:
 
 
 def _from_report(report: dict[str, Any]) -> ValidationResult:
-    """把 Liannu 2.0 三态报告映射为 Agent validate 结果。"""
+    """把 Liannu 三态报告映射为 Agent validate 结果。"""
     code = report.get("code")
     reason = str(report.get("reason") or code or "LIANNU_INVALID_REPORT")
     count = report.get("statement_count")
