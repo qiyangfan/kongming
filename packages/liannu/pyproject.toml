@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Kongming SQL 安全引擎:单遍解析产出防火墙判定/schema 作用域/保留表/行级改写结构(PG 方言,纯计算零 IO)"
 requires-python = ">=3.13"
 dependencies = [
-  "sqlglot>=26.0", # READONLY_ROOTS 类元组与内置对拍语义;引擎解析已由原生核心承载(ADR-017)
+  "sqlglot>=30.41.0", # READONLY_ROOTS 类元组与内置对拍语义;引擎解析已由原生核心承载(ADR-017)
 ]
 
 [build-system]
