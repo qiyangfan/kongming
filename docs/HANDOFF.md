@@ -43,7 +43,7 @@
   保留表清单不在引擎包内。
   已登记坑:liannu 3.0.0 Python 门面 `Engine.guard` 成功路径误抛 `BlockedError`、
   计划经异常 `.report` 携带(判据过期)——连弩仓已提交门面修复(判据改 verdict 三态
-  + 真引擎回归)并进入 3.0.1 发布准备;发布前 PyPI 3.0.0 的 guard 不可用。api 闸层按
+  - 真引擎回归)并进入 3.0.1 发布准备;发布前 PyPI 3.0.0 的 guard 不可用。api 闸层按
   「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」兼容两种形态,3.0.1 上 PyPI 后
   双面升 pin 并移除该兼容分支(校验器判据保留;真引擎三路径契约测试已入
   `apps/api/tests/test_sqlfw_engine.py`,两形态通用,升 pin 无须改测试)。
