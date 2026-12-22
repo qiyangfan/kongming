@@ -26,13 +26,13 @@
 
 ### 门禁与工具
 
-- API 全量 2198 passed / 10 skipped(覆盖率 78.57%)、agent 全量 886 passed
-  (覆盖率 88.10%)、liannu 18+29 passed(覆盖率 82.02%);ruff/pyright/mypy/pylint/
-  import-linter/deptry 全绿;`openspec validate --all --strict` 全量通过(CLI 由 mise
-  提供)。契约产物由 `make contracts` 产出并入库,改路由/模型后必跑(二次导出须零漂移)。
-- 用户端 257 单测 + 3 e2e、管理台 9 单测 + 4 e2e,以及死代码、重复代码、依赖审计、
-  许可、锁文件、compose、security-cov 各模块下限、gitleaks 均通过。生产依赖
-  `--prod` 本来即干净。
+- API 全量 2203 passed / 10 skipped(覆盖率 78.60%)、agent 全量 887 passed
+  (覆盖率 88.10%),均为 2026-12-22 连弩 3.0.0 接入收口复核值;ruff/pyright/mypy/pylint/
+  import-linter/deptry 全绿;`openspec validate --all --strict` 全量通过(spec+change
+  全集,2026-12-22 口径 67 项;CLI 由 mise 提供)。契约产物由 `make contracts` 产出并
+  入库,改路由/模型后必跑(二次导出须零漂移)。用户端 257 单测 + 3 e2e、管理台
+  9 单测 + 4 e2e,以及死代码、重复代码、依赖审计、许可、锁文件、compose、
+  security-cov 各模块下限、gitleaks 均通过;生产依赖 `--prod` 本来即干净。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
   OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
 - SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.0`(Engine/Policy/check/guard),
@@ -40,12 +40,15 @@
   引擎缺失/自检失败/请求级异常三级降级均不阻断并留痕;并行对拍观测期可配
   `KM_SQLGUARD_MODE=shadow` 切回)。策略清单单源在 `apps/api/kongming/sqlfw/liannu_policy.py`
   (防火墙/Agent 预检/引擎三方以对象恒等断言锁定,`test_reserved_single_source.py`);
-  保留表清单不在引擎包内。已登记坑:liannu 3.0.0 Python 门面 `Engine.guard` 成功路径
-  误抛 `BlockedError`、计划经异常 `.report` 携带(判据过期;上游连弩仓已修复待发布),
-  api 闸层按「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」兼容两种形态——
-  3.0.1 发布升 pin 后应移除该兼容分支并简化为直返判据。列级权限(column_rules/
-  release/catalog)与理解面(advisory/profile/workload)为引擎已就绪、孔明未承接的
-  立项候选。
+  保留表清单不在引擎包内。
+  已登记坑:liannu 3.0.0 Python 门面 `Engine.guard` 成功路径误抛 `BlockedError`、
+  计划经异常 `.report` 携带(判据过期)——连弩仓已提交门面修复(判据改 verdict 三态
+  + 真引擎回归)并进入 3.0.1 发布准备;发布前 PyPI 3.0.0 的 guard 不可用。api 闸层按
+  「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」兼容两种形态,3.0.1 上 PyPI 后
+  双面升 pin 并移除该兼容分支(校验器判据保留;真引擎三路径契约测试已入
+  `apps/api/tests/test_sqlfw_engine.py`,两形态通用,升 pin 无须改测试)。
+  列级权限(column_rules/release/catalog)与理解面(advisory/profile/workload)为引擎
+  已就绪、孔明未承接的立项候选。
 - `packages/liannu` 为第 1 代引擎留存(Rust 原生扩展,ADR-017,maturin + PyO3,
   sqlparser-rs):现仅作基线 fixture 宿主与三方对拍资产(`make liannu-check` 先跑
   cargo fmt/clippy/test 再跑 Python 门禁);开发机需 cargo 在 PATH。已知行为差异:
@@ -79,6 +82,9 @@
 - 结构门禁走 pylint 默认阈值:模块 1000 行、类公有方法 20、局部变量 15、返回 6、
   语句 50。超限要拆模块或抽函数,不要用 disable 绕过(`rag/router.py` 因此拆出
   `doc_paging.py` 与 `doc_upload.py`)。
+- `openspec/changes/` 下另有三个在建提案(2026-12-22 起:column-rules-masking、
+  sql-interpret-advisory、sql-workload-analysis,即上述列级权限/理解面立项候选的
+  提案工件)属并行会话工作,勿代为归档、提交或实施。
 
 ### 控制面 / 用量 / 会话 / 语音
 
@@ -136,7 +142,10 @@
   且阈值不低于 2(跨文档桥接的最小形态)——语料不足 8 份时比例阈值会把所有锚点
   剔掉,图路径恒空却仍报「已启用」。
 - 邻居路:配额 40,等权并入 RRF,多跳问句再给跨文档邻居保留提升名额(每文档至多 2、
-  总量不超过 `top_k` 的一半,`top_k ≤ 6` 时同样生效)。A/B 结论见「下一步」第 11 条。
+  总量不超过 `top_k` 的一半,`top_k ≤ 6` 时同样生效)。A/B 已定案:去掉 RRF 等权、
+  只留提升名额在 NTSB 上 0.807/0.526 → 0.649/0.316,**否决**;配额 200 → 40 在
+  NTSB/K8s/默认/MultiHop-RAG(1,410 题)逐字相同,采纳 40,出现召回回落时回退单点
+  常量。
 - 命中合并:原问命中在前、按引用键去重,总量硬上限 20;有补检时为补检预留 5 个名额,
   没用满的名额回填原问溢出部分。
 - 提示预算:文档道与融合道都按 `prompt_budget(task)` 收敛——问句/数据结果面/槽位契约
@@ -171,6 +180,11 @@
   public_scan 12 份完成来源/问答/表格 AI 复核,未经人工领域评审。
 - 表说明召回前读结构图:图完整时向量/全文各多取一倍候选,剔除图管辖 schema 里已不是
   真实表的索引行再融合;不自动删行。
+- 文档答案引用纪律:文档答案提示要求多子问/多文档逐项标注支撑来源;不替模型选择来源、
+  不注入引用键、不自动补 sources。文档答温度 0;极性未覆盖时正文零来源、相关文档
+  单列参考;规则类并列问句由意图路由提示判为 knowledge 且不澄清;融合态无表结构
+  且有文档时走文档答。裁定不追单轮满分、不因单题回写定向规则;稳定未过项属
+  答案级 gold 严格口径(第二篇 gold 引用未标,答案本身未缺失),见「评测现值」。
 
 ### SQL 问答口径(`sqlsemantic`/`sqlattribution`/`sqlamount`/`sqltimebasis`)
 
@@ -207,7 +221,11 @@
   跑批服务的提示词指纹与当前一致,但接口尚未包含相关参考字段;本次 SQL 评测不能
   证明相关参考的真实联动。相关参考已通过自动测试及模拟数据的浏览器检查。
   `accept_clarify` 以响应 `fallback_type=CLARIFY` 识别。
-  文档问答 103 题来源命中 102/103(唯一 `neg_10` 为引用抽样波动,回答内容正确)。
+  文档问答 103 题来源命中 102/103(唯一 `neg_10` 为引用抽样波动,回答内容正确;
+  负向断言分句内的引用标记已确定性剥离,sources 随正文重算,回归判据按此口径,
+  不依赖模型抽样)。文档答案级多轮复跑 100/103、99/103,稳定未过为第二篇 gold
+  引用未标(答案本身未缺失,属答案级 gold 严格口径);NTSB 答案级同轮 19/19、
+  gold 64/64(1.000)。
 
 ### dev 库现状(本地评测残留,不要当成生产数据)
 
@@ -228,8 +246,8 @@
   比对」口径——合法的 OpenAPI+类型配套改动在未暂存时不再被 `git diff` 误报(同 muniu
   web-check),改路由后仍须 `make contracts` 并配套提交;容器命令参数化
   `CONTAINER_CLI ?= docker`,本机 docker CLI 默认 context 已切 **OrbStack**(env-* 环境栈
-  实际宿主,9000 端口归它),podman CLI 本机不存在。`make check` 全量 EXIT=0
-  (openspec strict 63/63);api/agent Pyright 0 错误,12-17 记录的「未改动文件报错」不复现。
+  实际宿主,9000 端口归它),podman CLI 本机不存在。api/agent Pyright 0 错误,
+  2026-12-17 记录的「未改动文件报错」不复现。
 - 评测栈:`/tmp/km-fix` 下的启动脚本已被系统清掉(2026-12-08 核实);现役
   18010/18011 进程用手动方式重启到当前代码:旧进程 `ps eww <pid>` 导出环境
   (多行 PEM 会按行截断,JWT 密钥对直接 `openssl genpkey` 新生成,令牌自签自验
@@ -282,36 +300,11 @@
 6. 文档层扩题优先真实租户语料与中文扫描质量样本;不按单题调参。
 7. 目标 API 镜像与本机镜像同源;扫描件导入页数/字节/日页/并发/保留期按
    `KM_DOC_IMPORT_*` 调整;poppler/pdftoppm 仅保留页图渲染。
-8. 2026-12-02 基线宽松 102/102、严格 79/102,差距包括生成侧多带 ID/过滤列、姓名
-   拆列、月份按日期而非 `YYYY-MM`、参考答案未指定排序而生成侧排了。2026-12-08
-   单轮严格 82/102;宽松匹配不保证查询语义在不同数据上等价,表未命中的两条城市
-   路径差异见「评测现值」。投影规则或参考答案的调整需先确定业务含义。
-9. 文档问答负例 `neg_10`:负向断言分句内的引用标记已确定性剥离,sources 随正文重算;
-   正向相关分句的引用保留。回归判据按此口径,不依赖模型抽样。
-10. 单轮 `UNDERSTAND_SINGLE_SYSTEM` 已要求保留地点、时间、主体与编号等限定词;
-    当前提示词版本已复跑 SQL 102 题,成绩及表路径差异见「评测现值」。标题提及归一、
-    子问扩展门控、检索热路径文档名轻量读取已随多跳桥接收口
-    落地;NTSB 答案级在引用纪律收口后复跑 19/19、gold 64/64(1.000;此前
-    单轮 18/19、gold 63/64 为旧代码抽样);文档 103 题答案级已随本轮引用纪律收口:多轮 100/103、99/103;
-    稳定未过为第二篇 gold 引用(答案本身未缺失),属答案级 gold 严格口径;
-    详见第 12 条。
-11. 邻居路权重与配额已 A/B 定案:邻居路不进 RRF、只经提升名额补入 → NTSB
-    0.807/0.526 掉到 0.649/0.316,否决,维持「等权并入 RRF + 提升名额」;配额 200 → 40
-    在 NTSB/K8s/默认/MultiHop-RAG(1,410 题)上逐字相同,multihop 邻居候选 201 → 41,
-    已采纳 40,出现召回回落时回退单点常量。SEC 8-K/巨潮/内部手册三套已于本轮复测:
-    0.671/0.549、0.812/0.693、0.879/0.822;内部手册较旧基线单题回落,跨文档组持平,
-    属采样/单题波动,未据此调参。
-12. 文档答案引用纪律已收口(变更 `fix-doc-answer-coverage-intent`):
-    文档答案提示要求多子问/多文档逐项标注支撑来源;不替模型选择来源、
-    不注入引用键、不自动补 sources(评测定向的证据目标实现已回退)。
-    规则类并列问句由意图路由提示判为 knowledge 且不澄清;融合态无表结构
-    且有文档时走文档答;极性问题未覆盖时正文零来源,相关文档单列参考;文档答温度 0。
-    103 题答案级多轮复跑 **100/103、99/103**;稳定未过
-    `retr_sakila_010/015`、`retr_ext_010` 的第二篇 gold 引用(答案本身
-    未缺失,属答案级 gold 严格口径),`k8s_c_01` 等为单题抽样。原
-    `retr_ext_009` 的 CLARIFY 已通过。NTSB 答案级同轮 19/19、gold 64/64
-    (1.000)。按本口径不追单轮 103/103,不因单题回写定向规则;检索层默认
-    28 题与 K8s 63 题仍 1.000/1.000。
+8. liannu 3.0.1 上 PyPI 后:双面 pin 升 `==3.0.1`,移除 `sqlfw/guard.py` 闸层的
+   门面缺陷兼容分支(校验器 plan_version 判据与真引擎测试保留),复跑双面门禁;
+   orjson 修复版发布后同理(移除豁免、复跑审计、reopen Dependabot 告警)。
+9. 列级权限/理解面接入按已建提案推进(`openspec/changes/` 三个在建提案,属并行
+   会话);接手前先与并行会话确认归属,避免重复实施。
 
 ## 开放决策项
 
