@@ -374,20 +374,14 @@ class Guarded:
                     _validate_guard_result(result, len(values))
                 except Exception as e:
                     report_value: object = getattr(e, "report", None)
-                    gate_passed = False
                     if isinstance(report_value, dict):
                         report = cast(dict[str, object], report_value)
                         if report.get("verdict") in {"BLOCKED", "ERROR"}:
                             raise ValueError(_report_message(report)) from e
-                        # liannu 3.0.0 Python 门面缺陷:可执行计划也经
-                        # BlockedError.report 携带(修复见 liannu CHANGELOG
-                        # 未发布节);计划形态即闸通过,产物仍由内置改写生成。
-                        gate_passed = report.get("plan_version") == "plan/1"
-                    if not gate_passed:
-                        if isinstance(e, ValueError):
-                            raise
-                        self._engine_failed = True
-                        _record_fallback(self.sql, "apply_filter", e)
+                    if isinstance(e, ValueError):
+                        raise
+                    self._engine_failed = True
+                    _record_fallback(self.sql, "apply_filter", e)
         bp = self._builtin()
         if bp.parse_error is not None:
             raise ValueError(f"PARSE_ERROR: {bp.parse_error}")

@@ -187,15 +187,7 @@ def test_primary_engine_parse_boom_falls_back(
     assert any("ENGINE_FALLBACK" in r.getMessage() for r in caplog.records)
 
 
-# ============ plan/1 计划契约(3.0.0 序列化形态)============
-
-
-class _FacadeBugError(Exception):
-    """模拟 liannu 3.0.0 Python 门面缺陷:成功计划经异常 report 属性携带。"""
-
-    def __init__(self, report: dict[str, object]) -> None:
-        self.report = report
-        super().__init__("None: ")
+# ============ plan/1 计划契约(真引擎)============
 
 
 def test_validate_guard_result_accepts_plan1() -> None:
@@ -210,53 +202,21 @@ def test_validate_guard_result_accepts_plan1() -> None:
         validate({"params": ["ds_0"]}, 1)
 
 
-def test_apply_filter_primary_survives_facade_bug() -> None:
-    """3.0.0 门面缺陷(成功计划走异常携带):不得误判为拒绝或降级。
-
-    liannu 3.0.0 门面在 guard 成功路径误抛异常、计划挂在 .report 上
-    (修复见 liannu CHANGELOG 未发布节)。闸层须识别计划形态即通过,
-    产物照常由内置改写生成,且不落粘性降级。
-    """
-    from kongming.datascope import rewrite
-    from kongming.datascope.models import FilterType, ScopeFilter
-
-    plan: dict[str, object] = {"plan_version": "plan/1", "sql": "ignored", "params": ["ds_0"]}
-
-    class _FacadeBug(_FakeEngine):
-        def guard(self, sql: str, filter_spec: str, policy: dict[str, object]) -> dict[str, object]:
-            raise _FacadeBugError(plan)
-
-    sql = "SELECT c.name FROM customer c WHERE c.id > 1"
-    flt = ScopeFilter(type=FilterType.USER_EQ, column="create_by", values=["u-1"])
-    expected_sql, expected_params = rewrite.apply_filter(sql, flt)
-
-    guard.configure("primary", engine=_FacadeBug())
-    before = guard.snapshot_stats()
-    g = guard.parse_guarded(sql)
-    sql_out, params = g.apply_filter(flt.type.value, flt.column, flt.values)
-    assert sql_out == expected_sql
-    assert params == expected_params
-    assert guard.snapshot_stats()["fallback_total"] == before["fallback_total"]
-
-
 def test_real_engine_guard_plan_contract() -> None:
-    """真引擎冒烟:guard 产物必为 plan/1;Fake 测不到序列化漂移,本用例兜底。
+    """真引擎冒烟:guard 产物必为 plan/1 直返(3.0.1 起的修复形态)。
 
-    门面两种形态均接受:修复版直接返回计划;3.0.0 缺陷版经 BlockedError.report
-    携带。apps/api 的 liannu 是硬依赖,真 wheel 必在环境内。
+    Fake 测不到序列化漂移,本用例兜住真 wheel;拒绝路径另见
+    test_real_engine_guard_rejections。
     """
     guard.configure("primary")
     client = guard._load_engine()  # pyright: ignore[reportPrivateUsage]
     assert client is not None, "liannu 硬依赖缺失:环境装配错误"
-    raw: object
-    try:
-        raw = client.engine.guard(
+    plan: dict[str, object] = cast(
+        "dict[str, object]",
+        client.engine.guard(
             "SELECT * FROM customer WHERE id = 1", "create_by:eq", client.firewall_policy
-        )
-    except Exception as e:  # noqa: BLE001
-        raw = getattr(e, "report", None)
-    assert isinstance(raw, dict)
-    plan: dict[str, object] = cast("dict[str, object]", raw)
+        ),
+    )
     assert plan.get("plan_version") == "plan/1"
     assert plan.get("params") == ["ds_0"]
 

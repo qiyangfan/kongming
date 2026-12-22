@@ -1035,7 +1035,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "httpx2", specifier = ">=2,<3" },
     { name = "jsonschema", specifier = ">=4.23" },
-    { name = "liannu", specifier = "==3.0.0" },
+    { name = "liannu", specifier = "==3.0.1" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "mcp-types", specifier = ">=2.3,<3" },
     { name = "numpy", specifier = ">=2.5,<3" },
@@ -1071,11 +1071,11 @@ dev = [
 
 [[package]]
 name = "liannu"
-version = "3.0.0"
+version = "3.0.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/71/3f/5328449045d2a2f0834b70298a82dab2d5da1b5868444dbaf49dea2bca6b/liannu-3.0.0.tar.gz", hash = "sha256:93610d474fc2fe7461c8d270a6722d9487dd91f269c667387d046b43976031b3", size = 590170, upload-time = "2026-12-22T00:38:24.142Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fd/99/843fc67716374d8289d535b663ead082d3002d0ab5da2471572b05d9ccfb/liannu-3.0.1.tar.gz", hash = "sha256:1eee91444012642f6a9b4594619e6a5fda7354b7a1f83251a8998d81116e78fe", size = 592286, upload-time = "2026-12-22T03:31:46.062Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/42/a642a4bcbbe46dbd1732dd652424d17ac6da0ed258e11a017842c1e2612f/liannu-3.0.0-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:8f2381f7ec50a69ee5e36be711a0b49745d28e19eae19dd04839d83b5174829b", size = 6522722, upload-time = "2026-12-22T00:38:21.797Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/11/b3391c67f06088c6ed258dd4dca6c7441aeaf083ea7981723c59d636d520/liannu-3.0.1-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:4ad8ade0764aae2d0eb772892f5580796eff309eb4441d81d817726fdc3e931f", size = 6523094, upload-time = "2026-12-22T03:31:44.426Z" },
 ]
 
 [[package]]

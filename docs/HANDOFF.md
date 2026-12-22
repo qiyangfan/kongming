@@ -35,18 +35,16 @@
   security-cov 各模块下限、gitleaks 均通过;生产依赖 `--prod` 本来即干净。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
   OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
-- SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.0`(Engine/Policy/check/guard),
+- SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.1`(Engine/Policy/check/guard),
   `sqlguard_mode` 默认 **primary**(安全引擎权威判定,内置 SQLGlot 路径为降级回退;
   引擎缺失/自检失败/请求级异常三级降级均不阻断并留痕;并行对拍观测期可配
   `KM_SQLGUARD_MODE=shadow` 切回)。策略清单单源在 `apps/api/kongming/sqlfw/liannu_policy.py`
   (防火墙/Agent 预检/引擎三方以对象恒等断言锁定,`test_reserved_single_source.py`);
   保留表清单不在引擎包内。
-  已登记坑:liannu 3.0.0 Python 门面 `Engine.guard` 成功路径误抛 `BlockedError`、
-  计划经异常 `.report` 携带(判据过期)——连弩仓已提交门面修复(判据改 verdict 三态
-  - 真引擎回归)并进入 3.0.1 发布准备;发布前 PyPI 3.0.0 的 guard 不可用。api 闸层按
-  「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」兼容两种形态,3.0.1 上 PyPI 后
-  双面升 pin 并移除该兼容分支(校验器判据保留;真引擎三路径契约测试已入
-  `apps/api/tests/test_sqlfw_engine.py`,两形态通用,升 pin 无须改测试)。
+  liannu 3.0.0 曾有 Python 门面发布缺陷(`Engine.guard` 成功路径误抛 `BlockedError`,
+  判据按过期 `status` 字段),3.0.1 已修复(判据=verdict 三态)——孔明闸层的缺陷兼容
+  分支已随升 pin 移除,闸层判据为「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」,
+  真引擎三路径契约测试(成功/BLOCKED/PARSE_ERROR)入 `apps/api/tests/test_sqlfw_engine.py`。
   列级权限(column_rules/release/catalog)与理解面(advisory/profile/workload)为引擎
   已就绪、孔明未承接的立项候选。
 - `packages/liannu` 为第 1 代引擎留存(Rust 原生扩展,ADR-017,maturin + PyO3,
