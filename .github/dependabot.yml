@@ -22,6 +22,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # codeql-action 的 init/analyze 须工作流内同版本运行,拆分更新必红,联合成一个 PR
+      codeql-action:
+        patterns: ["github/codeql-action*"]
   - package-ecosystem: docker
     directory: /infra
     schedule:
