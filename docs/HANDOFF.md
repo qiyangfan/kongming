@@ -338,8 +338,15 @@
    跨源对比另议;阈值预设模板与列标签覆盖率运营/自动推断待真实使用反馈。
 8. 反问可点选项已立项在册(`2026-12-23-clarify-clickable-options`,0/10):agent
    输出结构化 `clarify_options`、响应纯增字段、web 渲染可点按钮;待实施指令。
-9. 分支保护:三仓(kongming/liannu/muniu)main 均未配分支保护(2026-12-23 核对),
-   工作流面齐全;是否配置 required checks 由 owner 决策。
+9. 分支保护已配置(2026-12-23,owner 指令):三仓 main required checks =
+   kongming ci 12 腿 / liannu ci+js-bindings+supply-chain+jvm-go-bindings 16 腿 /
+   muniu ci+security+codeql 10 腿,strict + 禁 force-push 与删除。
+   **enforce_admins=false(实证)**:true 时直推遭 `GH006 — N of N required status
+   checks are expected` 拒绝——required checks 连直推一起卡,并非只卡 PR 合并;
+   owner 直推工作流优先故放开,required checks 实际约束非管理员 actor。
+   paths 过滤的工作流不进 required(kongming codeql、muniu plugins——PR 不触发即
+   Expected 卡死合并),eval-nightly/release 等非 PR 触发面同理。若未来要对自己也
+   硬卡 CI,路径=PR 流或 rulesets 按规则配 bypass。
 
 ## 开放决策项
 
