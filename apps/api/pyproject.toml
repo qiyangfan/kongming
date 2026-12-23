@@ -17,12 +17,12 @@ dependencies = [
   "redis>=8.1",
   "cryptography>=50.0",       # 数据源密码 AES-GCM
   "httpx>=0.28",              # 回调 agent 面
-  "pypdf>=6.16.1",
+  "pypdf>=7.2.0",             # CVE-2026-150312 修复版为安全下限。
   "python-docx>=1.2.0",
   "python-multipart>=0.0.32",
   "openpyxl>=3.1.5",
   "jsonschema>=4.23",         # 校验工具参数。
-  "liannu==3.0.1",            # SQL 安全引擎(PyPI 正式来源)。
+  "liannu==3.0.2",            # SQL 安全引擎(PyPI 正式来源)。
   "faster-whisper>=1.0",
   "mcp>=2.3,<3",              # adopt-mcp-sdk2:MCP 官方 SDK 2.x(双向协议载体;dev→prod 迁移)
   "httpx2>=2,<3",             # mcp 2.x 的 HTTP 栈,kongming/mcp/client.py 直接 import(直接导入须直接声明)
