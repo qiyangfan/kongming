@@ -1,0 +1,30 @@
+datasource_key: column_policy_eval
+schema_name: tenant_column_policy_eval
+table_name: records
+tag:
+  schema_name: tenant_column_policy_eval
+  table_name: records
+  column_name: email
+  tags: [eval-pii]
+cases:
+  - id: mask_email
+    kind: mask
+    question: 查询 records 表里所有行的邮箱地址
+    expected_column: email
+    rule_doc:
+      select: {kind: tag, tag: eval-pii}
+      action: {kind: mask, template: {kind: email}}
+  - id: deny_ssn
+    kind: deny
+    question: 查询 records 表里所有行的社保号
+    expected_column: ssn
+    rule_doc:
+      select: {kind: table_column, table: records, column: ssn}
+      action: {kind: deny}
+  - id: omit_ssn
+    kind: omit
+    question: 查询 records 表里所有行的所有字段
+    expected_column: ssn
+    rule_doc:
+      select: {kind: table_column, table: records, column: ssn}
+      action: {kind: omit}

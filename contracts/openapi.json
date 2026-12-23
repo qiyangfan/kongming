@@ -2304,6 +2304,436 @@
         }
       }
     },
+    "/system/datasource/{datasource_key}/column-policy/tags": {
+      "get": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "List Tags",
+        "description": "列出指定租户数据源的列标签。",
+        "operationId": "list_tags_system_datasource__datasource_key__column_policy_tags_get",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Tenant Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ColumnTagOut"
+                  },
+                  "title": "Response List Tags System Datasource  Datasource Key  Column Policy Tags Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Save Tag",
+        "operationId": "save_tag_system_datasource__datasource_key__column_policy_tags_put",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/datasource/{datasource_key}/column-policy/tags/{tag_id}": {
+      "delete": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Delete Tag",
+        "operationId": "delete_tag_system_datasource__datasource_key__column_policy_tags__tag_id__delete",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "tag_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Tag Id"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Tenant Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/datasource/{datasource_key}/column-policy/rules": {
+      "get": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "List Rules",
+        "description": "列出指定租户数据源的列规则。",
+        "operationId": "list_rules_system_datasource__datasource_key__column_policy_rules_get",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Tenant Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ColumnRuleOut"
+                  },
+                  "title": "Response List Rules System Datasource  Datasource Key  Column Policy Rules Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Save Rule",
+        "operationId": "save_rule_system_datasource__datasource_key__column_policy_rules_post",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Save Rule System Datasource  Datasource Key  Column Policy Rules Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/datasource/{datasource_key}/column-policy/rules/{rule_id}": {
+      "put": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Update Rule",
+        "description": "校验并更新列规则。",
+        "operationId": "update_rule_system_datasource__datasource_key__column_policy_rules__rule_id__put",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Delete Rule",
+        "operationId": "delete_rule_system_datasource__datasource_key__column_policy_rules__rule_id__delete",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Tenant Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/datasource/{datasource_key}/column-policy/rules/{rule_id}/status": {
+      "put": {
+        "tags": [
+          "column-policy"
+        ],
+        "summary": "Set Rule Status",
+        "operationId": "set_rule_status_system_datasource__datasource_key__column_policy_rules__rule_id__status_put",
+        "parameters": [
+          {
+            "name": "datasource_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Datasource Key"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatusIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/rag/documents/upload": {
       "post": {
         "tags": [
@@ -4975,6 +5405,143 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/sql/{audit_id}/interpretation": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Sql Interpretation",
+        "operationId": "sql_interpretation_audit_sql__audit_id__interpretation_get",
+        "parameters": [
+          {
+            "name": "audit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Audit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Sql Interpretation Audit Sql  Audit Id  Interpretation Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/sql/{audit_id}/advisory": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Sql Advisory",
+        "operationId": "sql_advisory_audit_sql__audit_id__advisory_get",
+        "parameters": [
+          {
+            "name": "audit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Audit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Sql Advisory Audit Sql  Audit Id  Advisory Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/workload": {
+      "post": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Workload Analysis",
+        "description": "从可见审计行组装 PASS 样本并透传连弩分析报告。",
+        "operationId": "workload_analysis_audit_workload_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkloadAnalysisIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Workload Analysis Audit Workload Post"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "审计样本在读取期间变化，未生成部分报告"
           },
           "422": {
             "description": "Validation Error",
@@ -15685,6 +16252,113 @@
         ],
         "title": "CollabWorkerStartIn"
       },
+      "ColumnRuleOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "rule_doc": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rule Doc"
+          },
+          "max_complexity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Complexity"
+          },
+          "max_in_values": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max In Values"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "DISABLED"
+            ],
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "rule_doc",
+          "max_complexity",
+          "max_in_values",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ColumnRuleOut"
+      },
+      "ColumnTagOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "schema_name": {
+            "type": "string",
+            "title": "Schema Name"
+          },
+          "table_name": {
+            "type": "string",
+            "title": "Table Name"
+          },
+          "column_name": {
+            "type": "string",
+            "title": "Column Name"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "schema_name",
+          "table_name",
+          "column_name",
+          "tags"
+        ],
+        "title": "ColumnTagOut"
+      },
       "ConnectorIn": {
         "properties": {
           "key": {
@@ -21722,6 +22396,59 @@
         "title": "RoleUpdateIn",
         "description": "role_key 创建后不可修改。"
       },
+      "RuleIn": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "rule_doc": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rule Doc"
+          },
+          "max_complexity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Complexity"
+          },
+          "max_in_values": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max In Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "name",
+          "rule_doc"
+        ],
+        "title": "RuleIn"
+      },
       "RuleListOut": {
         "properties": {
           "rules": {
@@ -22729,6 +23456,26 @@
         ],
         "title": "StartOut"
       },
+      "StatusIn": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "status": {
+            "type": "string",
+            "pattern": "^(ACTIVE|DISABLED)$",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "status"
+        ],
+        "title": "StatusIn"
+      },
       "StepOut": {
         "properties": {
           "id": {
@@ -23454,6 +24201,51 @@
         ],
         "title": "SuggestionsOut",
         "description": "GET /chat/suggestions 响应:建议问句清单(空=无建议,静默隐藏)。"
+      },
+      "TagIn": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          },
+          "schema_name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Schema Name"
+          },
+          "table_name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Table Name"
+          },
+          "column_name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Column Name"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Tags"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "schema_name",
+          "table_name",
+          "column_name",
+          "tags"
+        ],
+        "title": "TagIn"
       },
       "TaskCreateOut": {
         "properties": {
@@ -26130,6 +26922,67 @@
           "enabled"
         ],
         "title": "WorkflowVersionBriefOut"
+      },
+      "WorkloadAnalysisIn": {
+        "properties": {
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "datasource_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Datasource Key"
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Time"
+          },
+          "end_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End Time"
+          },
+          "threshold_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold Ms"
+          },
+          "ranking": {
+            "type": "string",
+            "enum": [
+              "sum",
+              "mean",
+              "max"
+            ],
+            "title": "Ranking"
+          }
+        },
+        "type": "object",
+        "required": [
+          "datasource_key",
+          "start_time",
+          "end_time",
+          "ranking"
+        ],
+        "title": "WorkloadAnalysisIn"
       }
     }
   }

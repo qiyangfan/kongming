@@ -39,6 +39,7 @@ from kongming.bot.router import router as bot_router
 from kongming.chat.dependencies import install_turn_canceler
 from kongming.chat.internal_router import router as chat_internal_router
 from kongming.chat.router import router as chat_router
+from kongming.column_policy.router import router as column_policy_router
 from kongming.config import get_settings
 from kongming.connector.router import router as connector_router
 from kongming.control.dependencies import get_control_runtime
@@ -543,6 +544,7 @@ app.include_router(chat_internal_router)
 app.include_router(stt_router)
 app.include_router(system_router)
 app.include_router(datasource_router)
+app.include_router(column_policy_router)
 app.include_router(rag_router)
 app.include_router(rag_internal_router)
 app.include_router(rag_doc_router)

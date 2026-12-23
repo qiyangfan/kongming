@@ -43,7 +43,10 @@ async def get_or_create_engine(key: str = "default", dsn: URL | None = None) -> 
 
 
 async def evict_engine(key: str) -> None:
-    """定向失效(pop+dispose);不存在则 no-op。dispose 失败由调用方按尽力而为处理。"""
+    """定向失效只读连接池和关联目录缓存;dispose 失败由调用方按尽力而为处理。"""
+    from kongming.column_policy.catalog import evict_datasource
+
+    await evict_datasource(key)
     async with _ENGINE_LOCK:
         engine = _ENGINES.pop(key, None)
     if engine is not None:

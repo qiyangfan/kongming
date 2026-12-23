@@ -429,6 +429,30 @@ async def test_delete_evicts_and_rejects(
     _, token = await _admin(client, session, make_user)
     tid = await _mk_tenant(session, "dta")
     ds_id = await _mk_ds(session, "dyndel", tid)
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_tag "
+            "(id, tenant_id, datasource_key, schema_name, table_name, column_name, tags) "
+            "VALUES (gen_random_uuid(), :tenant_id, 'dyndel', 'ds_dyn', 'goods', 'id', "
+            "ARRAY['sensitive'])"
+        ),
+        {"tenant_id": tid},
+    )
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule "
+            "(id, tenant_id, datasource_key, name, rule_doc, status) "
+            "VALUES (gen_random_uuid(), :tenant_id, 'dyndel', 'temporary', "
+            "CAST(:rule_doc AS jsonb), 'DISABLED')"
+        ),
+        {
+            "tenant_id": tid,
+            "rule_doc": (
+                '{"select":{"kind":"column_pattern","pattern":"*"},"action":{"kind":"deny"}}'
+            ),
+        },
+    )
+    await session.commit()
     p = _payload("dta", "SELECT 1", datasource_key="dyndel")
     resp = await client.post("/internal/sql/execute", json=p, headers=INTERNAL)
     assert resp.json()["verdict"] == "PASS"
@@ -437,6 +461,24 @@ async def test_delete_evicts_and_rejects(
     )
     assert r.status_code == 204
     assert "dyndel" not in executor._ENGINES
+    assert (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM public.sys_datasource_column_tag "
+                "WHERE tenant_id=:tenant_id AND datasource_key='dyndel'"
+            ),
+            {"tenant_id": tid},
+        )
+    ).scalar_one() == 0
+    assert (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM public.sys_datasource_column_rule "
+                "WHERE tenant_id=:tenant_id AND datasource_key='dyndel'"
+            ),
+            {"tenant_id": tid},
+        )
+    ).scalar_one() == 0
     resp = await client.post("/internal/sql/execute", json=p, headers=INTERNAL)
     assert resp.status_code == 400
     reasons = await _audit_reasons(session, p["trace_id"])

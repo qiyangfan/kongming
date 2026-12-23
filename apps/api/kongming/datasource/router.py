@@ -280,6 +280,7 @@ async def delete_datasource(
         semantic_cleaner=_SemanticCleanerAdapter().bind(session),
         # 建议缓存级联失效(与删除同事务,不留孤儿行)
         suggestion_evictor=_SuggestionEvictor(session),
+        column_policy_cleaner=_ColumnPolicyCleaner(session),
     )
 
 
@@ -307,6 +308,19 @@ class _SemanticCleanerAdapter:
         await SqlDocumentRepo(
             self._session, ts_config=get_settings().rag_fulltext_ts_config
         ).delete_by_datasource(tenant_id=tenant_id, datasource_key=datasource_key)
+
+
+class _ColumnPolicyCleaner:
+    """组合根:数据源删除时清理同租户下的列级策略。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:
+        """用当前删除事务清理数据源关联的列策略。"""
+        from kongming.column_policy.repository import SqlColumnPolicyRepo
+
+        await SqlColumnPolicyRepo(self._session).delete_by_datasource(tenant_id, datasource_key)
 
 
 class _SuggestionEvictor:

@@ -134,6 +134,12 @@ class SemanticCleaner(Protocol):
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None: ...
 
 
+class ColumnPolicyCleaner(Protocol):
+    """数据源删除时在同一事务清理列标签和规则。"""
+
+    async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None: ...
+
+
 class RagCtxEvictor(Protocol):
     """rag 检索缓存失效窄端口(数据源删除或连接信息变更时同步失效该源检索缓存)。"""
 

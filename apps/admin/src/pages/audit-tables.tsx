@@ -9,7 +9,7 @@ import { formatDateTime, formatDuration } from "@kongming/api-client/datetime";
 export type SqlItem = NonNullable<Awaited<ReturnType<typeof sqlAuditPage>>["items"]>[number];
 export type OperItem = NonNullable<Awaited<ReturnType<typeof operLogPage>>["items"]>[number];
 
-const VERDICT_META: StatusMeta = {
+export const VERDICT_META: StatusMeta = {
   PASS: { label: "通过", variant: "default" },
   BLOCKED: { label: "拦截", variant: "secondary" },
   ERROR: { label: "失败", variant: "outline" },

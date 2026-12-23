@@ -9,28 +9,31 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 async def fetch_fk_pairs(
     conn: AsyncSession | AsyncConnection, *, schemas: list[str]
 ) -> list[dict[str, Any]]:
-    """按 schema 集取外键列对(多列外键按 position_in_unique_constraint 配对)。"""
+    """按 schema 集读取外键列对;复合键按 `pg_constraint` 列数组顺序配对。"""
+    # 外键名只在表内唯一,用关系 OID 配对可避免不同表的同名约束串在一起。
     rows = (
         (
             await conn.execute(
                 text(
-                    "SELECT fk.table_schema, fk.table_name, fk.column_name,"
-                    "       pk.table_schema AS f_schema, pk.table_name AS f_table,"
-                    "       pk.column_name AS f_col, fk.constraint_name,"
-                    "       fk.ordinal_position"
-                    " FROM information_schema.table_constraints tc"
-                    " JOIN information_schema.key_column_usage fk"
-                    "   ON tc.constraint_name=fk.constraint_name"
-                    "  AND tc.table_schema=fk.table_schema"
-                    " JOIN information_schema.referential_constraints rc"
-                    "   ON tc.constraint_name=rc.constraint_name"
-                    "  AND tc.constraint_schema=rc.constraint_schema"
-                    " JOIN information_schema.key_column_usage pk"
-                    "   ON rc.unique_constraint_name=pk.constraint_name"
-                    "  AND rc.unique_constraint_schema=pk.constraint_schema"
-                    "  AND pk.ordinal_position = fk.position_in_unique_constraint"
-                    " WHERE tc.constraint_type='FOREIGN KEY'"
-                    "   AND fk.table_schema = ANY(CAST(:ss AS text[]))"
+                    "SELECT source_ns.nspname AS table_schema, source.relname AS table_name,"
+                    "       source_att.attname AS column_name,"
+                    "       target_ns.nspname AS f_schema, target.relname AS f_table,"
+                    "       target_att.attname AS f_col, fk.conname AS constraint_name,"
+                    "       key_pair.ordinality AS ordinal_position"
+                    " FROM pg_constraint fk"
+                    " JOIN pg_class source ON source.oid=fk.conrelid"
+                    " JOIN pg_namespace source_ns ON source_ns.oid=source.relnamespace"
+                    " JOIN pg_class target ON target.oid=fk.confrelid"
+                    " JOIN pg_namespace target_ns ON target_ns.oid=target.relnamespace"
+                    " JOIN LATERAL unnest(fk.conkey, fk.confkey) WITH ORDINALITY"
+                    " AS key_pair(source_attnum, target_attnum, ordinality) ON TRUE"
+                    " JOIN pg_attribute source_att ON source_att.attrelid=source.oid"
+                    "  AND source_att.attnum=key_pair.source_attnum"
+                    " JOIN pg_attribute target_att ON target_att.attrelid=target.oid"
+                    "  AND target_att.attnum=key_pair.target_attnum"
+                    " WHERE fk.contype='f'"
+                    "   AND source_ns.nspname = ANY(CAST(:ss AS text[]))"
+                    " ORDER BY source_ns.nspname, source.relname, fk.conname, key_pair.ordinality"
                 ),
                 {"ss": schemas},
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlglot import exp
@@ -44,6 +45,17 @@ def firewall_policy_doc() -> dict[str, Any]:
         "use_dialect_defaults": False,
         "forbidden_functions": sorted(FORBIDDEN_FUNCS),
     }
+
+
+def firewall_column_policy_doc(active_rules: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """将启用的列规则与各自限额合并进统一防火墙策略。"""
+    policy_doc = firewall_policy_doc()
+    policy_doc["column_rules"] = [item["rule_doc"] for item in active_rules]
+    for key in ("max_complexity", "max_in_values"):
+        values = [int(item[key]) for item in active_rules if item.get(key) is not None]
+        if values:
+            policy_doc[key] = min(values)
+    return policy_doc
 
 
 def reserved_policy_doc() -> dict[str, Any]:

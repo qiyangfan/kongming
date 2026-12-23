@@ -1,21 +1,34 @@
 """chat 领域异常与用户文案映射(用例/适配/suggestions 共用)。"""
 
+# 顺序敏感:按登记序先命中先用。
+# MEMORY_SENSITIVE 是显式记忆敏感拒落,与通用安全检查区分;GUARDRAIL 对外不点名规则;
+# RESERVED_TABLE 中性不责备——常见成因是模型越界而非用户过错。
+_PREFIX_RULES: tuple[tuple[str, str], ...] = (
+    ("MEMORY_SENSITIVE", "该内容含敏感信息(密码/密钥/证件等),不予记忆"),
+    ("GUARDRAIL", "内容未通过安全检查,请调整后重试"),
+    ("DATA_SCOPE", "该查询超出您的数据范围,暂不支持"),
+    ("RESERVED_TABLE", "该问题涉及的数据不允许查询,请调整问法或咨询管理员"),
+)
+# 列级策略码随执行原因带 "BLOCKED: " 包装到达,按子串匹配(子串在码表内唯一)。
+# COLUMN_DENIED 沿用中性不责备口径;CATALOG_REQUIRED 是服务端配置问题,非用户过错。
+_SUBSTR_RULES: tuple[tuple[str, str], ...] = (
+    ("COLUMN_DENIED", "该问题涉及的数据不允许查询,请调整问法或咨询管理员"),
+    ("LIMIT_NOT_ENFORCED", "该查询超出当前策略允许的规模限制,请收窄问题后重试"),
+    ("CATALOG_REQUIRED", "该数据源的列级策略配置暂不可用,请联系管理员"),
+)
+_FALLBACK_NON_READONLY = "该查询涉及非只读操作,已被拒绝"
+
 
 def blocked_friendly(reason: str | None) -> str:
     """按拦截原因前缀映射用户文案;问答与执行计划共用。"""
     r = reason or ""
-    if r.startswith("MEMORY_SENSITIVE"):
-        # 显式记忆敏感内容拒落(独立文案,与通用安全检查区分)
-        return "该内容含敏感信息(密码/密钥/证件等),不予记忆"
-    if r.startswith("GUARDRAIL"):
-        # 输入护栏拦截(对外不点名规则,统一安全检查文案)
-        return "内容未通过安全检查,请调整后重试"
-    if r.startswith("DATA_SCOPE"):
-        return "该查询超出您的数据范围,暂不支持"
-    if r.startswith("RESERVED_TABLE"):
-        # 中性不责备——常见成因是模型越界而非用户过错
-        return "该问题涉及的数据不允许查询,请调整问法或咨询管理员"
-    return "该查询涉及非只读操作,已被拒绝"
+    for marker, message in _PREFIX_RULES:
+        if r.startswith(marker):
+            return message
+    for marker, message in _SUBSTR_RULES:
+        if marker in r:
+            return message
+    return _FALLBACK_NON_READONLY
 
 
 class TenantForbidden(Exception):

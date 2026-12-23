@@ -22,6 +22,7 @@ interface DatasourcesTableProps {
   toggleError: string;
   onToggle: (item: DatasourceItemOut) => void;
   onEdit: (item: DatasourceItemOut) => void;
+  onPolicies: (item: DatasourceItemOut) => void;
   onDelete: (item: DatasourceItemOut) => void;
 }
 
@@ -98,6 +99,12 @@ export function DatasourcesTable(props: DatasourcesTableProps) {
         },
       ]}
       actions={[
+        {
+          label: (item) => (item.status === "ACTIVE" ? "列标签与规则" : "列标签与规则（需启用）"),
+          onSelect: props.onPolicies,
+          isDisabled: (item) => item.status !== "ACTIVE",
+          disabledReason: "请先启用数据源",
+        },
         { label: "编辑", onSelect: props.onEdit },
         { label: "删除", destructive: true, onSelect: props.onDelete },
       ]}

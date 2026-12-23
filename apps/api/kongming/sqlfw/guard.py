@@ -140,6 +140,11 @@ def _load_engine() -> Any:
     return _engine
 
 
+def get_engine_client() -> Any | None:
+    """返回惰性加载的连弩客户端，缺失时返回空值。"""
+    return _load_engine()
+
+
 def startup_self_check() -> bool:
     """启动自检:绑定 + Kongming 策略冒烟;失败告警降级 builtin,不阻断启动。"""
     if _mode == MODE_BUILTIN:

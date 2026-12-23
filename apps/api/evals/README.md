@@ -111,6 +111,7 @@ podman exec kongming-redis-1 redis-cli --scan --pattern 'km:ragctx:*' | xargs -r
 | `sql_structural.yaml` | 2026-11-29 结构型题 20 道(窗口/CTE/HAVING/UNION/自连接/NULL/日期/百分比/相关子查询) |
 | `sakila_multi_turn.yaml` / `olist_multi_turn.yaml` | 多轮 turns[](8+8 case;2026-11-29 各补 2 个修正/聚合追问) |
 | `datasource.yaml` | 动态数据源(sakila 显式 key ×3 + 跨租户拒绝 ×1) |
+| `column_policy/fixture.yaml` | 独立列策略源的遮罩、拒绝和星号展开省略评测;规则与标签每题注入并按新增 ID 清理 |
 | `default.yaml` | default 数据源负例(实体领域错配,expect_no_data ×2) |
 | `retrieval/retrieval_eval.yaml` | 文档检索质量(retrieval-eval;corpus/ 语料幂等上传,28 题=single_hop 13+multi_hop_doc 6+multi_hop_cross 9,gold=文档名+必含片段) |
 | `retrieval/retrieval_scale.yaml` | 实验室规模语料(生成器 `generate_scale_corpus.py` 产出:corpus_scale/ 45 文档 234 父块,74 题,含 36 店近似干扰条款;`KM_EVAL_RETRIEVAL_DATASET` 切换) |
@@ -122,6 +123,14 @@ podman exec kongming-redis-1 redis-cli --scan --pattern 'km:ragctx:*' | xargs -r
 | `retrieval/retrieval_linkage_answer.yaml` | 答案级二次取证验收集(12 题跨文档/多跳;经 `/chat/query` 检查 gold 文档入 sources、引用键合法与子句覆盖) |
 | `retrieval/retrieval_linkage_negative.yaml` | 实体链接负例 8 条(语料外问题;`test_linkage_negative.py` 断言不产生目标文档链接) |
 | `retrieval/format_qa.py` | 文档格式回归:Markdown 表格/DOCX 表格/PDF 文本层/扫描件异步导入/长文档;真实上传→检索→问答,清理临时文档,测试入口 `retrieval/test_format_qa.py` |
+
+列策略真实链路需预先配置 `KM_EVAL_COLUMN_DATASOURCE_KEY`、
+`KM_EVAL_COLUMN_TENANT_ID` 与可供问答使用的 `records(email, ssn)` 表；此数据源
+不得指向 sakila 或 olist。列策略评测会按租户和数据源加数据库锁，避免并发轮次
+互相清理；评测进程的 `KM_DATABASE_URL` 必须与 API 指向同一数据库。通过
+`KM_EVAL_ACCESS_TOKEN=… KM_EVAL_COLUMN_DATASOURCE_KEY=column_policy_eval KM_EVAL_COLUMN_TENANT_ID=…`
+`apps/api/.venv/bin/pytest apps/api/evals/column_policy -m policy` 运行。
+未配置专用租户 ID 时该组明确跳过。
 
 用例字段:`id`(tenant 前缀推断租户)/`question`/`gold_sql`/
 `expected_tables`/`category`;可选 `tenant`/`datasource_key`(动态路径)/

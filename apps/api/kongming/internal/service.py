@@ -13,6 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.engine import URL
@@ -22,12 +23,19 @@ from kongming.audit.models import SqlAuditEntry
 from kongming.audit.writer import SqlAuditWriter
 from kongming.config import get_settings
 from kongming.datascope import applier
-from kongming.datascope.models import AppliedSQL, DataScopeUnsupported
+from kongming.datascope.models import (
+    COL_CREATE_BY,
+    COL_DEPT_ID,
+    AppliedSQL,
+    DataScopeUnsupported,
+    FilterType,
+)
 from kongming.datasource.cipher import get_cipher
 from kongming.datasource.models import CredentialUndecryptable
 from kongming.datasource.repository import SqlDatasourceRepo
 from kongming.internal.executor import get_or_create_engine
 from kongming.sqlfw import guard
+from kongming.sqlfw.liannu_policy import firewall_column_policy_doc
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +225,14 @@ async def _apply_defenses(
     if isinstance(applied, ExecResult):
         return applied
 
+    column_result = await _apply_column_rules(
+        ctx, session, engine, applied, route_schema=route_schema
+    )
+    if isinstance(column_result, ExecResult):
+        return column_result
+    if column_result is not None:
+        applied = column_result
+
     # 6. 改写产物复检:防火墙 + 保留表拒读 + schema 边界(纵深防御,datascope spec 清单 10)
     blocked = await _recheck_rewrite(
         ctx, applied, datasource_key=ctx.datasource_key, route_schema=route_schema
@@ -332,6 +348,108 @@ async def _apply_data_scope(
     if applied.warning:
         log.warning("data_scope 降级: %s (trace_id=%s)", applied.warning, ctx.trace_id)
     return applied
+
+
+async def _apply_column_rules(
+    ctx: _ExecContext,
+    session: AsyncSession,
+    engine: AsyncEngine,
+    applied: AppliedSQL,
+    *,
+    route_schema: str,
+) -> AppliedSQL | ExecResult | None:
+    """只在配置列规则的数据源调用连弩，并保留数据范围绑定值。"""
+    from kongming.column_policy.repository import SqlColumnPolicyRepo
+
+    rules = await SqlColumnPolicyRepo(session).list_rules(ctx.tenant_id, ctx.datasource_key)
+    active_rules = [item for item in rules if item["status"] == "ACTIVE"]
+    if not active_rules:
+        return None
+    client = guard.get_engine_client()
+    if client is None:
+        return await ctx.fin("ERROR", ctx.sql_text, "LIANNU_ENGINE_UNAVAILABLE")
+    try:
+        return await _apply_configured_column_rules(
+            ctx, session, engine, applied, route_schema, client, active_rules
+        )
+    except Exception as exc:  # noqa: BLE001
+        return await _column_rule_error(ctx, client, exc)
+
+
+async def _apply_configured_column_rules(
+    ctx: _ExecContext,
+    session: AsyncSession,
+    engine: AsyncEngine,
+    applied: AppliedSQL,
+    route_schema: str,
+    client: Any,
+    active_rules: list[dict[str, Any]],
+) -> AppliedSQL | ExecResult:
+    """构造目录与合并策略，调用连弩生成可执行计划。"""
+    from kongming.column_policy.catalog import build_catalog
+
+    catalog = await build_catalog(
+        session,
+        engine,
+        tenant_id=ctx.tenant_id,
+        datasource_key=ctx.datasource_key,
+        schemas=[route_schema] if ctx.datasource_key == "default" else [route_schema, "public"],
+    )
+    policy = client.module.Policy(firewall_column_policy_doc(active_rules), dialect="postgres")
+    return await _apply_column_plan(ctx, client, policy, catalog, applied)
+
+
+async def _apply_column_plan(
+    ctx: _ExecContext, client: Any, policy: Any, catalog: dict[str, Any], applied: AppliedSQL
+) -> AppliedSQL | ExecResult:
+    """调用 guard/release 并把引擎参数名映射回原数据范围值。"""
+    if applied.params:
+        scoped_filter = _column_scope_filter(applied)
+        if scoped_filter is None:
+            return await ctx.fin("ERROR", ctx.sql_text, "DATA_SCOPE_FILTER_UNRESOLVED")
+        filter_spec, values = scoped_filter
+        result = client.engine.guard_with_catalog(ctx.sql_text, filter_spec, policy, catalog)
+        params = dict(zip(result["params"], values, strict=True))
+    else:
+        result = client.engine.release_with_catalog(ctx.sql_text, policy, catalog)
+        params = {}
+    return AppliedSQL(sql=result["sql"], params=params, warning=applied.warning)
+
+
+def _column_scope_filter(applied: AppliedSQL) -> tuple[str, list[Any]] | None:
+    """从数据范围改写元数据生成连弩过滤条件。"""
+    scope_filter = applied.scope_filter
+    if scope_filter is None or scope_filter.column not in {COL_CREATE_BY, COL_DEPT_ID}:
+        return None
+    values = list(applied.params.values())
+    if scope_filter.type is FilterType.USER_EQ and len(values) == 1:
+        operator = "eq"
+    elif scope_filter.type is FilterType.DEPT_IN and values:
+        operator = f"in:{len(values)}"
+    else:
+        return None
+    return f"{scope_filter.column}:{operator}", values
+
+
+async def _column_rule_error(ctx: _ExecContext, client: Any, exc: Exception) -> ExecResult:
+    """将连弩异常写入审计，并区分规则拒绝与目录缺失。"""
+    detail = str(exc)
+    if not isinstance(exc, client.module.BlockedError):
+        return await ctx.fin("ERROR", ctx.sql_text, f"LIANNU_ENGINE_ERROR: {detail}")
+    verdict = "BLOCKED"
+    try:
+        parsed: object = json.loads(detail)
+        if isinstance(parsed, dict):
+            report = cast(dict[str, object], parsed)
+            detail = json.dumps(report, ensure_ascii=False)
+            report_verdict = report.get("verdict")
+            if isinstance(report_verdict, str) and report_verdict in {"BLOCKED", "ERROR"}:
+                verdict = report_verdict
+    except (TypeError, ValueError):
+        pass
+    if "CATALOG_REQUIRED" in detail:
+        verdict = "ERROR"
+    return await ctx.fin(verdict, ctx.sql_text, detail)
 
 
 async def _recheck_rewrite(

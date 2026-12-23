@@ -202,3 +202,51 @@ def test_k8s_multihop_spans_distinct_parents() -> None:
         if len(keys) < 2:
             problems.append(f"{question['id']} 证据父块={sorted(keys)}")
     assert problems == []
+
+
+def test_column_policy_eval_fixture_is_isolated_and_complete() -> None:
+    """列权限评测使用独立数据源，并覆盖遮罩、拒绝和星号展开省略。"""
+    fixture_path = _EVALS / "column_policy" / "fixture.yaml"
+    fixture = _load(fixture_path)
+    assert fixture_path not in set(_EVALS.glob("*.yaml"))
+    assert fixture["datasource_key"] not in {"sakila", "olist"}
+    assert fixture["schema_name"] and fixture["table_name"]
+    assert fixture["tag"]["column_name"] == "email"
+    cases = cast("list[dict[str, Any]]", fixture["cases"])
+    assert {case["kind"] for case in cases} == {"mask", "deny", "omit"}
+    assert len({case["id"] for case in cases}) == len(cases)
+    for case in cases:
+        assert case["question"].strip()
+        assert case["rule_doc"]["select"]
+        assert case["rule_doc"]["action"]["kind"] == case["kind"]
+        assert case["expected_column"] in {"email", "ssn"}
+
+
+async def test_column_policy_eval_fixture_lock_excludes_same_source_tenant() -> None:
+    from sqlalchemy import text
+
+    from evals.column_policy.runner import fixture_source_lock
+    from kongming.db import get_engine
+
+    datasource_key = "column_policy_eval"
+    tenant_id = "tenant-a"
+    lock_key = f"kongming:column-policy-eval:{tenant_id}:{datasource_key}"
+    engine = get_engine()
+
+    async with (
+        fixture_source_lock(datasource_key, tenant_id),
+        engine.connect() as connection,
+        connection.begin(),
+    ):
+        acquired = await connection.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": lock_key},
+        )
+        assert acquired is False
+
+    async with engine.connect() as connection, connection.begin():
+        acquired = await connection.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": lock_key},
+        )
+        assert acquired is True

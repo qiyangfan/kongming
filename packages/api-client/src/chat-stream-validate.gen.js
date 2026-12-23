@@ -1005,6 +1005,64 @@ const schema31 = {
       required: ["task_id", "tenant_key", "run_id", "worker_no", "subgoal"],
       title: "CollabWorkerStartIn",
     },
+    ColumnRuleOut: {
+      properties: {
+        id: { type: "string", format: "uuid", title: "Id" },
+        name: { type: "string", title: "Name" },
+        rule_doc: {
+          additionalProperties: true,
+          type: "object",
+          title: "Rule Doc",
+        },
+        max_complexity: {
+          anyOf: [{ type: "integer" }, { type: "null" }],
+          title: "Max Complexity",
+        },
+        max_in_values: {
+          anyOf: [{ type: "integer" }, { type: "null" }],
+          title: "Max In Values",
+        },
+        status: {
+          type: "string",
+          enum: ["ACTIVE", "DISABLED"],
+          title: "Status",
+        },
+        created_at: {
+          type: "string",
+          format: "date-time",
+          title: "Created At",
+        },
+        updated_at: {
+          type: "string",
+          format: "date-time",
+          title: "Updated At",
+        },
+      },
+      type: "object",
+      required: [
+        "id",
+        "name",
+        "rule_doc",
+        "max_complexity",
+        "max_in_values",
+        "status",
+        "created_at",
+        "updated_at",
+      ],
+      title: "ColumnRuleOut",
+    },
+    ColumnTagOut: {
+      properties: {
+        id: { type: "string", format: "uuid", title: "Id" },
+        schema_name: { type: "string", title: "Schema Name" },
+        table_name: { type: "string", title: "Table Name" },
+        column_name: { type: "string", title: "Column Name" },
+        tags: { items: { type: "string" }, type: "array", title: "Tags" },
+      },
+      type: "object",
+      required: ["id", "schema_name", "table_name", "column_name", "tags"],
+      title: "ColumnTagOut",
+    },
     ConnectorIn: {
       properties: {
         key: { type: "string", maxLength: 64, minLength: 2, title: "Key" },
@@ -4223,6 +4281,34 @@ const schema31 = {
       title: "RoleUpdateIn",
       description: "role_key 创建后不可修改。",
     },
+    RuleIn: {
+      properties: {
+        tenant_id: { type: "string", format: "uuid", title: "Tenant Id" },
+        name: { type: "string", maxLength: 128, minLength: 1, title: "Name" },
+        rule_doc: {
+          additionalProperties: true,
+          type: "object",
+          title: "Rule Doc",
+        },
+        max_complexity: {
+          anyOf: [
+            { type: "integer", maximum: 2147483647, exclusiveMinimum: 0 },
+            { type: "null" },
+          ],
+          title: "Max Complexity",
+        },
+        max_in_values: {
+          anyOf: [
+            { type: "integer", maximum: 2147483647, exclusiveMinimum: 0 },
+            { type: "null" },
+          ],
+          title: "Max In Values",
+        },
+      },
+      type: "object",
+      required: ["tenant_id", "name", "rule_doc"],
+      title: "RuleIn",
+    },
     RuleListOut: {
       properties: {
         rules: {
@@ -4754,6 +4840,19 @@ const schema31 = {
       required: ["authorize_url"],
       title: "StartOut",
     },
+    StatusIn: {
+      properties: {
+        tenant_id: { type: "string", format: "uuid", title: "Tenant Id" },
+        status: {
+          type: "string",
+          pattern: "^(ACTIVE|DISABLED)$",
+          title: "Status",
+        },
+      },
+      type: "object",
+      required: ["tenant_id", "status"],
+      title: "StatusIn",
+    },
     StepOut: {
       properties: {
         id: { type: "string", title: "Id" },
@@ -5119,6 +5218,45 @@ const schema31 = {
       title: "SuggestionsOut",
       description:
         "GET /chat/suggestions 响应:建议问句清单(空=无建议,静默隐藏)。",
+    },
+    TagIn: {
+      properties: {
+        tenant_id: { type: "string", format: "uuid", title: "Tenant Id" },
+        schema_name: {
+          type: "string",
+          maxLength: 64,
+          minLength: 1,
+          title: "Schema Name",
+        },
+        table_name: {
+          type: "string",
+          maxLength: 128,
+          minLength: 1,
+          title: "Table Name",
+        },
+        column_name: {
+          type: "string",
+          maxLength: 128,
+          minLength: 1,
+          title: "Column Name",
+        },
+        tags: {
+          items: { type: "string" },
+          type: "array",
+          maxItems: 32,
+          minItems: 1,
+          title: "Tags",
+        },
+      },
+      type: "object",
+      required: [
+        "tenant_id",
+        "schema_name",
+        "table_name",
+        "column_name",
+        "tags",
+      ],
+      title: "TagIn",
     },
     TaskCreateOut: {
       properties: {
@@ -6587,6 +6725,38 @@ const schema31 = {
       type: "object",
       required: ["version", "enabled"],
       title: "WorkflowVersionBriefOut",
+    },
+    WorkloadAnalysisIn: {
+      properties: {
+        tenant_id: {
+          anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
+          title: "Tenant Id",
+        },
+        datasource_key: {
+          type: "string",
+          maxLength: 128,
+          minLength: 1,
+          title: "Datasource Key",
+        },
+        start_time: {
+          type: "string",
+          format: "date-time",
+          title: "Start Time",
+        },
+        end_time: { type: "string", format: "date-time", title: "End Time" },
+        threshold_ms: {
+          anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }],
+          title: "Threshold Ms",
+        },
+        ranking: {
+          type: "string",
+          enum: ["sum", "mean", "max"],
+          title: "Ranking",
+        },
+      },
+      type: "object",
+      required: ["datasource_key", "start_time", "end_time", "ranking"],
+      title: "WorkloadAnalysisIn",
     },
   },
 };

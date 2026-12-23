@@ -568,6 +568,19 @@ async def test_rejected_reserved_table_copy_neutral(
     # 其余分态语义不动
     assert blocked_friendly("DATA_SCOPE:x") == "该查询超出您的数据范围,暂不支持"
     assert blocked_friendly("GUARDRAIL:x") == "内容未通过安全检查,请调整后重试"
+    # 列级策略码(执行原因带 "BLOCKED: " 包装,按子串命中)
+    assert blocked_friendly("BLOCKED: COLUMN_DENIED: ssn") == (
+        "该问题涉及的数据不允许查询,请调整问法或咨询管理员"
+    )
+    assert blocked_friendly("BLOCKED: LIMIT_NOT_ENFORCED: COMPLEXITY") == (
+        "该查询超出当前策略允许的规模限制,请收窄问题后重试"
+    )
+    assert blocked_friendly("BLOCKED: CATALOG_REQUIRED: NO_CATALOG") == (
+        "该数据源的列级策略配置暂不可用,请联系管理员"
+    )
+    assert blocked_friendly("BLOCKED: FORBIDDEN_FUNC: pg_sleep") == (
+        "该查询涉及非只读操作,已被拒绝"
+    )
 
 
 def test_chart_candidates_rules() -> None:

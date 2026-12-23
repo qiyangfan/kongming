@@ -58,6 +58,7 @@ class AppliedSQL:
     sql: str
     params: dict[str, object] = field(default_factory=dict[str, object])
     warning: str | None = None
+    scope_filter: ScopeFilter | None = None
 
 
 class DataScopeUnsupported(Exception):

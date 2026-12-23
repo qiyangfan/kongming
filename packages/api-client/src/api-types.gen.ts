@@ -737,6 +737,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/datasource/{datasource_key}/column-policy/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tags
+         * @description 列出指定租户数据源的列标签。
+         */
+        get: operations["list_tags_system_datasource__datasource_key__column_policy_tags_get"];
+        /** Save Tag */
+        put: operations["save_tag_system_datasource__datasource_key__column_policy_tags_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/datasource/{datasource_key}/column-policy/tags/{tag_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Tag */
+        delete: operations["delete_tag_system_datasource__datasource_key__column_policy_tags__tag_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/datasource/{datasource_key}/column-policy/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Rules
+         * @description 列出指定租户数据源的列规则。
+         */
+        get: operations["list_rules_system_datasource__datasource_key__column_policy_rules_get"];
+        put?: never;
+        /** Save Rule */
+        post: operations["save_rule_system_datasource__datasource_key__column_policy_rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/datasource/{datasource_key}/column-policy/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Rule
+         * @description 校验并更新列规则。
+         */
+        put: operations["update_rule_system_datasource__datasource_key__column_policy_rules__rule_id__put"];
+        post?: never;
+        /** Delete Rule */
+        delete: operations["delete_rule_system_datasource__datasource_key__column_policy_rules__rule_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/datasource/{datasource_key}/column-policy/rules/{rule_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Rule Status */
+        put: operations["set_rule_status_system_datasource__datasource_key__column_policy_rules__rule_id__status_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/rag/documents/upload": {
         parameters: {
             query?: never;
@@ -1361,6 +1458,60 @@ export interface paths {
         get: operations["sql_detail_audit_sql__audit_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/sql/{audit_id}/interpretation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sql Interpretation */
+        get: operations["sql_interpretation_audit_sql__audit_id__interpretation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/sql/{audit_id}/advisory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sql Advisory */
+        get: operations["sql_advisory_audit_sql__audit_id__advisory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/workload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Workload Analysis
+         * @description 从可见审计行组装 PASS 样本并透传连弩分析报告。
+         */
+        post: operations["workload_analysis_audit_workload_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4306,6 +4457,55 @@ export interface components {
              */
             trace_id: string;
         };
+        /** ColumnRuleOut */
+        ColumnRuleOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Rule Doc */
+            rule_doc: {
+                [key: string]: unknown;
+            };
+            /** Max Complexity */
+            max_complexity: number | null;
+            /** Max In Values */
+            max_in_values: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ACTIVE" | "DISABLED";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ColumnTagOut */
+        ColumnTagOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Schema Name */
+            schema_name: string;
+            /** Table Name */
+            table_name: string;
+            /** Column Name */
+            column_name: string;
+            /** Tags */
+            tags: string[];
+        };
         /** ConnectorIn */
         ConnectorIn: {
             /** Key */
@@ -6686,6 +6886,24 @@ export interface components {
             /** Data Scope Dept Ids */
             data_scope_dept_ids?: string[] | null;
         };
+        /** RuleIn */
+        RuleIn: {
+            /**
+             * Tenant Id
+             * Format: uuid
+             */
+            tenant_id: string;
+            /** Name */
+            name: string;
+            /** Rule Doc */
+            rule_doc: {
+                [key: string]: unknown;
+            };
+            /** Max Complexity */
+            max_complexity?: number | null;
+            /** Max In Values */
+            max_in_values?: number | null;
+        };
         /** RuleListOut */
         RuleListOut: {
             /** Rules */
@@ -7059,6 +7277,16 @@ export interface components {
         StartOut: {
             /** Authorize Url */
             authorize_url: string;
+        };
+        /** StatusIn */
+        StatusIn: {
+            /**
+             * Tenant Id
+             * Format: uuid
+             */
+            tenant_id: string;
+            /** Status */
+            status: string;
         };
         /** StepOut */
         StepOut: {
@@ -7434,6 +7662,22 @@ export interface components {
         SuggestionsOut: {
             /** Items */
             items: string[];
+        };
+        /** TagIn */
+        TagIn: {
+            /**
+             * Tenant Id
+             * Format: uuid
+             */
+            tenant_id: string;
+            /** Schema Name */
+            schema_name: string;
+            /** Table Name */
+            table_name: string;
+            /** Column Name */
+            column_name: string;
+            /** Tags */
+            tags: string[];
         };
         /** TaskCreateOut */
         TaskCreateOut: {
@@ -8506,6 +8750,30 @@ export interface components {
             enabled: boolean;
             /** Created At */
             created_at?: string | null;
+        };
+        /** WorkloadAnalysisIn */
+        WorkloadAnalysisIn: {
+            /** Tenant Id */
+            tenant_id?: string | null;
+            /** Datasource Key */
+            datasource_key: string;
+            /**
+             * Start Time
+             * Format: date-time
+             */
+            start_time: string;
+            /**
+             * End Time
+             * Format: date-time
+             */
+            end_time: string;
+            /** Threshold Ms */
+            threshold_ms?: number | null;
+            /**
+             * Ranking
+             * @enum {string}
+             */
+            ranking: "sum" | "mean" | "max";
         };
     };
     responses: never;
@@ -10038,6 +10306,274 @@ export interface operations {
             };
         };
     };
+    list_tags_system_datasource__datasource_key__column_policy_tags_get: {
+        parameters: {
+            query: {
+                tenant_id: string;
+            };
+            header?: never;
+            path: {
+                datasource_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnTagOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_tag_system_datasource__datasource_key__column_policy_tags_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                datasource_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_tag_system_datasource__datasource_key__column_policy_tags__tag_id__delete: {
+        parameters: {
+            query: {
+                tenant_id: string;
+            };
+            header?: never;
+            path: {
+                datasource_key: string;
+                tag_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_rules_system_datasource__datasource_key__column_policy_rules_get: {
+        parameters: {
+            query: {
+                tenant_id: string;
+            };
+            header?: never;
+            path: {
+                datasource_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnRuleOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_rule_system_datasource__datasource_key__column_policy_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                datasource_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_rule_system_datasource__datasource_key__column_policy_rules__rule_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                datasource_key: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_rule_system_datasource__datasource_key__column_policy_rules__rule_id__delete: {
+        parameters: {
+            query: {
+                tenant_id: string;
+            };
+            header?: never;
+            path: {
+                datasource_key: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_rule_status_system_datasource__datasource_key__column_policy_rules__rule_id__status_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                datasource_key: string;
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StatusIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upload_document_system_rag_documents_upload_post: {
         parameters: {
             query?: never;
@@ -11243,6 +11779,114 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SqlAuditItemOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sql_interpretation_audit_sql__audit_id__interpretation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                audit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sql_advisory_audit_sql__audit_id__advisory_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                audit_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    workload_analysis_audit_workload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkloadAnalysisIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description 审计样本在读取期间变化，未生成部分报告 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

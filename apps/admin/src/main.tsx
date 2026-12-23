@@ -25,6 +25,7 @@ const DatasourcesPage = lazy(() => import("@/pages/DatasourcesPage"));
 const RagPage = lazy(() => import("@/pages/RagPage"));
 const FeedbackPage = lazy(() => import("@/pages/FeedbackPage"));
 const AuditPage = lazy(() => import("@/pages/AuditPage"));
+const WorkloadPage = lazy(() => import("@/pages/WorkloadPage"));
 const ToolsPage = lazy(() => import("@/pages/ToolsPage"));
 const GuardrailsPage = lazy(() => import("@/pages/GuardrailsPage"));
 const SemanticPage = lazy(() => import("@/pages/SemanticPage"));
@@ -123,6 +124,14 @@ const router = createBrowserRouter([
         element: el(
           <PermRoute perm="system:audit:view">
             <AuditPage />
+          </PermRoute>,
+        ),
+      },
+      {
+        path: "workload",
+        element: el(
+          <PermRoute perm="system:audit:view">
+            <WorkloadPage />
           </PermRoute>,
         ),
       },

@@ -112,7 +112,9 @@ def _assign_error(status: str, guarded: _Guarded) -> _ErrorView:
     """终态 → error/error_detail 口径(REJECTED 友好文案;NO_DATA 走 summary)。"""
     error_raw = guarded.error_raw
     if status == "REJECTED":
-        return _ErrorView(guarded.summary, blocked_friendly(error_raw), None)
+        # 原始拦截原因随档进 error_detail(与 FAILED 同口径:用户语言进 error,
+        # 技术详情 web 折叠披露);列级评测断言依赖该档位的判定码
+        return _ErrorView(guarded.summary, blocked_friendly(error_raw), error_raw)
     if status == "NO_DATA":
         # 中性形态——说明文案经 summary 传达(过护栏),不走错误包装
         return _ErrorView(

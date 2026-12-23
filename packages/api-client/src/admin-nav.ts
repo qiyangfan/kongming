@@ -52,6 +52,7 @@ export const ADMIN_NAV: AdminNavItem[] = [
     perm: "system:feedback:view",
   },
   { to: "/audit", label: "审计", icon: ScrollText, perm: "system:audit:view" },
+  { to: "/workload", label: "负载分析", icon: Activity, perm: "system:audit:view" },
   { to: "/tools", label: "工具", icon: Wrench, perm: "system:tool:manage" },
   {
     to: "/guardrails",

@@ -155,4 +155,4 @@ def _apply_filter_sql(
     out_params: dict[str, object] = (
         {k: uuid.UUID(str(v)) for k, v in params.items()} if data_type == "uuid" else params
     )
-    return AppliedSQL(sql=new_sql, params=out_params)
+    return AppliedSQL(sql=new_sql, params=out_params, scope_filter=flt)

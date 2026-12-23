@@ -1,22 +1,54 @@
 """覆盖内部 SQL 执行接口的权限、租户隔离和防护规则。"""
 # pyright: reportPrivateUsage=false
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming.datascope.models import AppliedSQL, FilterType, ScopeFilter
 from kongming.db import get_engine
+from kongming.internal.service import ExecResult, _column_rule_error, _column_scope_filter
 
 MakeUser = Callable[..., Awaitable[str]]
 
 INTERNAL = {"X-Internal-Token": "test-internal-token"}
 SCHEMA_A = "tenant_ita"
 SCHEMA_B = "tenant_itb"
+
+
+class _BlockedError(Exception):
+    pass
+
+
+class _FakeContext:
+    sql_text = "SELECT 1"
+
+    async def fin(self, verdict: str, sql: str, reason: str) -> ExecResult:
+        """返回测试中的审计结论。"""
+        return ExecResult(verdict=verdict, reason=reason)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM customers WHERE note = 'dept_id = :km_ds_0'",
+        "SELECT * FROM customers /* dept_id = :km_ds_0 */ WHERE create_by = :km_ds_0",
+    ],
+)
+def test_column_scope_filter_uses_structured_data_scope(sql: str) -> None:
+    applied = AppliedSQL(
+        sql=sql,
+        params={"km_ds_0": "user-1"},
+        scope_filter=ScopeFilter(FilterType.USER_EQ, "create_by", ["user-1"]),
+    )
+    assert _column_scope_filter(applied) == ("create_by:eq", ["user-1"])
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -28,16 +60,29 @@ async def _biz() -> AsyncIterator[None]:  # pyright: ignore[reportUnusedFunction
             await conn.execute(
                 text(
                     f'CREATE TABLE IF NOT EXISTS "{schema}".goods ('
-                    " id uuid PRIMARY KEY, mark varchar(8), create_by varchar(64))"
+                    " id uuid PRIMARY KEY, mark varchar(8), create_by varchar(64), ssn text, "
+                    "email text)"
+                )
+            )
+            await conn.execute(
+                text(
+                    f'CREATE TABLE IF NOT EXISTS "{schema}".scoped_goods ('
+                    " id uuid PRIMARY KEY, create_by varchar(64), dept_id varchar(64), ssn text)"
                 )
             )
             await conn.execute(text(f'DELETE FROM "{schema}".goods'))  # noqa: S608  # 模块常量标识符
+            await conn.execute(text(f'DELETE FROM "{schema}".scoped_goods'))  # noqa: S608  # 模块常量
             insert_sql = (
-                f'INSERT INTO "{schema}".goods (id, mark, create_by)'  # noqa: S608  # 模块常量
-                f" VALUES (gen_random_uuid(), '{mark}', 'someone')"
+                f'INSERT INTO "{schema}".goods (id, mark, create_by, email)'  # noqa: S608
+                f" VALUES (gen_random_uuid(), '{mark}', 'someone', '{mark.lower()}@example.com')"
+            )
+            scope_insert_sql = (
+                f'INSERT INTO "{schema}".scoped_goods (id, create_by, dept_id)'  # noqa: S608
+                " VALUES (gen_random_uuid(), 'someone', 'someone')"
             )
             for _ in range(5):
                 await conn.execute(text(insert_sql))
+                await conn.execute(text(scope_insert_sql))
     yield
     async with get_engine().begin() as conn:
         for schema in (SCHEMA_A, SCHEMA_B):
@@ -186,6 +231,200 @@ async def test_internal_token_required(client: AsyncClient) -> None:
 
 
 # ============ 执行面:路由/只读/截断 ============
+
+
+async def test_column_rule_preserves_self_filter_when_other_scope_column_appears_first(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    tenant_id = await _mk_tenant(session, "ita")
+    user_id = await make_user("exec-column-scope")
+    await _bind_tenant(session, user_id, tenant_id)
+    await _bind_role(session, user_id, await _mk_role(session, "IE_COLUMN_SELF", "SELF"))
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'unmatched',"
+            " CAST(:doc AS jsonb), 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"^hidden$"},'
+            '"action":{"kind":"deny"}}',
+        },
+    )
+    await session.commit()
+
+    payload = _payload(
+        "ita", "SELECT ssn FROM scoped_goods WHERE dept_id = 'someone'", user_id=user_id
+    )
+    response = await client.post("/internal/sql/execute", json=payload, headers=INTERNAL)
+    assert response.status_code == 200, response.text
+    assert response.json()["verdict"] == "PASS"
+    assert response.json()["row_count"] == 0
+    audit = await _audits(session, payload["trace_id"])
+    assert "create_by" in str(audit[0]["sql_text"])
+
+
+async def test_column_rule_denial_is_audited(client: AsyncClient, session: AsyncSession) -> None:
+    tenant_id = await _mk_tenant(session, "ita")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'deny ssn',"
+            " CAST(:doc AS jsonb), 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"ssn"},"action":{"kind":"deny"}}',
+        },
+    )
+    await session.commit()
+    payload = _payload("ita", "SELECT ssn FROM goods")
+    response = await client.post("/internal/sql/execute", json=payload, headers=INTERNAL)
+    assert response.status_code == 200
+    assert response.json()["verdict"] == "BLOCKED"
+    audit = await _audits(session, payload["trace_id"])
+    assert len(audit) == 1
+    assert audit[0]["verdict"] == "BLOCKED"
+    assert "COLUMN_DENIED" in str(audit[0]["block_reason"])
+
+
+async def test_column_rule_limit_is_enforced_and_audited(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    tenant_id = await _mk_tenant(session, "ita")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, max_in_values, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'limit in',"
+            " CAST(:doc AS jsonb), 1, 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"^hidden$"},'
+            '"action":{"kind":"deny"}}',
+        },
+    )
+    await session.commit()
+    payload = _payload("ita", "SELECT mark FROM goods WHERE mark IN ('A', 'B')")
+    response = await client.post("/internal/sql/execute", json=payload, headers=INTERNAL)
+    assert response.status_code == 200
+    assert response.json()["verdict"] == "BLOCKED"
+    audit = await _audits(session, payload["trace_id"])
+    assert "LIMIT_NOT_ENFORCED" in str(audit[0]["block_reason"])
+
+
+async def test_column_rule_mask_keeps_column_name_and_masks_value(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """限定列名脱敏后保留结果列名，且查询结果只含遮盖后的邮箱。"""
+    tenant_id = await _mk_tenant(session, "ita")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'mask email',"
+            " CAST(:doc AS jsonb), 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"email"},'
+            '"action":{"kind":"mask","template":{"kind":"email"}}}',
+        },
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/internal/sql/execute",
+        json=_payload(
+            "ita",
+            'SELECT "tenant_ita"."goods"."email" FROM "tenant_ita"."goods"',
+        ),
+        headers=INTERNAL,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verdict"] == "PASS", body
+    assert body["columns"] == ["email"]
+    assert body["rows"] == [["***@example.com"]] * 5
+
+
+async def test_column_rule_missing_catalog_is_error_and_audited(
+    client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant_id = await _mk_tenant(session, "ita")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'mask email',"
+            " CAST(:doc AS jsonb), 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"email"},'
+            '"action":{"kind":"mask","template":{"kind":"email"}}}',
+        },
+    )
+    await session.commit()
+
+    async def no_catalog(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    from kongming.column_policy import catalog
+
+    monkeypatch.setattr(catalog, "build_catalog", no_catalog)
+    payload = _payload("ita", "SELECT email FROM goods")
+    response = await client.post("/internal/sql/execute", json=payload, headers=INTERNAL)
+
+    assert response.status_code == 200
+    assert response.json()["verdict"] == "ERROR"
+    audit = await _audits(session, payload["trace_id"])
+    assert len(audit) == 1
+    assert audit[0]["verdict"] == "ERROR"
+    assert "CATALOG_REQUIRED" in str(audit[0]["block_reason"])
+
+
+async def test_column_rule_engine_error_report_is_audited_as_error() -> None:
+    client = SimpleNamespace(module=SimpleNamespace(BlockedError=_BlockedError))
+    report = json.dumps({"verdict": "ERROR", "reason": "PARSE_ERROR"})
+    result = await _column_rule_error(cast(Any, _FakeContext()), client, _BlockedError(report))
+    assert result.verdict == "ERROR"
+    assert "PARSE_ERROR" in (result.reason or "")
+
+
+async def test_column_rule_omit_removes_star_expansion_column(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """星号展开会删除配置为不返回的列。"""
+    tenant_id = await _mk_tenant(session, "ita")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource_column_rule"
+            " (id, tenant_id, datasource_key, name, rule_doc, status)"
+            " VALUES (gen_random_uuid(), CAST(:tenant_id AS uuid), 'default', 'omit ssn',"
+            " CAST(:doc AS jsonb), 'ACTIVE')"
+        ),
+        {
+            "tenant_id": tenant_id,
+            "doc": '{"select":{"kind":"column_pattern","pattern":"ssn"},"action":{"kind":"omit"}}',
+        },
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/internal/sql/execute", json=_payload("ita", "SELECT * FROM goods"), headers=INTERNAL
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["verdict"] == "PASS"
+    assert "ssn" not in body["columns"]
+    assert "email" in body["columns"]
 
 
 async def test_system_call_executes_in_tenant_schema(
