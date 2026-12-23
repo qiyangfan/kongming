@@ -297,8 +297,9 @@
 - 检索评测:`KM_EVAL_API_BASE` + `KM_EVAL_ACCESS_TOKEN` + `KM_EVAL_RETRIEVAL_DATASET`,
   `NO_PROXY=localhost,127.0.0.1` 必须固定(含 `[::1]` 会让 httpx 代理白名单解析失败)。
   harness 在图路径因 `jobs_pending` 停用时显式失败,不要拿降质数字当基线。
-  仓库内可直跑的题集=ntsb_eval/默认/k8s/规模四套;SEC 8-K、MultiHop-RAG、巨潮、
-  内部手册的题集 yaml 曾只存 /tmp 已被清(语料仍在 dev 库,datasource
+  仓库内可直跑的题集=ntsb_eval/默认/k8s/规模四套,另有内部手册
+  `foxess_eval.yaml`+`corpus_foxess/`(8 篇,自 kongming-lab 抢救回,**未入库,勿删**);
+  SEC 8-K、MultiHop-RAG、巨潮的题集 yaml 曾只存 /tmp 已被清(语料仍在 dev 库,datasource
   `sec8k`/`multihop`/`cninfo`/`foxess`),要复跑先用 `evals/retrieval` 的
   prepare/采样脚本从外网重建题集。
 - 共享测试库 `kongming_test` 被别的 worktree 升到其迁移头时,本工作区 pytest 在 setup
