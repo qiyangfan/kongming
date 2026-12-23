@@ -8,7 +8,15 @@
 
 ### muniu 可选出口(本机当前)
 
-- 主模型 `qwen-plus` 与注册表同名条目指向 `http://127.0.0.1:8787/v1`,出口归因 `via=muniu`;其余注册表条目仍直连。
+- 主模型 `deepseek-chat`(2026-12-23 owner 指令自 `qwen-plus` 切换)经 muniu:
+  `KM_AGENT_LLM_MODEL=deepseek-chat`,`.env` 侧 `KM_AGENT_LLM_BASE_URL=http://127.0.0.1:8787/v1`、
+  `KM_AGENT_LLM_VIA=muniu`;muniu 仓 `muniu.yaml` 已加 deepseek provider
+  (adapter=deepseek,base=`https://api.deepseek.com/v1`,上游 key 走进程环境
+  `DEEPSEEK_API_KEY`)+ 路由 `deepseek-chat` + CNY 计价(2/8 每百万)。
+  muniu 本机启动:`cd muniu && MUNIU_KC_CLIENT_SECRET=<muniu-admin client secret> ./bin/muniu`
+  (realm longzhong;secret 可经 fujie Keycloak Admin REST 取);网关数据面 key 沿用
+  `KM_AGENT_LLM_API_KEY`,对新路由直接可用(网关 key 按 consumer 不按模型)。
+- 注册表同名条目 `qwen-plus` 仍指向 `http://127.0.0.1:8787/v1`;其余注册表条目仍直连。
 - embedding 维持独立直连端点;原主 key 被显式固定为 `KM_AGENT_EMBEDDING_API_KEY`,避免主 key 切为网关 key 后破坏 embedding 回退。
 - 回滚快照位于本机 `~/.config/kongming/muniu-t5.2-rollback.json`(权限 `0600`)。
 - T5.2 评测闭环(2026-12-17):单轮宽松 101/102、严格 80/102、表命中 99/102、动态 4/4
@@ -22,31 +30,54 @@
 - 评测栈配方:API 须加 `KM_CHAT_RATE_PER_MINUTE=0 KM_CHAT_QUOTA_DAILY_CALLS=0
   KM_CHAT_QUOTA_MONTHLY_CALLS=0`(默认 20 次/分钟+日 500 次,批量评测会 429 雪崩);
   跑批带 `-rA` 否则 `-q` 吞统计块;agent 用 `KM_AGENT_INTERNAL_TOKEN`,API/评测用
-  `KM_INTERNAL_TOKEN`,两值不同不能混。
+  `KM_INTERNAL_TOKEN`,两值不同不能混(`.env` 已双写两键,2026-12-23 起 agent 直接
+  读 `.env` 即可)。
+- env 栈 Redis 现带运行时 requirepass(compose 未写、重启即失,值由评测容器
+  EVAL_REDIS_PASSWORD 持有);`.env` 已补 `KM_REDIS_URL`(db 0,服务/评测共用)。
+  测试仍走 tests/conftest 默认 db 15,但其默认密码 `redis123` 是无密码时代写法——
+  跑 api 测试须显式 `KM_REDIS_URL=redis://:<真值>@localhost:6379/15`。
+- 列级策略评测真链路配方:专用数据源 `column_policy_eval`
+  (schema `tenant_column_policy_eval.records`,default 租户);跑法=api(8000)+agent(8001)
+  双起后 `KM_EVAL_ACCESS_TOKEN=<超管 access JWT> KM_EVAL_COLUMN_TENANT_ID=<default 租户 id>
+  KM_EVAL_COLUMN_TENANT=default apps/api/.venv/bin/pytest apps/api/evals/column_policy -m policy`;
+  access JWT 可经与 api 相同 JWT 密钥的 `kongming.auth.tokens.issue(<user_id>,'access')` 铸。
+  omit 题断言按规格两分支(星号展开剔除 / 显式引用拒)——NL2SQL 提示词刻意禁
+  `SELECT *`,经对话诱导星号展开不可靠,勿回改为单分支断言。
+- 管理台本机 SSO 走查配方:起 fujie Keycloak(宿主口 8083,临时 override 避让
+  eval-codex 占用的 8080/9000)→ api 内联 `KM_KEYCLOAK_ISSUER=http://127.0.0.1:8083/realms/longzhong
+  KM_ADMIN_KEYCLOAK_CLIENT_ID=kongming-admin-web KM_ADMIN_KEYCLOAK_CLIENT_SECRET=<Admin REST 取>` →
+  admin vite 绑 127.0.0.1(vite 8 默认只听 ::1,Keycloak 回调走 IPv4 会拒)→ realm
+  用户 `demo`(DEMO_PASSWORD 在 fujie/.env);首登后本地 RBAC 需手工绑 SUPER_ADMIN
+  (联邦建号只给默认角色)。admin 门禁会话内固定 JWT 密钥对可免每次重登。
 
 ### 门禁与工具
 
-- API 全量 2203 passed / 10 skipped(覆盖率 78.60%)、agent 全量 887 passed
-  (覆盖率 88.10%),均为 2026-12-22 连弩 3.0.0 接入收口复核值;ruff/pyright/mypy/pylint/
-  import-linter/deptry 全绿;`openspec validate --all --strict` 全量通过(spec+change
-  全集,2026-12-22 口径 67 项;CLI 由 mise 提供)。契约产物由 `make contracts` 产出并
-  入库,改路由/模型后必跑(二次导出须零漂移)。用户端 257 单测 + 3 e2e、管理台
-  9 单测 + 4 e2e,以及死代码、重复代码、依赖审计、许可、锁文件、compose、
-  security-cov 各模块下限、gitleaks 均通过;生产依赖 `--prod` 本来即干净。
+- `make check` 全量门禁(api/agent/web pytest+e2e、liannu 1 代 cargo+python、
+  静态/类型/导入/依赖/许可/安全/契约/配置 lint)+ `make admin-check`:
+  2026-12-23 连弩承接面批次后全量绿。`openspec validate --all --strict`
+  为 67 passed / 0 failed(66 个主规格 + 1 个在册提案
+  `2026-12-23-clarify-clickable-options`,0/10 待实施)。
+  契约由 `make contracts` 生成,路由/模型改动后检查漂移。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
   OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
-- SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.1`(Engine/Policy/check/guard),
-  `sqlguard_mode` 默认 **primary**(安全引擎权威判定,内置 SQLGlot 路径为降级回退;
-  引擎缺失/自检失败/请求级异常三级降级均不阻断并留痕;并行对拍观测期可配
-  `KM_SQLGUARD_MODE=shadow` 切回)。策略清单单源在 `apps/api/kongming/sqlfw/liannu_policy.py`
+- SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.2`(2026-12-23 补丁发布,
+  crates.io 七 crate + PyPI wheel+sdist + GitHub Release v3.0.2 全链完成;新增
+  `guard_with_catalog`/`release_with_catalog`/`advisory` 三入口,修复限定列引用
+  选择列表脱敏漏改),`sqlguard_mode` 默认 **primary**(安全引擎权威判定,内置
+  SQLGlot 路径为降级回退;引擎缺失/自检失败/请求级异常三级降级均不阻断并留痕;
+  并行对拍观测期可配 `KM_SQLGUARD_MODE=shadow` 切回)。闸层判据为「含 verdict 即
+  拒绝、`plan_version=="plan/1"` 即通过」(门面按 verdict 三态判定,不读已移除的
+  `status` 字段),真引擎三路径契约测试在 `apps/api/tests/test_sqlfw_engine.py`。
+  策略清单单源在 `apps/api/kongming/sqlfw/liannu_policy.py`
   (防火墙/Agent 预检/引擎三方以对象恒等断言锁定,`test_reserved_single_source.py`);
   保留表清单不在引擎包内。
-  liannu 3.0.0 曾有 Python 门面发布缺陷(`Engine.guard` 成功路径误抛 `BlockedError`,
-  判据按过期 `status` 字段),3.0.1 已修复(判据=verdict 三态)——孔明闸层的缺陷兼容
-  分支已随升 pin 移除,闸层判据为「含 verdict 即拒绝、`plan_version=="plan/1"` 即通过」,
-  真引擎三路径契约测试(成功/BLOCKED/PARSE_ERROR)入 `apps/api/tests/test_sqlfw_engine.py`。
-  列级权限(column_rules/release/catalog)与理解面(advisory/profile/workload)为引擎
-  已就绪、孔明未承接的立项候选。
+  列级规则/标签、目录、SQL 解释与审核发现、负载分析已承接(归档于
+  `openspec/changes/archive/2026-12-22-*`,行为契约进主规格 column-policy/
+  sql-execution/sql-understanding/sql-workload-analysis);变更覆盖 0087–0089 迁移。
+  默认执行路径按 ACTIVE 列规则调用 `guard_with_catalog` / `release_with_catalog`,
+  目录缓存 60 秒并在数据源或规则变化时失效;负载分析只取 PASS 执行样本,不回显
+  SQL 原文,样本两段读取(元数据→SQL 原文)标识不一致时返回 409(归档并发删除
+  的场景)。
 - `packages/liannu` 为第 1 代引擎留存(Rust 原生扩展,ADR-017,maturin + PyO3,
   sqlparser-rs):现仅作基线 fixture 宿主与三方对拍资产(`make liannu-check` 先跑
   cargo fmt/clippy/test 再跑 Python 门禁);开发机需 cargo 在 PATH。已知行为差异:
@@ -79,10 +110,8 @@
   页面快照目录已在 `.yamllint.yml` ignore,再出现同类工具残留目录照此加。
 - 结构门禁走 pylint 默认阈值:模块 1000 行、类公有方法 20、局部变量 15、返回 6、
   语句 50。超限要拆模块或抽函数,不要用 disable 绕过(`rag/router.py` 因此拆出
-  `doc_paging.py` 与 `doc_upload.py`)。
-- `openspec/changes/` 下另有三个在建提案(2026-12-22 起:column-rules-masking、
-  sql-interpret-advisory、sql-workload-analysis,即上述列级权限/理解面立项候选的
-  提案工件)属并行会话工作,勿代为归档、提交或实施。
+  `doc_paging.py` 与 `doc_upload.py`;多分支文案映射用规则表驱动收敛返回数,
+  见 `chat/domain_errors.py`)。
 
 ### 控制面 / 用量 / 会话 / 语音
 
@@ -100,6 +129,9 @@
   按条数与估算 token 滚动生成,失败保旧值、版本 CAS 收口;显式 history 与
   persist=false 不注入。问答响应与流式终态事件纯增 `fallback_type`
   (CHITCHAT/CLARIFY,其余空),历史回显不带;web 未据此分流。
+  BLOCKED 用户文案按 `chat/domain_errors.py` 规则表映射(列级三码
+  COLUMN_DENIED/LIMIT_NOT_ENFORCED/CATALOG_REQUIRED 已入表),REJECTED 与 FAILED
+  均带 `error_detail` 原始技术原因。
 - 语音:工具参数缺失/畸形回退听写原话;单值/单行结果不追加表格提示;断句阈值 0.4、
   静默下限 2000ms;建立中挂断释放拨号锁。
 
@@ -224,23 +256,27 @@
   不依赖模型抽样)。文档答案级多轮复跑 100/103、99/103,稳定未过为第二篇 gold
   引用未标(答案本身未缺失,属答案级 gold 严格口径);NTSB 答案级同轮 19/19、
   gold 64/64(1.000)。
+- 列级策略评测(2026-12-23 真链路):经 muniu deepseek-chat 跑通,独立数据源
+  `column_policy_eval`;脱敏断言 / 拒绝 BLOCKED+码 / omit 规格两分支断言。运行
+  配方见上方「列级策略评测真链路配方」。
 
 ### dev 库现状(本地评测残留,不要当成生产数据)
 
 - 数据源与语料:`multihop` 609 篇、`sec8k` 364 篇、`cninfo` 200 篇、`ntsb` 38 篇、
   `foxess_cn` 47 篇(内部文档)、`foxess` 8 篇、`sakila` 10 篇;`default` 125 篇(含
-  K8s 与默认评测语料)。
+  K8s 与默认评测语料);`column_policy_eval` 为列级评测夹具数据源
+  (schema `tenant_column_policy_eval.records`,default 租户)。
 - 清理口径:`DELETE FROM rag.documents WHERE datasource_key='<key>'`(级联清块/页/
   实体/作业/画像/链接)再删 `public.sys_datasource` 同名行;内部语料(`foxess_cn`)
   评测完必须清。外部语料与题集不入库,只入库转换脚本。
-- 迁移:dev 库在 0086(head)。**坑**:0085 的表结构此前被手工应用过,alembic 版本停在
+- 迁移:dev 库在 0089(head)。**坑**:0085 的表结构此前被手工应用过,alembic 版本停在
   0084,直接 `upgrade head` 会撞表;已补 `ck_doc_entities_role`、把索引名对齐迁移
   命名并 stamp 到 0085 后再升级。别的环境若同样手工应用过,照此处理(先核对列/约束/
   索引,再 stamp)。
 
 ## 常见坑与可复现配方
 
-- 契约门禁与容器 CLI(2026-12-18):`contracts-check` 已改「快照→按源码重生成→与快照
+- 契约门禁与容器 CLI:`contracts-check` 已改「快照→按源码重生成→与快照
   比对」口径——合法的 OpenAPI+类型配套改动在未暂存时不再被 `git diff` 误报(同 muniu
   web-check),改路由后仍须 `make contracts` 并配套提交;容器命令参数化
   `CONTAINER_CLI ?= docker`,本机 docker CLI 默认 context 已切 **OrbStack**(env-* 环境栈
@@ -288,21 +324,22 @@
    Keycloak 服务 token。
 2. 真实反代剩余:`/admin/*` 308、WebSocket Upgrade 与 `Sec-WebSocket-Protocol` 透传;
    确认 `KM_AUTH_COOKIE_SECURE`、可信代理头、登录限流、TLS/DNS。
-3. GitHub Actions billing 解除后核对 codeql/ci/security 与分支保护。
-4. 多模态:公开扫描语料已完成 AI/程序复核;当前无真实租户,人工领域评审仍待。配置
+3. 多模态:公开扫描语料已完成 AI/程序复核;当前无真实租户,人工领域评审仍待。配置
    目标环境 provider/页预算/保留期;不启用 `qwen3.8-max`。页预算严格预占,预算锁只
    覆盖「检查+预占」瞬态,不覆盖解析、vision、embedding。
-5. 语音再出现「没受理」:先查文字事件日志是否有听写事件与 `ask_kongming` 调用;无
+4. 语音再出现「没受理」:先查文字事件日志是否有听写事件与 `ask_kongming` 调用;无
    听写事件需另立变更接入转写,有听写未调用工具则收紧模型行为或补确定性路由。环境
    噪声误打断时断句阈值回退 0.5(`END_OF_TURN_THRESHOLD`,不涉协议)。
-6. 文档层扩题优先真实租户语料与中文扫描质量样本;不按单题调参。
-7. 目标 API 镜像与本机镜像同源;扫描件导入页数/字节/日页/并发/保留期按
+5. 文档层扩题优先真实租户语料与中文扫描质量样本;不按单题调参。
+6. 目标 API 镜像与本机镜像同源;扫描件导入页数/字节/日页/并发/保留期按
    `KM_DOC_IMPORT_*` 调整;poppler/pdftoppm 仅保留页图渲染。
-8. liannu 3.0.1 上 PyPI 后:双面 pin 升 `==3.0.1`,移除 `sqlfw/guard.py` 闸层的
-   门面缺陷兼容分支(校验器 plan_version 判据与真引擎测试保留),复跑双面门禁;
-   orjson 修复版发布后同理(移除豁免、复跑审计、reopen Dependabot 告警)。
-9. 列级权限/理解面接入按已建提案推进(`openspec/changes/` 三个在建提案,属并行
-   会话);接手前先与并行会话确认归属,避免重复实施。
+7. 连弩承接面后续项:负载分析报告项现以 JSON 结构化原文呈现,可读化渲染待做;
+   advisory 误报分布观察后评估生成侧/eval 接入;pg_stat_statements 采集适配器与
+   跨源对比另议;阈值预设模板与列标签覆盖率运营/自动推断待真实使用反馈。
+8. 反问可点选项已立项在册(`2026-12-23-clarify-clickable-options`,0/10):agent
+   输出结构化 `clarify_options`、响应纯增字段、web 渲染可点按钮;待实施指令。
+9. 分支保护:三仓(kongming/liannu/muniu)main 均未配分支保护(2026-12-23 核对),
+   工作流面齐全;是否配置 required checks 由 owner 决策。
 
 ## 开放决策项
 
@@ -327,9 +364,9 @@
   可接受少量负值的口径单独设计。
 - 问答响应 `fallback_type`:曾定为诊断字段不进用户契约,因评测无法识别澄清轮、调用方
   分不清反问与取数失败而改为纯增字段。
-- 反问渲染成可点选项:裁定做,另立变更——agent 把候选归属/时间口径以结构化选项输出,
-  问答响应纯增 `clarify_options`,web 渲染成可点按钮、点击即把选项文本作为下一轮问句
-  (问句点名路径的放行逻辑已能识别)。待 owner 下达落地指令。
+- 反问渲染成可点选项:已立项(`2026-12-23-clarify-clickable-options`)——agent 把候选
+  归属/时间口径以结构化选项输出,问答响应纯增 `clarify_options`,web 渲染成可点按钮、
+  点击即把选项文本作为下一轮问句(问句点名路径的放行逻辑已能识别)。待实施。
 - 严格分不以提高数字为目标。2026-12-02 的差距包括提示词规则 3/9 与参考答案的
   投影形态差异;2026-12-08 的两条城市取值路径差异须单独确定业务含义。修改参考答案
   或投影规则都涉及口径决定。
