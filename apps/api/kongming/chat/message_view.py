@@ -11,6 +11,7 @@ from kongming.chat.models import (
     suggest_charts,
 )
 from kongming.chat.results import MessageResult, SessionMessage
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 
 def row_to_message(row: dict[str, object]) -> SessionMessage:
@@ -155,7 +156,7 @@ def _read_artifacts(
             sql=sql_text,
             chart=chart,
             summary=str(row.get("summary") or ""),
-            datasource_key=str(row.get("datasource_key") or "default"),
+            datasource_key=str(row.get("datasource_key") or DEFAULT_DATASOURCE_KEY),
         )
     ]
 

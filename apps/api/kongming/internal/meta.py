@@ -16,6 +16,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from kongming.config import get_settings
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.resolver import DatasourceInvalid, resolve_for_read
 from kongming.db import get_session
 from kongming.internal.executor import get_or_create_engine
@@ -35,7 +36,7 @@ def _is_reserved(table_name: str) -> bool:
 class MetaSchemaIn(BaseModel):
     tenant_key: str = Field(min_length=1, max_length=64)
     # 与数据源注册边界同一 key 规则(datasource.DATASOURCE_KEY_PATTERN)
-    datasource_key: str = Field(default="default", pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    datasource_key: str = Field(default=DEFAULT_DATASOURCE_KEY, pattern=r"^[a-z][a-z0-9_]{1,63}$")
 
 
 class MetaColumnOut(BaseModel):
@@ -138,17 +139,14 @@ async def _introspect(conn: AsyncSession | AsyncConnection, schemas: list[str]) 
 async def meta_schema(
     req: MetaSchemaIn, session: Annotated[AsyncSession, Depends(get_session)]
 ) -> MetaSchemaOut:
-    # 租户解析:与执行路由同一 fail-closed 语义(未知/禁用同形 404)
-    tenant_id = (
-        await session.execute(
-            text("SELECT id FROM public.sys_tenant WHERE tenant_key = :k AND status = 'ACTIVE'"),
-            {"k": req.tenant_key},
-        )
-    ).scalar_one_or_none()
+    # 租户解析:与执行路由同一 fail-closed 语义(未知/禁用同形 404;查询委托租户单源)
+    from kongming.tenant import tenant_id_by_key
+
+    tenant_id = await tenant_id_by_key(session, req.tenant_key)
     if tenant_id is None:
         raise HTTPException(status_code=404, detail="TENANT_NOT_FOUND")
 
-    if req.datasource_key == "default":
+    if req.datasource_key == DEFAULT_DATASOURCE_KEY:
         # 默认路径:仅租户 schema 内省(与执行路由 route_schema 同式)。SHALL NOT
         # 含 public——平台库 public 是控制面表(judge_run/report/sys_* 族),
         # 如果把 public 表加入租户知识，模型生成的查询就可能访问控制面数据。

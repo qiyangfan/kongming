@@ -1,13 +1,13 @@
 """task 后台派发:代际自增 + 编排循环 + 白名单终态收口。
 
 派发链(bump_and_schedule→_schedule_run)按模块全局名查找,整簇同模块
-保持测试 monkeypatch 靶点生效;_GEN_TASKS 持后台任务强引用防 GC。
+保持测试 monkeypatch 靶点生效;后台任务强引用由 kongming.background 单点承载。
 """
 
-import asyncio
 import logging
 from typing import Any, cast
 
+from kongming.background import spawn_background
 from kongming.chat.agent_client import AgentClient
 from kongming.config import get_settings
 from kongming.db import get_sessionmaker
@@ -18,7 +18,6 @@ from kongming.task.system_repo import SqlTaskSystemRepo
 
 log = logging.getLogger(__name__)
 
-_GEN_TASKS: set[asyncio.Task[None]] = set()
 
 _TASK_ROW_SQL = (
     "SELECT t.id, t.tenant_id, tn.tenant_key, t.user_id, t.goal, t.budget_config,"
@@ -82,9 +81,7 @@ def _schedule_run(*, task_id: str, epoch: int | None = None) -> None:
             except Exception:
                 log.exception("任务中断终态落库失败: task_id=%s", task_id)
 
-    task = asyncio.get_running_loop().create_task(_run())
-    _GEN_TASKS.add(task)
-    task.add_done_callback(_GEN_TASKS.discard)
+    spawn_background(_run())
 
 
 class _Collector:

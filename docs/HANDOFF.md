@@ -54,10 +54,22 @@
 
 - `make check` 全量门禁(api/agent/web pytest+e2e、liannu 1 代 cargo+python、
   静态/类型/导入/依赖/许可/安全/契约/配置 lint)+ `make admin-check`:
-  2026-12-23 连弩承接面批次后全量绿。`openspec validate --all --strict`
+  2026-12-25 结构腐化修复批次后全量绿。`openspec validate --all --strict`
   为 67 passed / 0 failed(66 个主规格 + 1 个在册提案
   `2026-12-23-clarify-clickable-options`,0/10 待实施)。
   契约由 `make contracts` 生成,路由/模型改动后检查漂移。
+- 结构腐化修复批次(2026-12-25,未走 openspec、owner 直令全量修复+复审):
+  task/rag/report 三域异常→HTTP 映射收编到各域 `http_api.py` 全局处理器
+  (领域模块禁框架依赖,import-linter 强制);租户解析+403 单点 `tenant_http.py`
+  ( TenantForbidden 异常);后台任务单点 `kongming/background.py`
+  spawn_background(强引用防 GC+完成即摘);rag documents_factory 单点;
+  agent 侧 verdict/end_reason/default 常量单源 `graph/state.py`,内部回调
+  路由路径常量化 `apiclient.py` INT_*。坑:FastAPI 在异常处理器运行前已走
+  依赖 teardown,拒绝路径的审计事件必须在 service 层 commit 后再 raise
+  (task/service.py 拒绝路径已如此);响应 detail 逐字对账时发现两处回归
+  (rag delete_table 的 KNOWLEDGE_NOT_FOUND、report 编辑 ValueError→422)
+  均已在端点内/处理器恢复旧口径。跑 api 测试与 make check 须显式带
+  `KM_REDIS_URL`(db 15 + 真实密码),否则 redis 认证错全量报错。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
   OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
 - SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.2`(2026-12-23 补丁发布,
@@ -112,6 +124,10 @@
   语句 50。超限要拆模块或抽函数,不要用 disable 绕过(`rag/router.py` 因此拆出
   `doc_paging.py` 与 `doc_upload.py`;多分支文案映射用规则表驱动收敛返回数,
   见 `chat/domain_errors.py`)。
+- 新增用例异常→HTTP 映射时:入各域 `http_api.py` 的 register_*_error_handlers
+  (main.py 统一注册),不要在 router 端点内重写 try/except 样板;端点内有
+  历史特殊 detail 口径的(如 rag delete_table KNOWLEDGE_NOT_FOUND、
+  report 编辑 ValueError→422)保留端点内映射并在注释里说明原因。
 
 ### 控制面 / 用量 / 会话 / 语音
 

@@ -16,12 +16,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
-from kongming.auth.models import AuthenticatedUser
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.chat.agent_client import AgentClient
 from kongming.chat.dependencies import get_agent_client
-from kongming.chat.repository import ChatRepository
 from kongming.db import get_session
+from kongming.tenant_http import require_tenant
 from kongming.workflow.adapters import AgentWorkflowRunner, InternalSqlRunner
 from kongming.workflow.http_runner import HttpNodeRunner
 from kongming.workflow.repository import SqlWorkflowRepo
@@ -75,21 +74,7 @@ def get_workflow_service(
     )
 
 
-async def _tenant_or_403(
-    user: AuthenticatedUser, session: AsyncSession, header: str | None
-) -> tuple[str, str]:
-    """与 chat 同构:显式 X-Tenant-Id 白名单/缺省默认租户;返回 (id, key)。"""
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        tid = await repo.find_bound_tenant(user_id=uid, tenant_key=header)
-        if tid is None:
-            raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-        return str(tid), header
-    default = await repo.find_default_tenant(user_id=uid)
-    if default is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    return str(default[0]), str(default[1])
+# 租户解析单源:require_tenant(白名单校验+缺省默认租户,无有效租户 403;返回 (id, key))
 
 
 # ── 传输层模型 ──
@@ -169,7 +154,7 @@ async def save_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         out = await svc.save_definition(
             tenant_id=tenant_id,
@@ -197,7 +182,7 @@ async def list_workflows(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[dict[str, Any]]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     roles = await _member_roles(session, user.user_id)
     return [
         _def_out(r)
@@ -217,7 +202,7 @@ async def get_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         out = await svc.get_workflow(
             tenant_id=tenant_id,
@@ -248,7 +233,7 @@ async def enable_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(
             tenant_id=tenant_id,
@@ -273,7 +258,7 @@ async def disable_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(
             tenant_id=tenant_id,
@@ -298,7 +283,7 @@ async def delete_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.delete(
             tenant_id=tenant_id,
@@ -323,7 +308,9 @@ async def run_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    tenant_id, tenant_key = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, tenant_key = await require_tenant(
+        session, user_id=user.user_id, tenant_key=x_tenant_id
+    )
     try:
         return await svc.run(
             tenant_id=tenant_id,
@@ -356,7 +343,7 @@ async def page_runs(
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         total, rows = await svc.page_runs(
             tenant_id=tenant_id,
@@ -401,7 +388,7 @@ async def get_run(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> WorkflowRunItemOut:
     """返回工作流运行详情；可见范围与分页列表一致。"""
-    tenant_id, _ = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         r = await svc.get_run(
             tenant_id=tenant_id,

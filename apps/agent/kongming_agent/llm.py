@@ -448,6 +448,81 @@ class LlmClient:
             via=via,
         )
 
+    async def _openai_chat_and_report(
+        self,
+        oai: AsyncOpenAI,
+        *,
+        model: str,
+        messages: list[ChatCompletionMessageParam],
+        temperature: float,
+        max_tokens: int | None,
+        default_task: str,
+        task: str | None,
+        trace_id: str | None,
+        tenant_key: str | None,
+        via: str,
+    ) -> str:
+        """OpenAI 协议 chat/chat_vision 共用核心:出站→三段上报(失败 ERROR、
+        畸形 ERROR+LlmError、成功 SUCCESS)→文本返回。
+
+        max_tokens 缺省不传(供应商默认);分支写法:openai 类型 None ≠ 省略,
+        **kwargs 过不了 mypy 重载。每尝试一条 usage(外层重试循环逐次进入)。"""
+        t0 = time.monotonic()
+        try:
+            if max_tokens is None:
+                resp = await oai.chat.completions.create(
+                    model=model, messages=messages, temperature=temperature
+                )
+            else:
+                resp = await oai.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+        except Exception:
+            # 每尝试一条 ERROR 记录,随后原异常上抛(分类/降级/重试由
+            # _resilient_call 统一裁决)——最终失败仍收敛 LlmError(见下)
+            self._report(
+                task=task or default_task,
+                model=model,
+                trace_id=trace_id,
+                tenant_key=tenant_key,
+                usage=None,
+                status="ERROR",
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                protocol=PROTOCOL_OPENAI,
+                via=via,
+            )
+            raise
+        try:
+            content = (resp.choices[0].message.content or "").strip()
+        except (IndexError, AttributeError, TypeError) as e:
+            # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
+            self._report(
+                task=task or default_task,
+                model=model,
+                trace_id=trace_id,
+                tenant_key=tenant_key,
+                usage=resp.usage,
+                status="ERROR",
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                protocol=PROTOCOL_OPENAI,
+                via=via,
+            )
+            raise LlmError(f"LLM 应答畸形: {e}") from e
+        self._report(
+            task=task or default_task,
+            model=model,
+            trace_id=trace_id,
+            tenant_key=tenant_key,
+            usage=resp.usage,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            protocol=PROTOCOL_OPENAI,
+            via=via,
+        )
+        return content
+
     async def chat(
         self,
         system: str,
@@ -480,69 +555,22 @@ class LlmClient:
                     tenant_key=tenant_key,
                     via=via,
                 )
-            # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
-            oai = cast("AsyncOpenAI", client)
-            # max_tokens 缺省不传(供应商默认),仅轻量端点(如标题改写)显式封顶;
-            # 分支写法:openai 类型 None ≠ 省略,**kwargs 过不了 mypy 重载
             messages: list[ChatCompletionMessageParam] = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ]
-            t0 = time.monotonic()
-            try:
-                if max_tokens is None:
-                    resp = await oai.chat.completions.create(
-                        model=model, messages=messages, temperature=temperature
-                    )
-                else:
-                    resp = await oai.chat.completions.create(
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    )
-            except Exception:
-                # 每尝试一条 ERROR 记录,随后原异常上抛(分类/降级/重试由
-                # _resilient_call 统一裁决)——最终失败仍收敛 LlmError(见下)
-                self._report(
-                    task=task or "CHAT",
-                    model=model,
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    usage=None,
-                    status="ERROR",
-                    latency_ms=int((time.monotonic() - t0) * 1000),
-                    protocol=PROTOCOL_OPENAI,
-                    via=via,
-                )
-                raise
-            try:
-                content = (resp.choices[0].message.content or "").strip()
-            except (IndexError, AttributeError, TypeError) as e:
-                # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
-                self._report(
-                    task=task or "CHAT",
-                    model=model,
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    usage=resp.usage,
-                    status="ERROR",
-                    latency_ms=int((time.monotonic() - t0) * 1000),
-                    protocol=PROTOCOL_OPENAI,
-                    via=via,
-                )
-                raise LlmError(f"LLM 应答畸形: {e}") from e
-            self._report(
-                task=task or "CHAT",
+            return await self._openai_chat_and_report(
+                cast("AsyncOpenAI", client),
                 model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                default_task="CHAT",
+                task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
-                usage=resp.usage,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=PROTOCOL_OPENAI,
                 via=via,
             )
-            return content
 
         try:
             return cast(
@@ -580,30 +608,6 @@ class LlmClient:
             protocol: str,
             via: str,
         ) -> str:
-            if protocol != PROTOCOL_OPENAI:
-                content: list[dict[str, object]] = [{"type": "text", "text": user}]
-                for mime, b64 in images:
-                    content.append(
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime};base64,{b64}"},
-                        }
-                    )
-                return await self._chat_via_protocol(
-                    client,
-                    protocol,
-                    model=model,
-                    system=system,
-                    user=content,
-                    temperature=0.2,
-                    max_tokens=None,
-                    task=task or "VISION",
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    via=via,
-                )
-            # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
-            oai = cast("AsyncOpenAI", client)
             content_parts: list[dict[str, object]] = [{"type": "text", "text": user}]
             for mime, b64 in images:
                 content_parts.append(
@@ -612,55 +616,36 @@ class LlmClient:
                         "image_url": {"url": f"data:{mime};base64,{b64}"},
                     }
                 )
+            if protocol != PROTOCOL_OPENAI:
+                return await self._chat_via_protocol(
+                    client,
+                    protocol,
+                    model=model,
+                    system=system,
+                    user=content_parts,
+                    temperature=0.2,
+                    max_tokens=None,
+                    task=task or "VISION",
+                    trace_id=trace_id,
+                    tenant_key=tenant_key,
+                    via=via,
+                )
             messages: list[ChatCompletionMessageParam] = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content_parts},  # type: ignore[list-item,misc]
             ]
-            t0 = time.monotonic()
-            try:
-                resp = await oai.chat.completions.create(
-                    model=model, messages=messages, temperature=0.2
-                )
-            except Exception:
-                self._report(
-                    task=task or "VISION",
-                    model=model,
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    usage=None,
-                    status="ERROR",
-                    latency_ms=int((time.monotonic() - t0) * 1000),
-                    protocol=PROTOCOL_OPENAI,
-                    via=via,
-                )
-                raise
-            try:
-                text = resp.choices[0].message.content or ""
-            except (IndexError, AttributeError, TypeError) as e:
-                # 应答畸形=供应商协议错,同样归 ERROR 采集
-                self._report(
-                    task=task or "VISION",
-                    model=model,
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    usage=resp.usage,
-                    status="ERROR",
-                    latency_ms=int((time.monotonic() - t0) * 1000),
-                    protocol=PROTOCOL_OPENAI,
-                    via=via,
-                )
-                raise LlmError(f"vision 应答畸形: {e}") from e
-            self._report(
-                task=task or "VISION",
+            return await self._openai_chat_and_report(
+                cast("AsyncOpenAI", client),
                 model=model,
+                messages=messages,
+                temperature=0.2,
+                max_tokens=None,
+                default_task="VISION",
+                task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
-                usage=resp.usage,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=PROTOCOL_OPENAI,
                 via=via,
             )
-            return text
 
         try:
             return cast(

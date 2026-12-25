@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from kongming.chat.models import ChartCandidate, ChartSuggestion
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class ChatOutcome:
     # messageId 打通:assistant 落库消息 id(反馈提交引用;不落库路径 None)
     # 记录执行时使用的数据源，与会话快照口径一致。
     message_id: str | None = None
-    datasource_key: str = "default"
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     # 待确认写工具调用，供前端展示确认卡；缺省为空列表。
     pending_tool_calls: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
     # 供记忆/摘要后台任务使用，不序列化进响应模型。

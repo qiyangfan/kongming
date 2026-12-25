@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 
 from kongming.datasource.models import (
+    DEFAULT_DATASOURCE_KEY,
     CredentialUndecryptable,
     Datasource,
     DatasourceKeyImmutable,
@@ -31,7 +32,7 @@ from kongming.uuid7 import uuid7
 log = logging.getLogger(__name__)
 
 # 选项接口首位合成项:default=内置默认路径标识,非 sys_datasource 行
-DEFAULT_OPTION = DatasourceOption(datasource_key="default", name="默认数据源")
+DEFAULT_OPTION = DatasourceOption(datasource_key=DEFAULT_DATASOURCE_KEY, name="默认数据源")
 
 
 class OptionsTenantForbidden(Exception):

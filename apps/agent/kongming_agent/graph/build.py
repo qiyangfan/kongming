@@ -10,7 +10,13 @@ from kongming_agent.graph import intent_nodes, nodes
 from kongming_agent.graph.doc_plan import doc_evidence
 from kongming_agent.graph.intent_words import is_document_table_question
 from kongming_agent.graph.nodes import MAX_RETRY  # re-export(测试与调用方统一入口)
-from kongming_agent.graph.state import AgentState, fused_takes_over
+from kongming_agent.graph.state import (
+    END_NO_DATA,
+    VERDICT_BLOCKED,
+    VERDICT_PASS,
+    AgentState,
+    fused_takes_over,
+)
 from kongming_agent.graph.streams import stage_wrapper
 
 __all__ = ["MAX_RETRY", "build", "get_graph"]
@@ -43,7 +49,7 @@ def _after_generate(state: AgentState) -> str:
     if state.get("end_reason"):
         question = state.get("resolved_question") or state.get("question", "")
         if (
-            state.get("end_reason") == "no_data"
+            state.get("end_reason") == END_NO_DATA
             and state.get("doc_hints")
             and is_document_table_question(question)
         ):
@@ -65,9 +71,9 @@ def _after_validate(state: AgentState) -> str:
 
 def _after_execute(state: AgentState) -> str:
     execution = state.get("execution")
-    if execution is not None and execution.verdict == "PASS":
+    if execution is not None and execution.verdict == VERDICT_PASS:
         return "summarize"
-    if execution is not None and execution.verdict == "BLOCKED":
+    if execution is not None and execution.verdict == VERDICT_BLOCKED:
         return "fail"  # 权限/策略拦截:不重试
     return "selfheal"  # ERROR 一律进 selfheal 分类计数,不直达 generate
 

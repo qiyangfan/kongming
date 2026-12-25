@@ -17,17 +17,10 @@ from kongming.skillpack.service import (
     SkillPackNotFound,
     SkillPackService,
 )
-from kongming.tenant import resolve_tenant
+from kongming.tenant_http import require_tenant_id
 
 router = APIRouter(prefix="/system/skill", tags=["skill-pack"])
 SKILL_MANAGE = Depends(require_perm("system:skill:manage"))
-
-
-async def _tenant_id(session: AsyncSession, user_id: str, tenant_key: str | None) -> str:
-    resolved = await resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    if resolved is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
 
 
 def _service(session: AsyncSession) -> SkillPackService:
@@ -98,7 +91,7 @@ async def list_packs(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> PackListOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await _service(session).list(tenant_id=tid)
     items = [
         PackOut(
@@ -122,7 +115,7 @@ async def create_pack(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         pid = await _service(session).create(
             user_id=user.user_id,
@@ -150,7 +143,7 @@ async def get_pack(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> PackDetailOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         row = await _service(session).get(pack_id=pack_id, tenant_id=tid)
     except SkillPackNotFound:
@@ -174,7 +167,7 @@ async def retire_pack(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await _service(session).retire(user_id=user.user_id, pack_id=pack_id, tenant_id=tid)
     except SkillPackNotFound:
@@ -189,7 +182,7 @@ async def bind_pack(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await _service(session).set_enabled(
             user_id=user.user_id,

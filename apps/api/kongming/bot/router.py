@@ -41,6 +41,7 @@ from kongming.bot.service import (
 )
 from kongming.bot.service_factory import get_bot_service
 from kongming.chat.costgate import ChatRateLimited
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.db import get_session
 from kongming.toolcall.repository import user_has_all_scope
 
@@ -129,7 +130,7 @@ async def _check_datasource_field(
     svc: BotService, tenant_id: str, fields: dict[str, object]
 ) -> None:
     """datasource_key 非 default 时复校存在/启用/归属(400 带服务层文案)。"""
-    if "datasource_key" not in fields or str(fields["datasource_key"]) == "default":
+    if "datasource_key" not in fields or str(fields["datasource_key"]) == DEFAULT_DATASOURCE_KEY:
         return
     try:
         await svc.assert_datasource(tenant_id, str(fields["datasource_key"]))

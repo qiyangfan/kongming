@@ -4,6 +4,7 @@ import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.toolcall.registry import effective
 
 BOT_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -17,7 +18,7 @@ class BotDef:
     name: str
     system_prompt: str
     tools: list[str] = field(default_factory=list[str])
-    datasource_key: str = "default"
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     model: str | None = None
     enabled: bool = True
     is_public: bool = False

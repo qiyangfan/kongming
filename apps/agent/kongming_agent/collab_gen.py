@@ -10,6 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
+from kongming_agent.graph.state import VERDICT_PASS
 from kongming_agent.task_context import TASK_CONTEXT_HINT
 
 log = logging.getLogger(__name__)
@@ -369,7 +370,7 @@ class CollabOrchestrator:
         """交叉裁决(单一定义):工作结论全部 PASS 方为 PASS(任一失败即不通过);
         分歧核实条目(verification=True)只作裁决证据,不计入交叉判定。"""
         work = [c for c in conclusions if not c.get("verification")]
-        if work and all(c.get("verdict") == "PASS" for c in work):
+        if work and all(c.get("verdict") == VERDICT_PASS for c in work):
             return "PASS"
         return "ERROR"
 
@@ -378,7 +379,7 @@ class CollabOrchestrator:
     ) -> tuple[bool, str | None]:
         """分歧裁决:重派验证子任务(预算内)后按核实结果采纳一方;
         预算不足/核实不支持任一方/核实失败 → 如实标注分歧(不静默调和)。"""
-        passed = [c for c in conclusions if c.get("verdict") == "PASS"]
+        passed = [c for c in conclusions if c.get("verdict") == VERDICT_PASS]
         if len(passed) < 2 or len({str(c.get("summary") or "") for c in passed}) < 2:
             return False, None
         a, b = passed[0], passed[1]
@@ -492,14 +493,14 @@ class CollabOrchestrator:
                 notes.append("critic 修订预算不足,未重派项如实保留")
                 break
             verdict = self._verdict_of(conclusions)
-            if verdict == "PASS":
+            if verdict == VERDICT_PASS:
                 break
             if round_no + 1 < rounds:
                 # 轮次未尽:带修订后结论进入下一轮审查(N>1 时修订循环真实生效)
                 continue
             notes.append(f"critic 修订(至多 {rounds} 轮)后仍未全通过")
             break
-        if verdict != "PASS" and notes:
+        if verdict != VERDICT_PASS and notes:
             reservation = ";".join(dict.fromkeys(n for n in notes if n))[:1000]
         return verdict, conclusions, reservation
 

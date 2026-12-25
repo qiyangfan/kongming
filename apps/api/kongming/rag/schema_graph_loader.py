@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.resolver import DatasourceInvalid, resolve_for_read
 from kongming.internal.executor import get_or_create_engine
 from kongming.rag.cache import ContextCache
@@ -85,7 +86,7 @@ async def _collect_graph(
     tenant_key: str,
     datasource_key: str,
 ) -> SchemaGraph | None:
-    if datasource_key == "default":
+    if datasource_key == DEFAULT_DATASOURCE_KEY:
         schemas = allowed_schemas_for(tenant_key, None)
         descriptions = await _load_descriptions(
             session, tenant_id=tenant_id, datasource_key=datasource_key, schemas=schemas

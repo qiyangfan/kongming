@@ -1,12 +1,28 @@
 """LangGraph 问答状态与结果模型。"""
 
-from typing import NotRequired, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 from pydantic import BaseModel
 
-# 意图路由取值域单源(常量放 state 纯数据模块:nodes/streams 共引,
-# 避免 streams→nodes 反向依赖成环)。chitchat 为兜底态:完全不携带取数
-# 意图的输入由语义判定收口(词表直通漏网的兜底层,spec「闲聊语义兜底判定」)
+# 执行裁决三态(运行时比较一律引常量,防字面串漂移)。单源放本模块:
+# 纯数据模块无传输依赖,apiclient 与 roundtable 编排核心都可引用
+# (roundtable 的结构断言禁现 apiclient 字样);apiclient 的 Verdict Literal 与此同步
+VERDICT_PASS: Final = "PASS"  # noqa: S105  # 裁决字面值,非凭据
+VERDICT_BLOCKED: Final = "BLOCKED"
+VERDICT_ERROR: Final = "ERROR"
+
+# 内置缺省键(控制面/agent 两端约定的内置数据源与缺省租户;api 侧
+# kongming.datasource.models.DEFAULT_DATASOURCE_KEY 同值,跨进程各自定义)
+DEFAULT_DATASOURCE_KEY: Final = "default"
+DEFAULT_TENANT_KEY: Final = "default"
+
+# 终态分类(end_reason 取值域;比较一律引常量,防字面串漂移)
+END_NO_DATA = "no_data"
+END_BLOCKED = "blocked"
+
+# 意图路由取值域(nodes/streams 共引,避免 streams→nodes 反向依赖成环)。
+# chitchat 为兜底态:完全不携带取数意图的输入由语义判定收口
+# (词表直通漏网的兜底层,spec「闲聊语义兜底判定」)
 INTENT_DATA = "data"
 INTENT_KNOWLEDGE = "knowledge"
 INTENT_FUSED = "fused"
@@ -111,6 +127,6 @@ def fused_takes_over(state: AgentState) -> bool:
     if state.get("intent") != INTENT_FUSED:
         return False
     execution = state.get("execution")
-    if execution is None or execution.verdict != "PASS" or not execution.rows:
+    if execution is None or execution.verdict != VERDICT_PASS or not execution.rows:
         return False
     return bool(state.get("doc_hints"))

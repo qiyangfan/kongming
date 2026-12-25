@@ -129,7 +129,11 @@ async def establish_call(
 
 
 async def _resolve_tenant(user_id: str, tenant_key: str | None) -> tuple[str, str] | None:
-    """独立短会话解析租户:不把请求作用域会话带过慢上传与上游牵线。"""
+    """独立短会话解析租户:不把请求作用域会话带过慢上传与上游牵线。
+
+    解析口径单源在 kongming.tenant;这里因生命周期(独立短会话)不共用
+    require_tenant,只共用底层 resolve_tenant。
+    """
     async with get_sessionmaker()() as session:
         return await resolve_tenant(session=session, user_id=user_id, tenant_key=tenant_key)
 

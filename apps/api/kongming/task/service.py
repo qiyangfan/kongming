@@ -163,6 +163,8 @@ class TaskService:
                 task_id=task_id,
                 event={"at": now_iso(), "kind": "invalid_transition", "detail": str(e)},
             )
+            # 审计留痕必须先提交:异常处理阶段请求会话已被 FastAPI 关闭,再 commit 无效
+            await self._repo.commit()
             raise TaskInvalidTransition(f"非法状态迁移: {e}") from e
         if status == m.T_DONE:
             steps = await self._repo.get_steps(task_id=task_id)

@@ -24,6 +24,7 @@ from kongming.memory.service import (
 )
 from kongming.rag.agent_callback import get_agent_rag_client
 from kongming.redis_client import get_redis
+from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -49,17 +50,6 @@ def _get_service(
         SqlOperLogRepo(session),
         _TeamRoles(session),
     )
-
-
-async def _tenant_id(session: AsyncSession, user_id: str, tenant_key: str | None) -> str:
-    """X-Tenant-Id 白名单复校(与 chat._resolve_tenant 同构);缺省取默认。
-    SQL 单一真理源=kongming.tenant.resolve_tenant。"""
-    from kongming.tenant import resolve_tenant
-
-    resolved = await resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    if resolved is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
 
 
 class MemoryItemOut(BaseModel):
@@ -103,7 +93,7 @@ async def get_memory_prefs(
     """读取本人闭合偏好槽位。"""
     from kongming.memory.prefs import SLOT_KEYS
 
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     prefs = await svc.get_prefs(user_id=user.user_id, tenant_id=tid)
     return PrefsOut(prefs={k: prefs[k] for k in SLOT_KEYS if k in prefs})
 
@@ -119,7 +109,7 @@ async def put_memory_prefs(
     """省略字段保留、显式 null 删除槽位、空补丁真无操作;未知键拒绝。"""
     # model_fields_set 区分「显式传 null」与「省略」:仅显式提供的键进 raw
     raw = {k: v for k, v in body.model_dump().items() if k in body.model_fields_set}
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         prefs = await svc.put_prefs(user_id=user.user_id, tenant_id=tid, raw=raw)
     except ValueError as e:
@@ -135,7 +125,7 @@ async def delete_memory_prefs(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> PrefsOut:
     """清空本人本租户全部偏好(保留空行;笔记/团队记忆不受影响)。"""
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     prefs = await svc.clear_prefs(user_id=user.user_id, tenant_id=tid)
     return PrefsOut(prefs=prefs)
 
@@ -178,7 +168,7 @@ async def create_memory(
 ) -> dict[str, str]:
     """显式写入:team_id 非空=团队记忆(OWNER/MEMBER 成员才允许);
     空=个人记忆(与「请记住」同路径)。"""
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     if body.team_id:
         from kongming.team.repository import SqlTeamRepo
 
@@ -213,7 +203,7 @@ async def list_memory(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> MemoryListOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await svc.list_mine(user_id=user.user_id, tenant_id=tid)
     return MemoryListOut(items=[_item(r) for r in rows])
 
@@ -232,7 +222,7 @@ async def update_memory(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.update_mine(
             memory_id=str(memory_id),
@@ -255,7 +245,7 @@ async def delete_memory(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.delete_mine(memory_id=str(memory_id), user_id=user.user_id, tenant_id=tid)
     except MemoryNotFound:
@@ -269,7 +259,7 @@ async def export_memory(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[dict[str, object]]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await svc.list_mine(user_id=user.user_id, tenant_id=tid)
     return [
         {

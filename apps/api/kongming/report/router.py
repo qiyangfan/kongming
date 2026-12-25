@@ -6,7 +6,6 @@ report:export(导出);归属收口=本人本租户,越权 404 同形。
 生成派发=FastAPI 后台任务(任务自持会话,连接卫生与 chat/title_tasks 同款)。
 """
 
-import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -20,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.repository import SqlOperLogRepo
+from kongming.background import spawn_background
 from kongming.chat.agent_client import AgentClient
 from kongming.chat.models import ChartSuggestion, MessageMeta
 from kongming.chat.repository import ChatRepository
@@ -28,7 +28,8 @@ from kongming.db import get_session, get_sessionmaker, uuid7
 from kongming.internal.service import execute as defense_execute
 from kongming.report.models import section_from_row
 from kongming.report.repository import SqlReportRepo
-from kongming.report.service import ReportConflict, ReportNotFound, ReportService
+from kongming.report.service import ReportService
+from kongming.tenant_http import require_tenant_id
 from kongming.trace import ensure_trace_id
 
 log = logging.getLogger(__name__)
@@ -129,27 +130,15 @@ def _get_service(session: AsyncSession) -> ReportService:
     )
 
 
-async def _tenant_id(session: AsyncSession, user_id: str, tenant_key: str | None) -> str:
-    """X-Tenant-Id 白名单复校(与 chat._resolve_tenant 同构)。"""
-    from kongming.tenant import resolve_tenant
-
-    resolved = await resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    if resolved is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
-
-
 async def _tenant_key_of(session: AsyncSession, tenant_id: str) -> str:
     """租户 id → 权威 key:刷新取数按租户 schema 路由,与生成路径同源口径
-    (不用原始 header 兜底——header 缺省时 "default" 会路由到错误租户)。"""
-    from sqlalchemy import text as _text
+    (不用原始 header 兜底——header 缺省时 "default" 会路由到错误租户)。
 
-    key = (
-        await session.execute(
-            _text("SELECT tenant_key FROM public.sys_tenant WHERE id = CAST(:t AS uuid)"),
-            {"t": tenant_id},
-        )
-    ).scalar_one_or_none()
+    查询委托租户单源 kongming.tenant.tenant_key_by_id;403 形态由本域决定。
+    """
+    from kongming.tenant import tenant_key_by_id
+
+    key = await tenant_key_by_id(session, tenant_id)
     if key is None:
         raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
     return str(key)
@@ -330,7 +319,7 @@ async def generate_report(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> GenerateOut:
     uid = user.user_id
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     trace_id = ensure_trace_id()
     context_digest = ""
     if body.session_id:
@@ -400,8 +389,6 @@ async def _session_digest(
 
 
 # 后台任务强引用集(防 GC:CPython 事件循环对 task 仅持弱引用)
-_GEN_TASKS: set[asyncio.Task[None]] = set()
-
 _REPORT_ROW_SQL = text(
     "SELECT r.id, r.tenant_id, r.user_id, r.session_id, r.title, r.status, r.phase,"
     "       r.datasource_key, r.version, r.instruction, r.trace_id, tn.tenant_key"
@@ -453,9 +440,7 @@ def _schedule_generation(*, report_id: str, context_digest: str) -> None:
                 except Exception:
                     log.exception("报告失败终态落库失败: report_id=%s", report_id)
 
-    task = asyncio.get_running_loop().create_task(_run())
-    _GEN_TASKS.add(task)
-    task.add_done_callback(_GEN_TASKS.discard)
+    spawn_background(_run())
 
 
 # ── 查询面 ──
@@ -469,7 +454,7 @@ async def list_reports(
     page: int = 1,
     size: int = 20,
 ) -> ReportPageOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
     p, s = max(1, page), min(100, max(1, size))
     items, total = await svc.list_reports(tenant_id=tid, user_id=user.user_id, page=p, size=s)
@@ -488,14 +473,11 @@ async def get_report(
     x_tenant_id: Annotated[str | None, Header()] = None,
     version: int | None = None,
 ) -> ReportDetailOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        detail = await svc.get_detail(
-            report_id=report_id, tenant_id=tid, user_id=user.user_id, version=version
-        )
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    detail = await svc.get_detail(
+        report_id=report_id, tenant_id=tid, user_id=user.user_id, version=version
+    )
     return _detail_out(detail)
 
 
@@ -510,13 +492,10 @@ async def get_progress(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ProgressOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        # 轻量读:只取报告行状态,不加载版本章节全文(轮询高频路径)
-        p = await svc.get_progress(report_id=report_id, tenant_id=tid, user_id=user.user_id)
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    # 轻量读:只取报告行状态,不加载版本章节全文(轮询高频路径)
+    p = await svc.get_progress(report_id=report_id, tenant_id=tid, user_id=user.user_id)
     return ProgressOut(report_id=report_id, status=p["status"], phase=p["phase"])
 
 
@@ -527,12 +506,9 @@ async def list_versions(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[dict[str, object]]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        versions = await svc.list_versions(report_id=report_id, tenant_id=tid, user_id=user.user_id)
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    versions = await svc.list_versions(report_id=report_id, tenant_id=tid, user_id=user.user_id)
     return [
         {
             "id": str(v["id"]),
@@ -569,24 +545,17 @@ async def edit_report(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> MutateOut:
     uid = user.user_id
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        new_version = await svc.save_edit(
-            report_id=report_id,
-            tenant_id=tid,
-            user_id=uid,
-            base_version=body.base_version,
-            section_edits=[s.model_dump() for s in body.sections],
-            title=body.title,
-        )
-        await session.commit()
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except ReportConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
+    new_version = await svc.save_edit(
+        report_id=report_id,
+        tenant_id=tid,
+        user_id=uid,
+        base_version=body.base_version,
+        section_edits=[s.model_dump() for s in body.sections],
+        title=body.title,
+    )
+    await session.commit()
     detail = await svc.get_detail(report_id=report_id, tenant_id=tid, user_id=uid)
     return MutateOut(
         report_id=report_id, version=new_version, status=str(detail["report"]["status"])
@@ -605,22 +574,17 @@ async def refresh_report(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> MutateOut:
     uid = user.user_id
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = _get_service(session)
     trace_id = ensure_trace_id()
-    try:
-        new_version = await svc.refresh_data(
-            report_id=report_id,
-            tenant_id=tid,
-            tenant_key=await _tenant_key_of(session, tid),
-            user_id=uid,
-            trace_id=trace_id,
-        )
-        await session.commit()
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except ReportConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    new_version = await svc.refresh_data(
+        report_id=report_id,
+        tenant_id=tid,
+        tenant_key=await _tenant_key_of(session, tid),
+        user_id=uid,
+        trace_id=trace_id,
+    )
+    await session.commit()
     detail = await svc.get_detail(report_id=report_id, tenant_id=tid, user_id=uid)
     return MutateOut(
         report_id=report_id, version=new_version, status=str(detail["report"]["status"])
@@ -638,13 +602,10 @@ async def delete_report(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        await svc.delete(report_id=report_id, tenant_id=tid, user_id=user.user_id)
-        await session.commit()
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.delete(report_id=report_id, tenant_id=tid, user_id=user.user_id)
+    await session.commit()
 
 
 # ── 导出 ──
@@ -661,17 +622,10 @@ async def export_report(
     x_tenant_id: Annotated[str | None, Header()] = None,
     version: int | None = None,
 ) -> Response:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
-    try:
-        md = await svc.export(
-            report_id=report_id, tenant_id=tid, user_id=user.user_id, version=version
-        )
-        await session.commit()  # 导出审计落库
-    except ReportNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except ReportConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    md = await svc.export(report_id=report_id, tenant_id=tid, user_id=user.user_id, version=version)
+    await session.commit()  # 导出审计落库
     return Response(
         content=md,
         media_type="text/markdown; charset=utf-8",

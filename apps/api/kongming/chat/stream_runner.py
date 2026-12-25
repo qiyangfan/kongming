@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from kongming.background import spawn_background
 from kongming.chat.agent_client import AgentClient, AgentReply, AgentUnavailable, parse_agent_reply
 from kongming.chat.finalize import (
     AGENT_UNAVAILABLE_TEXT,
@@ -45,6 +46,7 @@ from kongming.chat.schemas import (
 from kongming.chat.stage_trace import StageTraceCollector
 from kongming.chat.stream_encode import encode_outbound
 from kongming.chat.stream_types import StreamFailure
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -108,18 +110,6 @@ class StreamHandle:
     queue: "asyncio.Queue[OutboundFrame | None]"
     task: "asyncio.Task[None]"
     trace_id: str = ""  # 本轮实际 trace(响应头回填;短路轮同样携带)
-
-
-# 后台流任务强引用(防 GC 边角;完成即摘)
-_BACKGROUND_STREAM_TASKS: set["asyncio.Task[None]"] = set()
-
-
-def spawn_background(coro: "Coroutine[Any, Any, Any]") -> "asyncio.Task[Any]":
-    """创建后台任务并强引用到完成(防 GC)。"""
-    task = asyncio.create_task(coro)
-    _BACKGROUND_STREAM_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_STREAM_TASKS.discard)
-    return task
 
 
 async def noop() -> None:
@@ -493,7 +483,7 @@ class AgentStreamConsumer:
         self,
         p: PreparedQuery,
         *,
-        datasource_key: str = "default",
+        datasource_key: str = DEFAULT_DATASOURCE_KEY,
         stage_trace: list[dict[str, object]] | None = None,  # 已收集轨迹如实落库
     ) -> ChatOutcome:
         """流式传输层失败的 FAILED 落库(独立会话;失败行带本轮标识,取消收敛按它查重);

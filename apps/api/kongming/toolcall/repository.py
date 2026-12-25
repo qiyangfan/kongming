@@ -16,6 +16,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import get_sessionmaker, uuid7
+from kongming.tenant import TenantNotFound as _BaseTenantNotFound
+from kongming.tenant import resolve_active_tenant_id
 from kongming.toolcall.models import (
     PendingConfirm,
     TenantBindingForbidden,
@@ -90,21 +92,15 @@ class SqlToolCallRepo:
         await self._s.commit()
 
     async def resolve_tenant(self, tenant_key: str) -> str:
-        """L1 租户解析(fail-closed;SQL 与 internal/service.resolve_tenant 同源——
-        零框架契约下 service 不可 import internal,仓储层各持一份为先例形态)。"""
-        row = (
-            (
-                await self._s.execute(
-                    text("SELECT id, status FROM public.sys_tenant WHERE tenant_key = :k"),
-                    {"k": tenant_key},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None or row["status"] != "ACTIVE":
-            raise TenantNotFound(tenant_key)
-        return str(row["id"])
+        """L1 租户解析(fail-closed;单源在 kongming.tenant.resolve_active_tenant_id。
+
+        实现单源在共享租户模块;异常转译回本域 TenantNotFound——
+        service/router 的捕获链按域内类编写,对外契约不变。
+        """
+        try:
+            return await resolve_active_tenant_id(self._s, tenant_key)
+        except _BaseTenantNotFound:
+            raise TenantNotFound(tenant_key) from None
 
     async def assert_bound(self, *, user_id: str, tenant_id: str) -> None:
         """L1 用户-租户绑定复校(与 internal/service.assert_user_bound 同源)。"""

@@ -28,7 +28,7 @@ from kongming.rag.document_imports import (
     DocumentImportStorage,
     apply_import_result,
 )
-from kongming.rag.documents_repo import SqlDocumentRepo
+from kongming.rag.documents_factory import build_document_repo
 from kongming.rag.models import UnsupportedFileType
 from kongming.rag.page_chunks import build_page_chunks
 from kongming.rag.page_routing import route_page
@@ -374,7 +374,7 @@ async def _find_imported_document(
     parser_version 对齐把「不跨方式比较」写成显式条件,避免日后统一 hash
     口径时误把同步文档当同内容而跳过处理(那样会丢掉页级数据)。
     """
-    existing = await SqlDocumentRepo(session, ts_config=ts_config).find_by_name(
+    existing = await build_document_repo(session).find_by_name(
         tenant_id=str(job["tenant_id"]),
         datasource_key=str(job["datasource_key"]),
         doc_name=str(job["doc_name"]),
@@ -419,7 +419,7 @@ async def _ensure_entity_job(
     if build_doc_entity_extractor() is None:
         return
     try:
-        await SqlDocumentRepo(session, ts_config=ts_config).ensure_entity_job(
+        await build_document_repo(session).ensure_entity_job(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
             document_id=document_id,
@@ -442,7 +442,7 @@ async def _finalize_import(  # pylint: disable=too-many-arguments
 ) -> str:
     """文档替换+元数据+作业终态同一事务;取消时整体回滚;返回文档 id。"""
     document_id = await apply_import_result(
-        SqlDocumentRepo(session, ts_config=ts_config),
+        build_document_repo(session),
         job=job,
         chunks=chunks,
         vectors=vectors,
@@ -463,7 +463,7 @@ async def _finalize_import(  # pylint: disable=too-many-arguments
 
     if build_doc_entity_extractor() is not None:
         try:
-            await SqlDocumentRepo(session, ts_config=ts_config).enqueue_entity_job(
+            await build_document_repo(session).enqueue_entity_job(
                 tenant_id=str(job["tenant_id"]),
                 datasource_key=str(job["datasource_key"]),
                 document_id=document_id,
@@ -566,7 +566,7 @@ async def _process_claimed_body(  # pylint: disable=too-many-locals  # 作业终
             from kongming.rag.documents_service import build_document_profile_from_repo
 
             await build_document_profile_from_repo(
-                SqlDocumentRepo(session, ts_config=settings.rag_fulltext_ts_config),
+                build_document_repo(session),
                 get_agent_rag_client(get_redis()),
                 tenant_id=tenant_id,
                 datasource_key=str(job["datasource_key"]),

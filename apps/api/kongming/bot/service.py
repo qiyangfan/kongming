@@ -21,6 +21,7 @@ from kongming.bot.ports import (
     ReactRunner,
     UsageSink,
 )
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.toolcall.registry import filter_specs
 
 log = logging.getLogger(__name__)
@@ -202,8 +203,8 @@ class BotService:
         allowed = tools_for_perms(await self._perms.list_codes(user_id), mcp_names)
         validate_tool_subset(tools, allowed, registered_names=self.registered_names(mcp_names))
         # datasource 归属校验(spec 字面立约;default 恒可用)
-        ds_key = str(payload.get("datasource_key") or "default")
-        if ds_key != "default":
+        ds_key = str(payload.get("datasource_key") or DEFAULT_DATASOURCE_KEY)
+        if ds_key != DEFAULT_DATASOURCE_KEY:
             await self.assert_datasource(tenant_id, ds_key)
         # model 注册表校验(非空时;实时查 agent 注册表,不可达 fail-closed 拒)
         model = payload.get("model")
@@ -221,7 +222,7 @@ class BotService:
             name=str(payload["name"]),
             system_prompt=str(payload["system_prompt"]),
             tools=tools,
-            datasource_key=str(payload.get("datasource_key") or "default"),
+            datasource_key=str(payload.get("datasource_key") or DEFAULT_DATASOURCE_KEY),
             model=payload.get("model"),
             is_public=bool(payload.get("is_public", False)),
             created_by=user_id,

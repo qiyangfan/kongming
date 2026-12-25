@@ -15,6 +15,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.resolver import DatasourceInvalid, resolve_for_read
 from kongming.db import get_session
 from kongming.internal.executor import get_or_create_engine
@@ -24,6 +25,7 @@ from kongming.semantic.introspection import (
 )
 from kongming.semantic.repository import SqlSemanticRepo
 from kongming.semantic.service import RelationTableUnknown, SemanticService
+from kongming.tenant_http import require_tenant_id
 
 if TYPE_CHECKING:
     from kongming.rag.cache import ContextCache
@@ -54,23 +56,12 @@ class _RagKnowledgeLookup:
         )
 
 
-async def _tenant_id(session: AsyncSession, user_id: str, tenant_key: str | None) -> str:
-    """与 memory/chat 同构的租户解析(ACTIVE+default 优先+tiebreak)。
-    SQL 单一真理源=kongming.tenant.resolve_tenant。"""
-    from kongming.tenant import resolve_tenant
-
-    resolved = await resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    if resolved is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
-
-
 async def _assert_datasource_usable(
     session: AsyncSession, *, tenant_id: str, datasource_key: str
 ) -> None:
     """非 default 源校验存在+启用+归属(同形 400 防探测);
     default 恒可用(平台配置)。"""
-    if datasource_key == "default":
+    if datasource_key == DEFAULT_DATASOURCE_KEY:
         return
     row = (
         (
@@ -168,20 +159,20 @@ async def introspect_relations(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> IntrospectOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _assert_datasource_usable(session, tenant_id=tid, datasource_key=req.datasource_key)
     svc = SemanticService(SqlSemanticRepo(session), recall_ctx_evictor=_recall_ctx_evictor())
-    if req.datasource_key == "default":
-        # schema 集按解析出的租户反查(不直接用请求头,防无头时错配)
-        tkey = (
-            await session.execute(
-                text("SELECT tenant_key FROM public.sys_tenant WHERE id=:i"), {"i": tid}
-            )
-        ).scalar_one()
+    if req.datasource_key == DEFAULT_DATASOURCE_KEY:
+        # schema 集按解析出的租户反查(不直接用请求头,防无头时错配);委托租户单源
+        from kongming.tenant import tenant_key_by_id
+
+        tkey = await tenant_key_by_id(session, str(tid))
+        if tkey is None:  # tid 刚经 require_tenant_id 解析,缺尖为防御式分支
+            raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
         n = await svc.introspect(
             tenant_id=tid,
             datasource_key=req.datasource_key,
-            introspector=_DefaultIntrospector(session, str(tkey)),
+            introspector=_DefaultIntrospector(session, tkey),
         )
         return IntrospectOut(relations=n)
 
@@ -216,10 +207,10 @@ async def list_relations(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:semantic:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[RelationOut]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await SqlSemanticRepo(session).list_relations(
         tenant_id=tid, datasource_key=datasource_key
     )
@@ -244,7 +235,7 @@ async def add_relation(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _assert_datasource_usable(session, tenant_id=tid, datasource_key=req.datasource_key)
     svc = SemanticService(
         SqlSemanticRepo(session),
@@ -272,7 +263,7 @@ async def delete_relation(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     # 删除用例入服务层(commit + 按被删行数据源精确失效检索缓存)
     ok = await SemanticService(
         SqlSemanticRepo(session), recall_ctx_evictor=_recall_ctx_evictor()
@@ -286,10 +277,10 @@ async def list_metrics(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:semantic:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[MetricOut]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await SqlSemanticRepo(session).list_metrics(tenant_id=tid, datasource_key=datasource_key)
     return [
         MetricOut(
@@ -314,7 +305,7 @@ async def upsert_metric(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _assert_datasource_usable(session, tenant_id=tid, datasource_key=req.datasource_key)
     dept_id: str | None = None
     if req.visible_scope == "DEPT" and req.dept_id is not None:
@@ -357,7 +348,7 @@ async def delete_metric(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     ok = await SqlSemanticRepo(session).delete_metric(metric_id=str(metric_id), tenant_id=tid)
     if not ok:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None

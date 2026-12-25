@@ -15,8 +15,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
-from kongming.auth.models import AuthenticatedUser
-from kongming.chat.repository import ChatRepository
 from kongming.config import get_settings
 from kongming.connector.adapters import (
     ConnectorGuardrailAdapter,
@@ -35,6 +33,7 @@ from kongming.connector.repository import SqlConnectorRepo
 from kongming.connector.service import ConnectorService, masked_out_row
 from kongming.datasource.cipher import get_cipher
 from kongming.db import get_session
+from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -93,27 +92,6 @@ async def _execute_once(
         tenant_id=str(row.get("tenant_id") or "-"),
         user_id="-",
     )
-
-
-def _resolve_tenant(
-    user: AuthenticatedUser, session: AsyncSession, header: str | None
-) -> tuple[Any, str | None]:
-    """X-Tenant-Id 白名单解析(与 mcp/chat 同构)。"""
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        return repo.find_bound_tenant(user_id=uid, tenant_key=header), header
-    return repo.find_default_tenant(user_id=uid), None
-
-
-async def _tenant_or_403(user: AuthenticatedUser, session: AsyncSession, header: str | None) -> str:
-    pending, explicit = _resolve_tenant(user, session, header)
-    found = await pending
-    if found is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    if explicit is not None:
-        return str(found)
-    return str(found[0])
 
 
 def get_connector_service(
@@ -240,7 +218,7 @@ async def list_connectors(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[ConnectorOut]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     return [_row_out(r) for r in await svc.list_connectors(tenant_id=tenant_id)]
 
 
@@ -257,7 +235,7 @@ async def create_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         row = await svc.create(
             tenant_id=tenant_id,
@@ -282,7 +260,7 @@ async def get_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         row = await svc.get(connector_id=connector_id, tenant_id=tenant_id)
     except ConnectorNotFound:
@@ -301,7 +279,7 @@ async def update_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         row = await svc.update(
             connector_id=connector_id,
@@ -325,7 +303,7 @@ async def delete_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.delete(connector_id=connector_id, tenant_id=tenant_id, user_id=user.user_id)
     except ConnectorNotFound:
@@ -342,7 +320,7 @@ async def enable_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(
             connector_id=connector_id,
@@ -364,7 +342,7 @@ async def disable_connector(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(
             connector_id=connector_id,
@@ -385,7 +363,7 @@ async def test_call_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> TestCallOut:
     """测试调用(按当前表单声明真实出站一次;显式确认在 UI 层;落工具审计)。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         out = await svc.test_call(
             tenant_id=tenant_id,

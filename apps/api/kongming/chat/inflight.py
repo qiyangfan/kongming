@@ -19,6 +19,12 @@ log = logging.getLogger(__name__)
 
 CANCEL_SETTLE_TIMEOUT_SEC = 5.0  # 等本轮收敛的上限(硬取消之后再等同样长)
 
+# chat_turns.status 终态字面量单源(0077 迁移 CHECK 同源):settle_turn 调用方与
+# 跨实例取消转发、短路轮收敛共用,禁在调用点重写字面量
+TURN_COMPLETED: Literal["COMPLETED"] = "COMPLETED"
+TURN_CANCELLED: Literal["CANCELLED"] = "CANCELLED"
+TURN_FAILED: Literal["FAILED"] = "FAILED"
+
 
 @dataclass(frozen=True)
 class TurnSettlement:
@@ -106,7 +112,9 @@ class TurnCanceller:
         await self._notify(trace_id)
         settled = await asyncio.gather(*(turn.settle() for turn in turns))
         return TurnSettlement(
-            outcome="CANCELLED" if any(s.outcome == "CANCELLED" for s in settled) else "COMPLETED",
+            outcome=TURN_CANCELLED
+            if any(s.outcome == TURN_CANCELLED for s in settled)
+            else TURN_COMPLETED,
             message_id=next((s.message_id for s in settled if s.message_id is not None), None),
         )
 
@@ -129,6 +137,6 @@ class TurnCanceller:
             raise TurnNotFound(trace_id)
         status = str(row["status"])
         return TurnSettlement(
-            outcome="CANCELLED" if status == "CANCELLED" else "COMPLETED",
+            outcome=TURN_CANCELLED if status == TURN_CANCELLED else TURN_COMPLETED,
             message_id=str(row["id"]),
         )

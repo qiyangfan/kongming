@@ -63,9 +63,11 @@ from kongming.mcp.router import router as mcp_router
 from kongming.memory.router import router as memory_router
 from kongming.quality.router import router as quality_router
 from kongming.rag.document_import_router import router as rag_document_import_router
+from kongming.rag.http_api import register_rag_error_handlers
 from kongming.rag.router import doc_router as rag_doc_router
 from kongming.rag.router import internal_router as rag_internal_router
 from kongming.rag.router import router as rag_router
+from kongming.report.http_api import register_report_error_handlers
 from kongming.report.router import internal_router as report_internal_router
 from kongming.report.router import router as report_router
 from kongming.semantic.router import router as semantic_router
@@ -74,6 +76,7 @@ from kongming.store.router import router as store_router
 from kongming.stt.router import router as stt_router
 from kongming.system.router import register_system_error_handlers
 from kongming.system.router import router as system_router
+from kongming.task.http_api import register_task_error_handlers
 from kongming.task.router import internal_router as task_internal_router
 from kongming.task.router import router as task_router
 from kongming.team.router import router as team_router
@@ -270,10 +273,10 @@ async def _recover_entity_jobs() -> None:
 
     单进程前提:多副本或滚动重启窗口内并存的新旧进程会把对方在跑的作业回队
     重抽;部署形态为单 uvicorn 进程(见 infra/api.Dockerfile)。"""
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
 
     async with get_sessionmaker()() as s:
-        repo = SqlDocumentRepo(s, ts_config=get_settings().rag_fulltext_ts_config)
+        repo = build_document_repo(s)
         n = await repo.recover_running_entity_jobs()
         await s.commit()
     if n:
@@ -295,7 +298,7 @@ async def _doc_entity_worker() -> None:
     import time
 
     from kongming.db import get_sessionmaker
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
     from kongming.rag.entity_jobs import live_entity_job_ids, process_next_entity_job
 
     last_reclaim = time.monotonic()
@@ -304,7 +307,7 @@ async def _doc_entity_worker() -> None:
             if time.monotonic() - last_reclaim >= _STALE_RECLAIM_INTERVAL:
                 last_reclaim = time.monotonic()
                 async with get_sessionmaker()() as session:
-                    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+                    repo = build_document_repo(session)
                     reclaimed = await repo.reclaim_stale_entity_jobs(
                         stale_minutes=_STALE_RUNNING_MINUTES,
                         live_ids=live_entity_job_ids(),
@@ -589,6 +592,9 @@ register_auth_error_handlers(app)
 register_adminauth_error_handlers(app)
 register_system_error_handlers(app)
 register_datasource_error_handlers(app)
+register_task_error_handlers(app)
+register_report_error_handlers(app)
+register_rag_error_handlers(app)
 
 
 @app.get("/healthz", tags=["ops"])

@@ -31,11 +31,13 @@ from kongming.datascope.models import (
     FilterType,
 )
 from kongming.datasource.cipher import get_cipher
-from kongming.datasource.models import CredentialUndecryptable
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY, CredentialUndecryptable
 from kongming.datasource.repository import SqlDatasourceRepo
 from kongming.internal.executor import get_or_create_engine
 from kongming.sqlfw import guard
 from kongming.sqlfw.liannu_policy import firewall_column_policy_doc
+from kongming.tenant import TenantNotFound as _TenantNotFoundBase
+from kongming.tenant import resolve_active_tenant_id as _resolve_active_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -57,19 +59,10 @@ async def resolve_tenant(session: AsyncSession, tenant_key: str) -> str:
 
     internal 执行前段与 toolcall 六层防御 L1 共用本实现,保证防线口径单一。
     """
-    tenant = (
-        (
-            await session.execute(
-                text("SELECT id, status FROM public.sys_tenant WHERE tenant_key = :k"),
-                {"k": tenant_key},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if tenant is None or tenant["status"] != "ACTIVE":
-        raise TenantNotFound(tenant_key)
-    return str(tenant["id"])
+    try:
+        return await _resolve_active_tenant_id(session, tenant_key)
+    except _TenantNotFoundBase:
+        raise TenantNotFound(tenant_key) from None
 
 
 async def assert_user_bound(
@@ -269,7 +262,7 @@ async def _resolve_target(
     探测),不静默回退默认路径。"""
     engine_dsn: URL | None = None
     route_schema = f"tenant_{tenant_key}"
-    if datasource_key != "default":
+    if datasource_key != DEFAULT_DATASOURCE_KEY:
         row = await SqlDatasourceRepo(session).find_for_execute(datasource_key)
         category: str | None = None
         if row is None:
@@ -327,7 +320,9 @@ async def _apply_data_scope(
     schema——平台库 public 是控制面表,租户 SQL 不得触;动态源业务库
     业务表落 public,保留 public 与 search_path 对齐)。"""
     applied = AppliedSQL(sql=sql_text)
-    allowed_schemas = {route_schema} if datasource_key == "default" else {route_schema, "public"}
+    allowed_schemas = (
+        {route_schema} if datasource_key == DEFAULT_DATASOURCE_KEY else {route_schema, "public"}
+    )
     if user_id is None:
         return applied
     try:
@@ -393,7 +388,9 @@ async def _apply_configured_column_rules(
         engine,
         tenant_id=ctx.tenant_id,
         datasource_key=ctx.datasource_key,
-        schemas=[route_schema] if ctx.datasource_key == "default" else [route_schema, "public"],
+        schemas=[route_schema]
+        if ctx.datasource_key == DEFAULT_DATASOURCE_KEY
+        else [route_schema, "public"],
     )
     policy = client.module.Policy(firewall_column_policy_doc(active_rules), dialect="postgres")
     return await _apply_column_plan(ctx, client, policy, catalog, applied)
@@ -460,7 +457,9 @@ async def _recheck_rewrite(
     route_schema: str,
 ) -> ExecResult | None:
     """改写产物三件套复检(防火墙 → 保留表 → schema 边界);不过返回已落审计的 BLOCKED。"""
-    allowed_schemas = {route_schema} if datasource_key == "default" else {route_schema, "public"}
+    allowed_schemas = (
+        {route_schema} if datasource_key == DEFAULT_DATASOURCE_KEY else {route_schema, "public"}
+    )
     out = guard.parse_guarded(applied.sql)
     second = out.check()
     if not second.passed:

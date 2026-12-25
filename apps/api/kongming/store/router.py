@@ -10,13 +10,11 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.models import AuthenticatedUser
 from kongming.bot.repository import SqlBotRepo
-from kongming.chat.repository import ChatRepository
 from kongming.config import get_settings
 from kongming.db import get_session
 from kongming.store.repository import SqlStoreRepo
@@ -29,6 +27,7 @@ from kongming.store.service import (
 )
 from kongming.team.models import can_manage as _can_manage
 from kongming.team.repository import SqlTeamRepo
+from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -140,28 +139,12 @@ def _svc(session: AsyncSession) -> StoreService:
     )
 
 
-async def _tenant_or_403(user: AuthenticatedUser, session: AsyncSession, header: str | None) -> str:
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        tid = await repo.find_bound_tenant(user_id=uid, tenant_key=header)
-        if tid is None:
-            raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-        return str(tid)
-    default = await repo.find_default_tenant(user_id=uid)
-    if default is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    return str(default[0])
-
-
 async def _tenant_key(session: AsyncSession, tenant_id: str) -> str:
-    row = (
-        await session.execute(
-            text("SELECT tenant_key FROM public.sys_tenant WHERE id = CAST(:t AS uuid)"),
-            {"t": tenant_id},
-        )
-    ).scalar_one_or_none()
-    return "" if row is None else str(row)
+    # id→key 委托租户单源;未命中返回空串为既有口径(调用方按空判缺失)
+    from kongming.tenant import tenant_key_by_id
+
+    key = await tenant_key_by_id(session, tenant_id)
+    return "" if key is None else key
 
 
 async def _require_catalog(
@@ -307,7 +290,7 @@ async def publish_bot(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
@@ -356,7 +339,7 @@ async def unpublish_bot(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
@@ -410,7 +393,7 @@ async def list_bot_versions(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[BotVersionOut]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
@@ -436,7 +419,7 @@ async def rollback_bot_version(
 ) -> dict[str, object]:
     """回滚=历史版本重新指为当前上架版本(视同上架,按现行护栏重审;
     BLOCK 拒绝指针不动;回滚到当前版本为幂等 no-op)。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
@@ -484,7 +467,7 @@ async def store_list(
     q: Annotated[str, Query(max_length=64)] = "",
     sort: Annotated[str, Query(pattern="^(hot|new|rating)$")] = "new",
 ) -> list[StoreBotOut]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await _svc(session).list_store(
         tenant_id=tenant_id, keyword=q, sort=sort, user_id=user.user_id
     )
@@ -503,7 +486,7 @@ async def store_detail(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> StoreBotDetailOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     try:
         row = await _svc(session).get_detail(
@@ -532,7 +515,7 @@ async def add_favorite(
 ) -> dict[str, bool]:
     """收藏(幂等:set 语义,重复 POST 不反选—— 对齐 spec
     「重复操作幂等」;取消走 DELETE 同路径)。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     try:
         favorited = await _svc(session).set_favorite(
@@ -551,7 +534,7 @@ async def remove_favorite(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     """取消收藏(幂等:未收藏时重复 DELETE 同样返回 favorited=false)。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     try:
         favorited = await _svc(session).set_favorite(
@@ -572,7 +555,7 @@ async def my_favorites(
 ) -> list[StoreBotOut]:
     """与 /store/bots 同构的 StoreBotOut(含 favorited/fav_count,前端心形
     填充与收藏计数同源);列表本身即本人收藏,favorited 恒 TRUE。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     rows = await _svc(session).my_favorites(tenant_id=tenant_id, user_id=user.user_id)
     rows = await _filter_catalog(session, rows, tenant_id)
     return [_store_out(r) for r in rows]
@@ -590,7 +573,7 @@ async def rate_bot(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     svc = _svc(session)
     try:
@@ -623,7 +606,7 @@ async def store_run(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> StoreRunOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     try:
         out = await _svc(session).run(tenant_id=tenant_id, bot_key=bot_key, question=body.question)

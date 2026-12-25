@@ -12,9 +12,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
-from kongming.auth.models import AuthenticatedUser
-from kongming.chat.repository import ChatRepository
 from kongming.db import get_session, get_sessionmaker
+from kongming.tenant_http import require_tenant_id
 from kongming.trigger.definition import TriggerDraft
 from kongming.trigger.dependencies import make_trigger_service
 from kongming.trigger.models import CronError, next_fire
@@ -40,21 +39,6 @@ router = APIRouter(prefix="/system/triggers", tags=["trigger"])
 webhook_router = APIRouter(tags=["webhook"])
 
 MANAGE = "system:trigger:manage"
-
-
-async def _tenant_or_403(user: AuthenticatedUser, session: AsyncSession, header: str | None) -> str:
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        tid = await repo.find_bound_tenant(user_id=uid, tenant_key=header)
-        if tid is None:
-            raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-        return str(tid)
-    default = await repo.find_default_tenant(user_id=uid)
-    if default is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    return str(default[0])
-
 
 # ── 管理端点 ──
 
@@ -85,7 +69,7 @@ async def create_trigger(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
     try:
         out = await svc.create(
@@ -129,7 +113,7 @@ async def list_triggers(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[dict[str, Any]]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session)
     return [to_trigger_row(r) for r in await svc.list_all(tenant_id=tenant_id)]
 
@@ -142,7 +126,7 @@ async def update_trigger(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
     try:
         await svc.update(
@@ -183,7 +167,7 @@ async def enable_trigger(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
     try:
         await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=True)
@@ -200,7 +184,7 @@ async def disable_trigger(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
     try:
         await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=False)
@@ -217,7 +201,7 @@ async def delete_trigger(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
     try:
         await svc.delete(trigger_id=trigger_id, tenant_id=tenant_id)
@@ -240,7 +224,7 @@ async def page_trigger_runs(
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session)
     try:
         total, rows = await svc.page_runs(

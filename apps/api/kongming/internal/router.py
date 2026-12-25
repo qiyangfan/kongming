@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.db import get_session
 from kongming.internal import service
 
@@ -24,7 +25,7 @@ class SqlExecuteRequest(BaseModel):
     trace_id: str = Field(min_length=1, max_length=64)  # 与 sys_sql_audit.trace_id 同宽
     tenant_key: str = Field(min_length=1, max_length=64)
     # 与注册数据源时使用相同的键格式，避免查询阶段接受无效键。
-    datasource_key: str = Field(default="default", pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    datasource_key: str = Field(default=DEFAULT_DATASOURCE_KEY, pattern=r"^[a-z][a-z0-9_]{1,63}$")
     sql_text: str = Field(min_length=1)
     user_id: uuid.UUID | None = None
     question: str | None = None

@@ -411,6 +411,10 @@ class SqlTaskRepo:
             {"i": task_id, "ev": _dump([event])},
         )
 
+    async def commit(self) -> None:
+        """提交当前事务(审计留痕用;拒绝路径先 commit 再抛,事件不随回滚丢失)。"""
+        await self._s.commit()
+
     async def lock_task(self, *, task_id: str) -> bool:
         """任务行锁(规划/插步等复合写的串行化闸;事务结束释放)。"""
         row = (

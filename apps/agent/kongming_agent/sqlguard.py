@@ -14,7 +14,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from kongming_agent.graph.state import ValidationResult
+from kongming_agent.graph.state import VERDICT_PASS, ValidationResult
 
 log = logging.getLogger(__name__)
 _READONLY_ROOTS = (exp.Select, exp.Union, exp.Subquery)
@@ -51,7 +51,7 @@ class _LiannuClient:
         if not self.module.self_check():
             return False, "binding self-check failed"
         report = self.engine.check("SELECT 1", self.policy)
-        if report.get("verdict") != "PASS":
+        if report.get("verdict") != VERDICT_PASS:
             return False, str(
                 report.get("reason") or report.get("code") or "policy smoke check failed"
             )
@@ -189,7 +189,7 @@ def _from_report(report: dict[str, Any]) -> ValidationResult:
         return ValidationResult(passed=False, reason="EMPTY_SQL")
     if code == "DEPTH_EXCEEDED":
         return ValidationResult(passed=False, reason=reason)
-    if report.get("verdict") == "PASS":
+    if report.get("verdict") == VERDICT_PASS:
         return ValidationResult(passed=True)
     if code == "PARSE_ERROR" or report.get("verdict") == "ERROR":
         prefix = "PARSE_ERROR"

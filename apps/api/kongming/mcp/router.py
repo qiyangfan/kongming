@@ -8,9 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
-from kongming.auth.models import AuthenticatedUser
 from kongming.auth.repository import SqlOperLogRepo
-from kongming.chat.repository import ChatRepository
 from kongming.config import get_settings
 from kongming.datasource.cipher import get_cipher
 from kongming.db import get_session
@@ -18,6 +16,7 @@ from kongming.mcp.breaker import build_mcp_caller, get_mcp_breaker
 from kongming.mcp.models import McpServerExists, McpServerNotFound
 from kongming.mcp.repository import SqlMcpRepo
 from kongming.mcp.service import McpService, McpValidationError
+from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -35,27 +34,6 @@ class _OperLogger:
 
     async def log(self, *, action: str, target: str, detail: dict[str, object]) -> None:
         await self._repo.add(self._actor, action, target, detail)
-
-
-def _resolve_tenant(
-    user: AuthenticatedUser, session: AsyncSession, header: str | None
-) -> tuple[Any, str | None]:
-    """X-Tenant-Id 白名单解析(与 chat 同构);返回 (awaitable, 显式 key 或 None)。"""
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        return repo.find_bound_tenant(user_id=uid, tenant_key=header), header
-    return repo.find_default_tenant(user_id=uid), None
-
-
-async def _tenant_or_403(user: AuthenticatedUser, session: AsyncSession, header: str | None) -> str:
-    pending, explicit = _resolve_tenant(user, session, header)
-    found = await pending
-    if found is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    if explicit is not None:
-        return str(found)
-    return str(found[0])
 
 
 def get_mcp_service(
@@ -248,7 +226,7 @@ async def list_servers(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[McpServerOut]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     return [_row_out(r) for r in await svc.repo_list_masked(tenant_id=tenant_id)]
 
 
@@ -265,7 +243,7 @@ async def create_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         sid = await svc.create(
             tenant_id=tenant_id,
@@ -300,7 +278,7 @@ async def update_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.update(
             server_id=server_id,
@@ -329,7 +307,7 @@ async def enable_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=True)
         await svc.commit()
@@ -346,7 +324,7 @@ async def disable_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=False)
         await svc.commit()
@@ -363,7 +341,7 @@ async def delete_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await svc.delete(server_id=server_id, tenant_id=tenant_id)
         await svc.commit()
@@ -384,7 +362,7 @@ async def test_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpTestOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         return McpTestOut(**await svc.test_connection(server_id=server_id, tenant_id=tenant_id))
     except McpServerNotFound:
@@ -403,7 +381,7 @@ async def sync_server(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpSyncOut:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         out = McpSyncOut(**await svc.sync(server_id=server_id, tenant_id=tenant_id))
         await svc.commit()
@@ -427,7 +405,7 @@ async def preview_prompt(
 ) -> McpPromptPreviewOut:
     """模板只读内容预览:按名实时拉取渲染结果,注入检测+大小上限;
     禁止注入任何提示词、非运行时提示来源(spec「模板只读边界」)。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         return McpPromptPreviewOut(
             **await svc.preview_prompt(

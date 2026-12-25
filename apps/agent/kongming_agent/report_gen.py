@@ -10,6 +10,11 @@ from typing import Any, Protocol, cast
 
 from kongming_agent import report_prompts as rp
 from kongming_agent.apiclient import SchemaMeta, ToolExecuteOutcome
+from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    DEFAULT_TENANT_KEY,
+    VERDICT_PASS,
+)
 from kongming_agent.llm import LlmError
 from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.settings import Settings
@@ -43,7 +48,7 @@ class ReportApiPort(Protocol):
     """编排对控制面回调的最小依赖面(ApiClient 与测试 fake 结构性满足)。"""
 
     async def fetch_schema(
-        self, *, tenant_key: str, datasource_key: str = "default"
+        self, *, tenant_key: str, datasource_key: str = DEFAULT_DATASOURCE_KEY
     ) -> SchemaMeta | None: ...
 
     async def tool_execute(
@@ -59,7 +64,7 @@ class ReportApiPort(Protocol):
     ) -> ToolExecuteOutcome: ...
 
     async def report_progress(
-        self, *, report_id: str, phase: str, tenant_key: str = "default"
+        self, *, report_id: str, phase: str, tenant_key: str = DEFAULT_TENANT_KEY
     ) -> None: ...
 
 
@@ -313,8 +318,8 @@ class ReportOrchestrator:
     async def _run_inner(self) -> dict[str, object]:
         report_id = str(self._payload.get("report_id") or "")
         trace_id = str(self._payload.get("trace_id") or "")
-        tenant_key = str(self._payload.get("tenant_key") or "default")
-        datasource_key = str(self._payload.get("datasource_key") or "default")
+        tenant_key = str(self._payload.get("tenant_key") or DEFAULT_TENANT_KEY)
+        datasource_key = str(self._payload.get("datasource_key") or DEFAULT_DATASOURCE_KEY)
         user_id = cast("str | None", self._payload.get("user_id"))
         instruction = str(self._payload.get("instruction") or "")
 
@@ -390,7 +395,7 @@ class ReportOrchestrator:
             )
             if outcome.status == "executed" and outcome.result is not None:
                 verdict = str(outcome.result.get("verdict") or "")
-                if verdict == "PASS":
+                if verdict == VERDICT_PASS:
                     self._fill_ok(lf, outcome.result)
                     return
                 reason = str(outcome.result.get("reason") or verdict)  # BLOCKED/ERROR:语义失败
@@ -575,7 +580,7 @@ class ReportOrchestrator:
         if not report_id:
             return
         # 进度回写携带租户键，API 会校验报告归属。
-        tenant_key = str(self._payload.get("tenant_key") or "default")
+        tenant_key = str(self._payload.get("tenant_key") or DEFAULT_TENANT_KEY)
         await self._api.report_progress(report_id=report_id, phase=phase, tenant_key=tenant_key)
 
 

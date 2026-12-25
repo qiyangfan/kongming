@@ -81,6 +81,7 @@ from kongming.chat.suggestions import SuggestionsService
 from kongming.chat.summary_tasks import summarize_session
 from kongming.chat.title_tasks import rewrite_session_title
 from kongming.config import get_settings
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -195,7 +196,9 @@ async def chat_suggestions(
     user: CurrentUser,
     svc: Annotated[SuggestionsService, Depends(get_suggestions_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
-    datasource_key: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")] = "default",
+    datasource_key: Annotated[
+        str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    ] = DEFAULT_DATASOURCE_KEY,
 ) -> SuggestionsOut:
     try:
         items = await svc.list_suggestions(

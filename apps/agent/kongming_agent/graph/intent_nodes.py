@@ -24,6 +24,7 @@ from kongming_agent.graph.nodes import parse_summary_json
 from kongming_agent.graph.question import answer_question_with_hint, effective_question
 from kongming_agent.graph.state import (
     DOC_HINT_LIMIT,
+    END_NO_DATA,
     FALLBACK_CHITCHAT,
     FALLBACK_CLARIFY,
     INTENT_CHITCHAT,
@@ -212,7 +213,7 @@ async def route_intent(state: AgentState) -> dict[str, object]:
             },
         )
         return {
-            "end_reason": "no_data",
+            "end_reason": END_NO_DATA,
             "error": CHITCHAT_SEMANTIC_REPLY,
             "fallback_type": FALLBACK_CHITCHAT,
         }
@@ -247,7 +248,7 @@ async def route_intent(state: AgentState) -> dict[str, object]:
             },
         )
         return {
-            "end_reason": "no_data",
+            "end_reason": END_NO_DATA,
             "error": clarify,
             "fallback_type": FALLBACK_CLARIFY,
         }

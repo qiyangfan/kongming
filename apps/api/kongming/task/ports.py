@@ -60,6 +60,10 @@ class TaskReadRepo(Protocol):
 class TaskWriteRepo(Protocol):
     """步骤账本写入端口(CAS 迁移、插步、预算累加与事件追加)。"""
 
+    async def commit(self) -> None:
+        """提交当前事务(审计事件留痕专用:拒绝路径上事件必须先于异常落库)。"""
+        ...
+
     async def insert_steps(
         self, *, task_id: str, plans: list[StepPlan], start_ord: int
     ) -> list[dict[str, Any]]: ...

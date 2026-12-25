@@ -13,7 +13,10 @@ DATASOURCE_KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 # PG 未加引号标识符(小写折叠语义),1..63 字节;search_path 注入防线第一道
 PG_IDENTIFIER_PATTERN = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
-RESERVED_DATASOURCE_KEYS = ("default",)  # default=内置默认路径标识(平台配置连接串)
+# 内置默认数据源键:平台配置连接串路径的统一标识(路由守卫/预检/缺省值同源)
+DEFAULT_DATASOURCE_KEY = "default"
+
+RESERVED_DATASOURCE_KEYS = (DEFAULT_DATASOURCE_KEY,)  # default=内置默认路径标识(平台配置连接串)
 
 DatasourceStatus = str  # ACTIVE / DISABLED(baseline CHECK 同源字面量)
 

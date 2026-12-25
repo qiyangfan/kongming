@@ -126,7 +126,7 @@ def _parse_result(row: RowMapping, message_id: str) -> dict[str, object] | None:
 
 async def _assemble_evidence(s: AsyncSession, body: dict[str, object], *, tenant_id: str) -> str:
     """按结果集优先、文档来源次之装配证据;两者皆不可用返回空串。"""
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
 
     columns = body.get("columns")
     rows = body.get("rows")
@@ -149,7 +149,7 @@ async def _assemble_evidence(s: AsyncSession, body: dict[str, object], *, tenant
         ]
         refs = [src["source_ref"] for src in typed_sources if src.get("source_ref")]
         contents = (
-            await SqlDocumentRepo(s).fetch_contents_by_refs(tenant_id=tenant_id, refs=refs)
+            await build_document_repo(s).fetch_contents_by_refs(tenant_id=tenant_id, refs=refs)
             if refs
             else {}
         )

@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import cast
 
 from kongming_agent import deps, numeric, sqlattribution, sqlguard, sqltimebasis
-from kongming_agent.apiclient import MetricHit, RagContext, SchemaMeta
+from kongming_agent.apiclient import (
+    MetricHit,
+    RagContext,
+    SchemaMeta,
+)
 from kongming_agent.graph import slots
 from kongming_agent.graph.budget import Segment, converge
 from kongming_agent.graph.dialogue import (
@@ -41,11 +45,16 @@ from kongming_agent.graph.question import effective_question
 from kongming_agent.graph.selfheal import selfheal_guidance as _selfheal_guidance
 from kongming_agent.graph.semantic_guard import clarification_graph, semantic_guard
 from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    END_BLOCKED,
+    END_NO_DATA,
     FALLBACK_CHITCHAT,
     FALLBACK_CLARIFY,
     INTENT_DATA,
     INTENT_FUSED,
     INTENT_KNOWLEDGE,
+    VERDICT_BLOCKED,
+    VERDICT_PASS,
     AgentState,
     ExecutionResult,
     ValidationResult,
@@ -218,7 +227,7 @@ async def understand(state: AgentState) -> dict[str, object]:
     if is_dialogue_reply(question):
         note_dialogue_passthrough(state.get("trace_id"))
         return {
-            "end_reason": "no_data",
+            "end_reason": END_NO_DATA,
             "error": CHITCHAT_REPLIES[reply_family(question)],
             "fallback_type": FALLBACK_CHITCHAT,
             # 直通计数随 trace 下发(复用 QueryOut.stats 既有通道,零新采集)
@@ -310,7 +319,7 @@ def _schema_hit_payload(
 
 # ── 节点2:schema 提示获取(RAG 召回优先,零命中/失败回退实时内省兜底)──
 async def retrieve(state: AgentState) -> dict[str, object]:  # 召回/回退分支单点
-    datasource_key = state.get("datasource_key", "default")
+    datasource_key = state.get("datasource_key", DEFAULT_DATASOURCE_KEY)
     # 召回问句:有历史才用消解后的改写问句(裸指代需要补全);单轮直接用
     # 原问——单轮改写会把地点/限定词改写掉,文档召回对齐原问才不丢锚点。
     # 入口 state 恒写入 question(缺键属编程错误),保留下标求值序
@@ -480,7 +489,7 @@ async def generate(state: AgentState) -> dict[str, object]:
                 {"node": "generate", "fields": {"kind": "clarify", "reason": "time_basis"}},
             )
             return {
-                "end_reason": "no_data",
+                "end_reason": END_NO_DATA,
                 "error": clarify,
                 "fallback_type": FALLBACK_CLARIFY,
             }
@@ -538,7 +547,7 @@ async def generate(state: AgentState) -> dict[str, object]:
     # 哨兵=模型如实说明知识未覆盖——短路产物直达失败终态,
     # 不进 validate/execute、不进自愈(零执行零重试;路由见 build._after_generate)
     if is_no_data_sentinel(sql):
-        return {"generated_sql": "", "error": _NO_DATA_ERROR, "end_reason": "no_data"}
+        return {"generated_sql": "", "error": _NO_DATA_ERROR, "end_reason": END_NO_DATA}
     # 生成成功即清掉上轮错误(错误已消费)
     return {"generated_sql": clean_sql(sql), "error": ""}
 
@@ -569,7 +578,7 @@ def validate(state: AgentState) -> dict[str, object]:
     if result.passed and graph is not None and Settings().sql_semantic_guard:
         out["attribution_notes"] = sqlattribution.attribution_notes(sql, graph, _question_of(state))
     if not result.passed and result.permission_block:
-        out["end_reason"] = "blocked"
+        out["end_reason"] = END_BLOCKED
         out["error"] = result.reason
     return out
 
@@ -585,7 +594,7 @@ async def execute(state: AgentState) -> dict[str, object]:
         user_id=state.get("user_id"),
         # 审计记原始问句(用户真实输入)
         question=state["question"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
-        datasource_key=state.get("datasource_key", "default"),
+        datasource_key=state.get("datasource_key", DEFAULT_DATASOURCE_KEY),
     )
     execution = ExecutionResult(
         verdict=outcome.verdict,
@@ -595,10 +604,10 @@ async def execute(state: AgentState) -> dict[str, object]:
         duration_ms=outcome.duration_ms,
     )
     out: dict[str, object] = {"execution": execution}
-    if outcome.verdict == "BLOCKED":
+    if outcome.verdict == VERDICT_BLOCKED:
         # 权限/策略类拦截:直接终态不重试(省 LLM 配额,nl2sql-agent spec)
-        out["end_reason"] = "blocked"
-        out["error"] = outcome.reason or "BLOCKED"
+        out["end_reason"] = END_BLOCKED
+        out["error"] = outcome.reason or VERDICT_BLOCKED
     return out
 
 
@@ -610,7 +619,7 @@ def selfheal(state: AgentState) -> dict[str, object]:
     if validation is not None and not validation.passed:
         # validate 拦的是本轮新 SQL,优先于上一轮残留的 execution 结果
         reason = f"SQL 预检未过：{validation.reason}"
-    elif execution is not None and execution.verdict != "PASS":
+    elif execution is not None and execution.verdict != VERDICT_PASS:
         reason = execution.reason or f"执行失败({execution.verdict})"
     retry_count = state.get("retry_count", 0)
     if retry_count >= MAX_RETRY:
@@ -703,7 +712,7 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
     # 文档。文档若连一条可引用来源都没有,说明它并未覆盖问题,不能把「未提及」
     # 包装成成功终态——保持数据态 NO_DATA,避免负例/实体错配被文档兜底吞掉。
     no_usable_schema = (
-        not (state.get("schema_hint") or "").strip() or state.get("end_reason") == "no_data"
+        not (state.get("schema_hint") or "").strip() or state.get("end_reason") == END_NO_DATA
     )
     if (
         state.get("intent") == INTENT_DATA
@@ -712,7 +721,7 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
         and not sources
         and no_usable_schema
     ):
-        return {"end_reason": "no_data", "error": _NO_DATA_ERROR, "sources": []}
+        return {"end_reason": END_NO_DATA, "error": _NO_DATA_ERROR, "sources": []}
     out: dict[str, object] = {
         "execution": ExecutionResult(verdict="PASS", columns=[], rows=[]),
         "summary": summary,
@@ -721,7 +730,7 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
         "sources": sources,  # 结构化来源(空=SQL 道/无命中)
         "related_references": related_references,
     }
-    if state.get("end_reason") == "no_data":
+    if state.get("end_reason") == END_NO_DATA:
         # 从哨兵回退到文档回答时覆盖失败终态,否则 PASS 仍会带 no_data。
         out["end_reason"] = ""
         out["error"] = ""

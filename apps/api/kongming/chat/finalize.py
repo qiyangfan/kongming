@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from kongming.chat.agent_client import AgentReply
 from kongming.chat.domain_errors import blocked_friendly
+from kongming.chat.inflight import TURN_CANCELLED, TURN_COMPLETED, TURN_FAILED
 from kongming.chat.models import (
     Artifact,
     ChartCandidate,
@@ -31,6 +32,7 @@ from kongming.chat.ports import (
 )
 from kongming.chat.results import ChatOutcome
 from kongming.control.events import report_product_event
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.rag.ports import ColumnCommentReader, QueryHistoryWriter
 
 log = logging.getLogger(__name__)
@@ -269,7 +271,7 @@ async def persist_unavailable(
     turns: TurnStateStore | None = None,
     sid: str | None,
     trace_id: str | None = None,  # 本轮标识(流式失败行携带;取消收敛按它查重)
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     attachments: list[dict[str, object]] | None = None,  # 带附件轮与成功路径对称
     stage_trace: list[dict[str, object]] | None = None,  # 失败前已收集轨迹如实落库
 ) -> ChatOutcome:
@@ -289,13 +291,16 @@ async def persist_unavailable(
                     ensure_ascii=False,
                 ),
                 summary=AGENT_UNAVAILABLE_TEXT,
-                status="FAILED",
+                status="FAILED",  # 消息行状态(消息族),非轮终态
                 attachments=attachments,  # 与成功路径回显对称
                 meta=MessageMeta(trace_id=trace_id, stage_trace=stage_trace),
             )
             if turns is not None and trace_id:
                 await turns.settle_turn(
-                    trace_id=trace_id, session_id=sid, status="FAILED", assistant_message_id=mid
+                    trace_id=trace_id,
+                    session_id=sid,
+                    status=TURN_FAILED,
+                    assistant_message_id=mid,
                 )
             await touch_quietly(repo, sid)
         except ChatStoreError:
@@ -312,14 +317,14 @@ async def persist_unavailable(
 
 
 _TURN_STATUS_BY_MESSAGE = {
-    "SUCCESS": "COMPLETED",
-    "CANCELLED": "CANCELLED",
+    "SUCCESS": TURN_COMPLETED,
+    "CANCELLED": TURN_CANCELLED,
 }
 
 
 def _turn_status_for_message(status: str) -> str:
     """消息终态 → 轮终态;业务失败/拒绝/无数据同归 FAILED(轮已收束)。"""
-    return _TURN_STATUS_BY_MESSAGE.get(status, "FAILED")
+    return _TURN_STATUS_BY_MESSAGE.get(status, TURN_FAILED)
 
 
 async def persist_cancelled(
@@ -329,7 +334,7 @@ async def persist_cancelled(
     sid: str | None,
     trace_id: str,
     user_id: str,
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     attachments: list[dict[str, object]] | None = None,
     stage_trace: list[dict[str, object]] | None = None,
     user_message_id: str | None = None,
@@ -403,7 +408,7 @@ async def persist_cancelled(
         )
         if turns is not None:
             await turns.settle_turn(
-                trace_id=trace_id, session_id=sid, status="CANCELLED", assistant_message_id=mid
+                trace_id=trace_id, session_id=sid, status=TURN_CANCELLED, assistant_message_id=mid
             )
         await touch_quietly(repo, sid)
     except ChatStoreError:
@@ -733,7 +738,10 @@ class ReplyFinalizer:
             )
             if turns is not None and traced:
                 await turns.settle_turn(
-                    trace_id=traced, session_id=sid, status="COMPLETED", assistant_message_id=mid
+                    trace_id=traced,
+                    session_id=sid,
+                    status=TURN_COMPLETED,
+                    assistant_message_id=mid,
                 )
             await touch_quietly(repo, sid)
         except ChatStoreError:

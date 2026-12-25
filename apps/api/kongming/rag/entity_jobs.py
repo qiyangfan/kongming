@@ -7,9 +7,9 @@
 
 import logging
 
-from kongming.config import get_settings
 from kongming.db import get_sessionmaker
-from kongming.rag.documents_repo import SqlDocumentRepo
+from kongming.rag.documents_factory import build_document_repo
+from kongming.rag.documents_repo import SqlDocumentRepo  # 类型标注用
 from kongming.rag.documents_service import DocNotFound, enrich_document
 from kongming.rag.entity_extract import EntityExtractorPort, doc_entity_extractor_scope
 
@@ -65,9 +65,8 @@ async def process_next_entity_job(extractor: EntityExtractorPort | None = None) 
 
 async def _process_one(extractor: EntityExtractorPort) -> bool:
     """领取并处理一个 QUEUED 作业(抽取器由调用方给定)。"""
-    settings = get_settings()
     async with get_sessionmaker()() as session:
-        repo = SqlDocumentRepo(session, ts_config=settings.rag_fulltext_ts_config)
+        repo = build_document_repo(session)
         job = await repo.claim_entity_job()
         if job is None:
             return False

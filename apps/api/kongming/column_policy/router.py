@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.column_policy.repository import SqlColumnPolicyRepo
 from kongming.column_policy.service import ColumnPolicyService
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.db import get_session
 
 router = APIRouter(
@@ -34,7 +35,7 @@ def _service(session: AsyncSession) -> ColumnPolicyService:
 
 async def _scope(session: AsyncSession, datasource_key: str, tenant_id: str) -> None:
     """校验数据源处于活动状态且属于请求租户。"""
-    if datasource_key == "default":
+    if datasource_key == DEFAULT_DATASOURCE_KEY:
         found = await session.scalar(
             text("SELECT 1 FROM public.sys_tenant WHERE id=:t AND status='ACTIVE'"),
             {"t": tenant_id},

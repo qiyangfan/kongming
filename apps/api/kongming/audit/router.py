@@ -25,7 +25,7 @@ from kongming.column_policy.catalog import build_catalog
 from kongming.column_policy.repository import SqlColumnPolicyRepo
 from kongming.config import get_settings
 from kongming.datasource.cipher import get_cipher
-from kongming.datasource.models import CredentialUndecryptable
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY, CredentialUndecryptable
 from kongming.datasource.repository import SqlDatasourceRepo
 from kongming.db import get_session
 from kongming.internal.executor import get_or_create_engine
@@ -139,7 +139,7 @@ async def _understanding_catalog(session: AsyncSession, row: dict[str, object]) 
     """按审计行中的数据源归属读取完整目录。"""
     datasource_key = str(row["datasource_key"])
     tenant_id = str(row["tenant_id"])
-    if datasource_key == "default":
+    if datasource_key == DEFAULT_DATASOURCE_KEY:
         engine = await get_or_create_engine(datasource_key, None)
         schemas = [f"tenant_{row['tenant_key']}"]
     else:

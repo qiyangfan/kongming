@@ -15,6 +15,7 @@ from typing import Literal, cast
 
 import httpx
 
+from kongming_agent.graph.state import DEFAULT_DATASOURCE_KEY, DEFAULT_TENANT_KEY
 from kongming_agent.retry import (
     CALLBACK_MAX_ATTEMPTS,
     CALLBACK_RETRY_BASE_MS,
@@ -28,6 +29,32 @@ from kongming_agent.settings import Settings
 log = logging.getLogger(__name__)
 
 Verdict = Literal["PASS", "BLOCKED", "ERROR"]
+
+# 内部回调路由路径(与 api 侧路由装饰器一一对应;调用点引常量防路径字面串漂移)
+INT_TASK_GRAPH_CHECKPOINT = "/internal/task/graph-checkpoint"
+INT_TASK_GRAPH_CHECKPOINT_LATEST = "/internal/task/graph-checkpoint/latest"
+INT_TASK_GRAPH_CHECKPOINT_WRITES = "/internal/task/graph-checkpoint/writes"
+INT_TASK_GRAPH_CHECKPOINT_DELETE = "/internal/task/graph-checkpoint/delete"
+INT_SQL_EXECUTE = "/internal/sql/execute"
+INT_META_SCHEMA = "/internal/meta/schema"
+INT_RAG_RETRIEVE = "/internal/rag/retrieve"
+INT_LLM_USAGE = "/internal/llm-usage"
+INT_TOOL_EXECUTE = "/internal/tool/execute"
+INT_TASK_CONTEXT = "/internal/task/context"
+INT_TASK_PLAN = "/internal/task/plan"
+INT_TASK_STEPS = "/internal/task/steps"
+INT_TASK_STEP_START = "/internal/task/step-start"
+INT_TASK_STEP_RESULT = "/internal/task/step-result"
+INT_TASK_FINISH = "/internal/task/finish"
+INT_TASK_COLLAB_START = "/internal/task/collab-start"
+INT_TASK_COLLAB_WORKER_START = "/internal/task/collab-worker-start"
+INT_TASK_COLLAB_WORKER_RESULT = "/internal/task/collab-worker-result"
+INT_TASK_COLLAB_FINISH = "/internal/task/collab-finish"
+INT_TASK_COLLAB_TURN = "/internal/task/collab-turn"
+INT_TASK_STEP_SUSPENDED = "/internal/task/step-suspended"
+INT_TOOL_RESOLVE_CONFIRM = "/internal/tool/resolve-confirm"
+INT_REPORT_PROGRESS = "/internal/report/progress"
+INT_ATTACHMENT_CONTENT = "/internal/attachment/{att_id}/content"
 
 
 @dataclass(frozen=True)
@@ -208,7 +235,7 @@ class _CheckpointApi(_ApiBase):
 
         try:
             resp = await self._post_once(
-                "/internal/task/graph-checkpoint",
+                INT_TASK_GRAPH_CHECKPOINT,
                 {
                     "tenant_key": tenant_key,
                     "thread_id": thread_id,
@@ -233,7 +260,7 @@ class _CheckpointApi(_ApiBase):
 
         try:
             resp = await self._get_retryable(
-                "/internal/task/graph-checkpoint/latest",
+                INT_TASK_GRAPH_CHECKPOINT_LATEST,
                 params={
                     "tenant_key": tenant_key,
                     "thread_id": thread_id,
@@ -260,7 +287,7 @@ class _CheckpointApi(_ApiBase):
 
         try:
             resp = await self._get_retryable(
-                "/internal/task/graph-checkpoint/writes",
+                INT_TASK_GRAPH_CHECKPOINT_WRITES,
                 params={
                     "tenant_key": tenant_key,
                     "thread_id": thread_id,
@@ -292,7 +319,7 @@ class _CheckpointApi(_ApiBase):
     async def graph_checkpoint_delete_thread(self, *, tenant_key: str, thread_id: str) -> bool:
         try:
             resp = await self._post_once(
-                "/internal/task/graph-checkpoint/delete",
+                INT_TASK_GRAPH_CHECKPOINT_DELETE,
                 {"tenant_key": tenant_key, "thread_id": thread_id},
             )
         except httpx.HTTPError as e:
@@ -310,7 +337,7 @@ class ApiClient(_CheckpointApi):
         sql_text: str,
         user_id: str | None = None,
         question: str | None = None,
-        datasource_key: str = "default",
+        datasource_key: str = DEFAULT_DATASOURCE_KEY,
     ) -> SqlExecuteOutcome:
         payload: dict[str, object] = {
             "trace_id": trace_id,
@@ -321,7 +348,7 @@ class ApiClient(_CheckpointApi):
             "question": question,
         }
         try:
-            resp = await self._post("/internal/sql/execute", payload)
+            resp = await self._post(INT_SQL_EXECUTE, payload)
         except httpx.HTTPError as e:
             log.warning("sql_execute 回调异常: %s", e)
             return SqlExecuteOutcome(verdict="ERROR", reason=f"控制面不可达: {e}")
@@ -342,12 +369,12 @@ class ApiClient(_CheckpointApi):
         )
 
     async def fetch_schema(
-        self, *, tenant_key: str, datasource_key: str = "default"
+        self, *, tenant_key: str, datasource_key: str = DEFAULT_DATASOURCE_KEY
     ) -> SchemaMeta | None:
         """租户 schema 内省;任何失败返回 None(retrieve 降级空提示,不抛错)。"""
         try:
             resp = await self._post(
-                "/internal/meta/schema",
+                INT_META_SCHEMA,
                 {"tenant_key": tenant_key, "datasource_key": datasource_key},
             )
         except httpx.HTTPError as e:
@@ -399,7 +426,7 @@ class ApiClient(_CheckpointApi):
         if user_id:
             payload["user_id"] = user_id
         try:
-            resp = await self._post("/internal/rag/retrieve", payload)
+            resp = await self._post(INT_RAG_RETRIEVE, payload)
         except httpx.HTTPError as e:
             log.warning("rag_retrieve 回调异常: %s", e)
             return None
@@ -443,7 +470,7 @@ class ApiClient(_CheckpointApi):
         """LLM 用量上报:fire-and-forget;任何失败仅日志(统计口径非计费)。
         不走 _post 重试包装——重复落库,任何失败都不重发。"""
         try:
-            resp = await self._post_once("/internal/llm-usage", {"records": records})
+            resp = await self._post_once(INT_LLM_USAGE, {"records": records})
             if resp.status_code != 200:
                 log.warning("usage 上报非 200: HTTP %s(丢弃)", resp.status_code)
         except Exception as e:  # noqa: BLE001  # 用量上报失败只记录日志，不影响请求。
@@ -467,7 +494,7 @@ class ApiClient(_CheckpointApi):
         """
         try:
             resp = await self._post_once(
-                "/internal/tool/execute",
+                INT_TOOL_EXECUTE,
                 {
                     "trace_id": trace_id,
                     "tenant_key": tenant_key,
@@ -502,7 +529,7 @@ class ApiClient(_CheckpointApi):
         非 200/坏报文返回 None 永不抛(调用侧按错误观察喂回 LLM)。"""
         try:
             resp = await self._get_once(
-                "/internal/task/context", {"task_id": task_id, "tenant_key": tenant_key}
+                INT_TASK_CONTEXT, {"task_id": task_id, "tenant_key": tenant_key}
             )
         except Exception:  # noqa: BLE001  # 续读失败收敛错误观察,不裸抛
             return None
@@ -520,7 +547,7 @@ class ApiClient(_CheckpointApi):
         """计划回写:返回落库后的步骤清单(含 id);被拒返回 None。"""
         try:
             resp = await self._post_once(
-                "/internal/task/plan",
+                INT_TASK_PLAN,
                 {"task_id": task_id, "tenant_key": tenant_key, "steps": steps},
             )
         except httpx.HTTPError as e:
@@ -542,7 +569,7 @@ class ApiClient(_CheckpointApi):
         """步骤清单读取(续跑路径;任何失败返回 None)。"""
         try:
             resp = await self._get_once(
-                "/internal/task/steps",
+                INT_TASK_STEPS,
                 params={"task_id": task_id, "tenant_key": tenant_key},
             )
         except httpx.HTTPError as e:
@@ -564,7 +591,7 @@ class ApiClient(_CheckpointApi):
         """步骤启动决策(execute/await_approval/pause/skip/abort);HTTP 层异常=None。"""
         try:
             resp = await self._post_once(
-                "/internal/task/step-start",
+                INT_TASK_STEP_START,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -580,7 +607,7 @@ class ApiClient(_CheckpointApi):
     async def task_step_result(self, **kw: object) -> dict[str, object] | None:
         """步骤结果回写(证据驱动;控制面返回 continue/reject 决策)。"""
         try:
-            resp = await self._post_once("/internal/task/step-result", dict(kw))
+            resp = await self._post_once(INT_TASK_STEP_RESULT, dict(kw))
         except httpx.HTTPError as e:
             log.warning("task_step_result 回调异常: %s", e)
             return None
@@ -598,7 +625,7 @@ class ApiClient(_CheckpointApi):
         """任务终态回写(DONE/FAILED);失败仅日志(终态另有兜底路径)。"""
         try:
             resp = await self._post_once(
-                "/internal/task/finish",
+                INT_TASK_FINISH,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -622,7 +649,7 @@ class ApiClient(_CheckpointApi):
         开账失败返回 None(调用方 fail-closed——无账不执行,防游离协作面)。"""
         try:
             resp = await self._post_once(
-                "/internal/task/collab-start",
+                INT_TASK_COLLAB_START,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -649,7 +676,7 @@ class ApiClient(_CheckpointApi):
         """worker 派发落账;失败仅日志(账本尽力而为,执行照常)。"""
         try:
             resp = await self._post_once(
-                "/internal/task/collab-worker-start",
+                INT_TASK_COLLAB_WORKER_START,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -682,7 +709,7 @@ class ApiClient(_CheckpointApi):
         """worker 终态回写(用量按 worker 归集);失败仅日志。"""
         try:
             resp = await self._post_once(
-                "/internal/task/collab-worker-result",
+                INT_TASK_COLLAB_WORKER_RESULT,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -715,7 +742,7 @@ class ApiClient(_CheckpointApi):
         """协作运行终态回写;失败仅日志(重跑/取消路径收敛账本)。"""
         try:
             resp = await self._post_once(
-                "/internal/task/collab-finish",
+                INT_TASK_COLLAB_FINISH,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -748,7 +775,7 @@ class ApiClient(_CheckpointApi):
         """圆桌轮次上账(追加只写);失败仅日志(账本尽力而为)。"""
         try:
             resp = await self._post_once(
-                "/internal/task/collab-turn",
+                INT_TASK_COLLAB_TURN,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -783,7 +810,7 @@ class ApiClient(_CheckpointApi):
         """创建或复用确认记录，并将任务和步骤置为 AWAITING_APPROVAL；409 状态冲突按幂等结果处理。"""
         try:
             resp = await self._post(
-                "/internal/task/step-suspended",
+                INT_TASK_STEP_SUSPENDED,
                 {
                     "task_id": task_id,
                     "tenant_key": tenant_key,
@@ -811,7 +838,7 @@ class ApiClient(_CheckpointApi):
         """任务通道确认兑现:决策 → 动作执行/拒绝观察(全量复校在控制面)。"""
         try:
             resp = await self._post_once(
-                "/internal/tool/resolve-confirm",
+                INT_TOOL_RESOLVE_CONFIRM,
                 {
                     "tenant_key": tenant_key,
                     "user_id": user_id,
@@ -828,12 +855,12 @@ class ApiClient(_CheckpointApi):
         return data if isinstance(data, dict) else None
 
     async def report_progress(
-        self, *, report_id: str, phase: str, tenant_key: str = "default"
+        self, *, report_id: str, phase: str, tenant_key: str = DEFAULT_TENANT_KEY
     ) -> None:
         """回写报告生成进度。失败只记录日志，不影响报告生成。"""
         try:
             resp = await self._post_once(
-                "/internal/report/progress",
+                INT_REPORT_PROGRESS,
                 {"report_id": report_id, "phase": phase, "tenant_key": tenant_key},
             )
             if resp.status_code != 204 and resp.status_code != 200:
@@ -849,7 +876,7 @@ class ApiClient(_CheckpointApi):
         连接层分层重试口径(读超时=已送达,不重发)。"""
         try:
             resp = await self._get_retryable(
-                f"/internal/attachment/{att_id}/content",
+                INT_ATTACHMENT_CONTENT,
                 params={"tenant_key": tenant_key, "user_id": user_id},
             )
         except httpx.HTTPError as e:

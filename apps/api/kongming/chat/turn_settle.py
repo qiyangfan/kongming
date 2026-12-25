@@ -38,7 +38,7 @@ async def settle_claimed_turn(
                     {"error": AGENT_UNAVAILABLE_TEXT, "artifacts": []}, ensure_ascii=False
                 ),
                 summary=AGENT_UNAVAILABLE_TEXT,
-                status="FAILED",
+                status="FAILED",  # 消息行状态(消息族),非轮终态
                 meta=MessageMeta(trace_id=trace_id, stage_trace=[]),
             )
             await turns.attach_turn_message(

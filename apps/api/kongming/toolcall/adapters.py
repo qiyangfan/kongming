@@ -75,20 +75,13 @@ class RagServiceAdapter:
         """语义段组装(与 rag retrieve 端点同构;降级空串)。"""
         import re as _re
 
-        from sqlalchemy import text as _text
-
         from kongming.semantic.repository import SqlSemanticRepo
         from kongming.semantic.service import SemanticService
 
         try:
-            tid = (
-                await self._s.execute(
-                    _text(
-                        "SELECT id FROM public.sys_tenant WHERE tenant_key=:k AND status='ACTIVE'"
-                    ),
-                    {"k": tenant_key},
-                )
-            ).scalar_one_or_none()
+            from kongming.tenant import tenant_id_by_key
+
+            tid = await tenant_id_by_key(self._s, tenant_key)
             if tid is None:
                 return {"relations_hint": "", "metric_hints": ""}
             tables = _re.findall(r"^([\w]+\.[\w]+)\(", schema_hint, _re.M)

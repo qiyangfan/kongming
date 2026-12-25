@@ -18,6 +18,7 @@ __all__ = ["get_engine", "get_session", "get_sessionmaker", "uuid7"]
 
 @lru_cache
 def get_engine() -> AsyncEngine:
+    """进程级单例异步引擎(连接池参数读部署配置)。"""
     s = get_settings()
     # pool_pre_ping 检出前存活校验(对端掐断连接不再变成间歇 500);
     # 容量与换代周期可配,缺省 5/5/关 与历史行为零差异
@@ -32,6 +33,7 @@ def get_engine() -> AsyncEngine:
 
 @lru_cache
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    """进程级单例会话工厂(expire_on_commit=False:提交后对象仍可读)。"""
     return async_sessionmaker(get_engine(), expire_on_commit=False)
 
 

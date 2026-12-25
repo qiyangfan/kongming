@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.models import Role, Tenant, User
 from kongming.auth.repository import SqlUnitOfWork
-from kongming.auth.service import DEFAULT_ROLE_KEY, DEFAULT_TENANT_KEY
+from kongming.auth.service import DEFAULT_ROLE_KEY
 from kongming.config import Settings
 from kongming.db import uuid7
+from kongming.tenant import DEFAULT_TENANT_KEY
 
 # 权限点注册表:(perm_code, perm_name, sort);业务权限点随各自域变更增补本清单
 PERMISSIONS: list[tuple[str, str, int]] = [

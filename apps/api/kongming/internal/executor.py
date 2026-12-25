@@ -7,6 +7,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from kongming.config import get_settings
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 log = logging.getLogger(__name__)
 
@@ -29,13 +30,15 @@ def _create_engine(dsn: str | URL) -> AsyncEngine:
     )
 
 
-async def get_or_create_engine(key: str = "default", dsn: URL | None = None) -> AsyncEngine:
+async def get_or_create_engine(
+    key: str = DEFAULT_DATASOURCE_KEY, dsn: URL | None = None
+) -> AsyncEngine:
     """按 key 取/建只读池;非 default 必须携带 dsn(调用方已校验+解密)。"""
     async with _ENGINE_LOCK:
         if key not in _ENGINES:
             resolved: str | URL | None = dsn
             if resolved is None:
-                if key != "default":
+                if key != DEFAULT_DATASOURCE_KEY:
                     raise KeyError(key)  # 调用方先校验;此处再兜底
                 resolved = get_settings().database_url
             _ENGINES[key] = _create_engine(resolved)

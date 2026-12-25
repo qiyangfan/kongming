@@ -27,14 +27,10 @@ class SqlTenantKeyResolver:
         self._maker = maker
 
     async def key_for_id(self, tenant_id: str) -> str | None:
+        from kongming.tenant import tenant_key_by_id
+
         async with self._maker() as s:
-            row = (
-                await s.execute(
-                    text("SELECT tenant_key FROM public.sys_tenant WHERE id = CAST(:id AS uuid)"),
-                    {"id": tenant_id},
-                )
-            ).scalar_one_or_none()
-        return None if row is None else str(row)
+            return await tenant_key_by_id(s, tenant_id)
 
 
 class SqlIdentityApplier:

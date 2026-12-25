@@ -15,11 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.models import AuthenticatedUser
 from kongming.auth.repository import SqlOperLogRepo
-from kongming.chat.repository import ChatRepository
 from kongming.db import get_session
 from kongming.team.models import TeamNotFound, TeamValidationError
 from kongming.team.repository import SqlTeamRepo
 from kongming.team.service import TeamForbiddenError, TeamService
+from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
 
@@ -84,20 +84,6 @@ def _svc(
         _Oper(session, actor_id) if actor_id else None,
         knowledge_publicizer,
     )
-
-
-async def _tenant_or_403(user: AuthenticatedUser, session: AsyncSession, header: str | None) -> str:
-    repo = ChatRepository(session)
-    uid = user.user_id
-    if header is not None:
-        tid = await repo.find_bound_tenant(user_id=uid, tenant_key=header)
-        if tid is None:
-            raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-        return str(tid)
-    default = await repo.find_default_tenant(user_id=uid)
-    if default is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN")
-    return str(default[0])
 
 
 async def _require_owner_or_manage(
@@ -172,7 +158,7 @@ async def create_team(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         tid = await _svc(session, user.user_id).create(
             tenant_id=tenant_id,
@@ -194,7 +180,7 @@ async def list_teams(
     mine: bool = True,
 ) -> list[dict[str, Any]]:
     """mine=true(缺省)=我所在的团队(登录即可);manage 面 mine=false 全量。"""
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     from kongming.auth.repository import SqlPermRepo
 
     perms = set(await SqlPermRepo(session).list_codes(user.user_id))
@@ -213,7 +199,7 @@ async def get_team(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _svc(session)
     # 成员关系过滤——非成员且无 manage 404 同形
     from kongming.auth.repository import SqlPermRepo
@@ -246,7 +232,7 @@ async def rename_team(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         await _svc(session, user.user_id).rename(
             tenant_id=tenant_id, team_id=team_id, name=body.name
@@ -266,7 +252,7 @@ async def delete_team(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     try:
         # 挂知识公共化钩子(失败告警不阻塞删除;审计/缓存失效在钩子内)
         await _svc(session, user.user_id, publicize_knowledge=True).delete(
@@ -286,7 +272,7 @@ async def add_member(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
     try:
         await _svc(session, user.user_id).add_member(
@@ -309,7 +295,7 @@ async def change_member_role(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
     try:
         await _svc(session, user.user_id).change_member_role(
@@ -333,7 +319,7 @@ async def remove_member(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
     try:
         await _svc(session, user.user_id).remove_member(
@@ -355,7 +341,7 @@ async def attach_resource(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    tenant_id = await _tenant_or_403(user, session, x_tenant_id)
+    tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     role = await SqlTeamRepo(session).get_member_role(team_id=team_id, user_id=user.user_id)
     # 资源创建者反查(bot/workflow 两表)
     from sqlalchemy import text as _text

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.config import DEFAULT_FULLTEXT_TS_CONFIG, validated_fulltext_ts_config
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.repository import SqlDatasourceRepo
 from kongming.datasource.resolver import DatasourceInvalid, resolve_for_read
 from kongming.db import uuid7
@@ -809,17 +810,11 @@ class RagTenantRepository:
         """内部召回端点租户解析(与 meta 通道同语义:未知/禁用同形 404)。
 
         统一转 str:is_usable 的归属比对在 str 域(asyncpg 返回 UUID 对象
-        会使合法数据源被恒拒)。
+        会使合法数据源被恒拒)。查询委托租户单源 kongming.tenant。
         """
-        v = (
-            await self._s.execute(
-                text(
-                    "SELECT id FROM public.sys_tenant WHERE tenant_key = :k AND status = 'ACTIVE'"
-                ),
-                {"k": tenant_key},
-            )
-        ).scalar_one_or_none()
-        return None if v is None else str(v)
+        from kongming.tenant import tenant_id_by_key
+
+        return await tenant_id_by_key(self._s, tenant_key)
 
     async def datasource_usable(self, datasource_key: str, tenant_id: str) -> bool:
         """存在+启用+归属(chat 预检同款 DatasourceChecker 语义)。"""
@@ -833,7 +828,7 @@ class RagTenantRepository:
         """default 数据源只读取租户 schema 与 public；动态数据源由 resolver 校验，
         并通过受限连接池内省。
         """
-        if datasource_key == "default":
+        if datasource_key == DEFAULT_DATASOURCE_KEY:
             return await introspect_all_on(self._s, allowed_schemas_for(tenant_key, None))
         try:
             row, plain = await resolve_for_read(
@@ -866,7 +861,7 @@ class RagTenantRepository:
         自有同名类,与 rag 领域错误非一类)在此翻译为 rag 领域错误出港,
         调用方只认域错误——与 introspect_all 的 LookupError 翻译同哲学。
         """
-        if datasource_key == "default":
+        if datasource_key == DEFAULT_DATASOURCE_KEY:
             return allowed_schemas_for(tenant_key, None)
         try:
             row, _plain = await resolve_for_read(

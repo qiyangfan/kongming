@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.config import get_settings
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.db import get_session
 from kongming.rag.dependencies import get_rag_service_dep
 from kongming.rag.doc_scope import assert_doc_datasource, doc_tenant
@@ -141,7 +142,7 @@ async def list_imports(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
@@ -165,7 +166,7 @@ async def get_import(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ImportJobOut:
     """读取作业状态;跨租户/数据源同形 404。"""
@@ -187,7 +188,7 @@ async def cancel_import(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ImportJobOut:
     """取消 QUEUED/RUNNING 作业;终态/越界返回 404 同形。"""
@@ -210,7 +211,7 @@ async def retry_import(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ImportCreatedOut:
     """失败/取消作业重试:复用保留源文件，创建新作业。"""

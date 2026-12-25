@@ -7,13 +7,12 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import Field
-from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.config import get_settings
-from kongming.datasource.models import PG_IDENTIFIER_PATTERN
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY, PG_IDENTIFIER_PATTERN
 from kongming.db import get_session
 
 if TYPE_CHECKING:
@@ -22,22 +21,15 @@ if TYPE_CHECKING:
 from kongming.rag import doc_paging
 from kongming.rag.admin_service import RagAdminService
 from kongming.rag.agent_callback import get_agent_rag_client
-from kongming.rag.chunker import EmptyDocument as DocEmpty
-from kongming.rag.chunker import TooManyChunks
 from kongming.rag.dependencies import get_rag_admin_service_dep, get_rag_service_dep
 from kongming.rag.doc_scope import assert_doc_datasource as _assert_doc_datasource
 from kongming.rag.doc_scope import doc_tenant as _doc_tenant
 from kongming.rag.doc_upload import read_doc_upload
 from kongming.rag.docparse import parse_to_text, supported_extension
 from kongming.rag.models import (
-    DatasourceInvalid,
-    EmptyDocument,
     InvalidSchemaName,
     KnowledgeNotFound,
-    SchemaNotAllowed,
     TableBlock,
-    TableNameTooLong,
-    TeamWriteForbidden,
     TooManyBlocks,
     UnsupportedFileType,
 )
@@ -71,7 +63,6 @@ from kongming.rag.schemas import (
     to_schema_table_out,
 )
 from kongming.rag.service import RagService
-from kongming.rag.service import TenantForbidden as TenantForbiddenApi
 from kongming.redis_client import get_redis
 
 log = logging.getLogger(__name__)
@@ -107,10 +98,7 @@ async def _resolve_admin_tenant(
     svc: RagAdminService, user_id: str, x_tenant_id: str | None
 ) -> tuple[str, str]:
     """管理面租户解析;租户未绑定统一映射 403。"""
-    try:
-        return await svc.resolve_tenant(user_id, x_tenant_id)
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    return await svc.resolve_tenant(user_id, x_tenant_id)
 
 
 def _upload_kind_and_limit(filename: str) -> tuple[str, int]:
@@ -128,18 +116,8 @@ def _upload_kind_and_limit(filename: str) -> tuple[str, int]:
 
 
 async def _parse_blocks_or_400(content: bytes, filename: str) -> list[TableBlock]:
-    """解析上传文件为表块;解析与切块类错误统一映射 400。"""
-    try:
-        blocks = await asyncio.to_thread(_parse_upload, content, filename)
-    except (
-        InvalidSchemaName,
-        UnsupportedFileType,
-        EmptyDocument,
-        TableNameTooLong,
-        TooManyBlocks,
-    ) as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    return blocks
+    """解析上传文件为表块(解析类错误由全局映射器转 400)。"""
+    return await asyncio.to_thread(_parse_upload, content, filename)
 
 
 async def _upload_blocks_or_map(
@@ -154,27 +132,15 @@ async def _upload_blocks_or_map(
     team_id: str | None,
 ) -> list[str]:
     """写入上传表块;租户/数据源/schema/团队闸异常统一映射为对应状态码。"""
-    try:
-        return await svc.upload_blocks(
-            actor_id=actor_id,
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            datasource_key=datasource_key,
-            schema_name=schema_name,
-            blocks=blocks,
-            team_id=team_id,
-        )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
-    except SchemaNotAllowed:
-        raise HTTPException(status_code=400, detail="SCHEMA_NOT_ALLOWED") from None
-    except KnowledgeNotFound:
-        # 归属目标团队不存在/非成员——同形 404(不暴露团队存在性)
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamWriteForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_WRITE_FORBIDDEN") from None
+    return await svc.upload_blocks(
+        actor_id=actor_id,
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        datasource_key=datasource_key,
+        schema_name=schema_name,
+        blocks=blocks,
+        team_id=team_id,
+    )
 
 
 @router.post(
@@ -197,10 +163,7 @@ async def upload_document(
     content = await file.read(limit + 1)
     if len(content) > limit:
         raise HTTPException(status_code=400, detail="DOCUMENT_TOO_LARGE")
-    try:
-        _validate_schema_name(schema_name)
-    except InvalidSchemaName as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    _validate_schema_name(schema_name)
     blocks = await _parse_blocks_or_400(content, file.filename or "")
     tables = await _upload_blocks_or_map(
         svc,
@@ -229,17 +192,12 @@ async def list_allowed_schemas(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> SchemasOut:
-    try:
-        tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        schemas = await svc.allowed_schemas(
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            datasource_key=datasource_key,
-        )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    schemas = await svc.allowed_schemas(
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        datasource_key=datasource_key,
+    )
     return SchemasOut(datasource_key=datasource_key, schemas=schemas)
 
 
@@ -267,11 +225,8 @@ async def list_tables(
     page: Annotated[int, Field(ge=1)] = 1,
     size: Annotated[int, Field(ge=1, le=100)] = 20,
 ) -> KnowledgePageOut:
-    try:
-        resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        tenant_id = resolved2[0]
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    tenant_id = resolved2[0]
     entries, total = await svc.list_tables(
         tenant_id=tenant_id,
         datasource_key=datasource_key,
@@ -300,24 +255,15 @@ async def edit_table(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> KnowledgeItemOut:
-    try:
-        resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        tenant_id = resolved2[0]
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    try:
-        result = await svc.edit_table(
-            actor_id=user.user_id,
-            tenant_id=tenant_id,
-            table_id=table_id,
-            table_comment=body.table_comment,
-            alias=body.alias,
-        )
-    except KnowledgeNotFound:
-        # 团队条目非成员写——与不存在同 detail(404 同形)
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamWriteForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_WRITE_FORBIDDEN") from None
+    resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    tenant_id = resolved2[0]
+    result = await svc.edit_table(
+        actor_id=user.user_id,
+        tenant_id=tenant_id,
+        table_id=table_id,
+        table_comment=body.table_comment,
+        alias=body.alias,
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     return to_knowledge_item_out(result)
@@ -340,22 +286,14 @@ async def set_table_ownership(
     非成员 404 同形(与不存在条目同 detail,不暴露存在性);VIEWER 403;
     变更落审计+精确失效检索缓存。web 侧走受控确认(AlertDialog 明示可见
     范围变化)。"""
-    try:
-        resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        tenant_id = resolved2[0]
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    try:
-        result = await svc.set_ownership(
-            actor_id=user.user_id,
-            tenant_id=tenant_id,
-            table_id=table_id,
-            team_id=None if body.team_id is None else str(body.team_id),
-        )
-    except KnowledgeNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamWriteForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_WRITE_FORBIDDEN") from None
+    resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    tenant_id = resolved2[0]
+    result = await svc.set_ownership(
+        actor_id=user.user_id,
+        tenant_id=tenant_id,
+        table_id=table_id,
+        team_id=None if body.team_id is None else str(body.team_id),
+    )
     if result is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     return to_knowledge_item_out(result)
@@ -372,17 +310,14 @@ async def delete_table(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    try:
-        resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        tenant_id = resolved2[0]
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    resolved2 = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    tenant_id = resolved2[0]
     try:
         deleted = await svc.delete_table(
             actor_id=user.user_id, tenant_id=tenant_id, table_id=table_id
         )
     except KnowledgeNotFound:
-        # 团队条目非成员写——与不存在同形(不暴露存在性)
+        # 本端点历史口径:非成员写同形 detail 用 KNOWLEDGE_NOT_FOUND(非全局 NOT_FOUND)
         raise HTTPException(status_code=404, detail="KNOWLEDGE_NOT_FOUND") from None
     if deleted is None:
         raise HTTPException(status_code=404, detail="KNOWLEDGE_NOT_FOUND") from None
@@ -402,18 +337,13 @@ async def fetch_metadata(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> FetchOut:
-    try:
-        tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        result = await svc.fetch_metadata(
-            actor_id=user.user_id,
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            datasource_key=req.datasource_key,
-        )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    result = await svc.fetch_metadata(
+        actor_id=user.user_id,
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        datasource_key=req.datasource_key,
+    )
     return FetchOut(
         found=result.found,
         enriched=result.enriched,
@@ -433,18 +363,13 @@ async def reindex(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ReindexOut:
-    try:
-        tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        result = await svc.reindex(
-            actor_id=user.user_id,
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            datasource_key=req.datasource_key,
-        )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    result = await svc.reindex(
+        actor_id=user.user_id,
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        datasource_key=req.datasource_key,
+    )
     return ReindexOut(deleted=result.deleted, rebuilt=result.rebuilt, enriched=result.enriched)
 
 
@@ -462,19 +387,13 @@ async def coverage_report(
     svc: Annotated[RagAdminService, Depends(get_rag_admin_service_dep)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> CoverageReportOut:
-    try:
-        tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
-        report = await svc.coverage_report(
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            datasource_key=datasource_key,
-            caller_user_id=user.user_id,
-        )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        # 含内省失败(整体失败,不产出半份报告;与 fetch-metadata 同形)
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    tenant_id, tenant_key = await svc.resolve_tenant(user.user_id, x_tenant_id)
+    report = await svc.coverage_report(
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        datasource_key=datasource_key,
+        caller_user_id=user.user_id,
+    )
     return CoverageReportOut(
         datasource_key=report.datasource_key,
         unregistered_tables=to_schema_table_out(report.unregistered_tables),
@@ -517,14 +436,10 @@ async def coverage_report(
 
 
 async def _tenant_id_by_key(session: AsyncSession, tenant_key: str) -> str | None:
-    """按租户键查启用态租户主键;未命中返回 None。"""
-    row = (
-        await session.execute(
-            text("SELECT id FROM public.sys_tenant WHERE tenant_key=:k AND status='ACTIVE'"),
-            {"k": tenant_key},
-        )
-    ).scalar_one_or_none()
-    return None if row is None else str(row)
+    """按租户键查启用态租户主键;未命中返回 None(委托租户单源)。"""
+    from kongming.tenant import tenant_id_by_key
+
+    return await tenant_id_by_key(session, tenant_key)
 
 
 async def _semantic_hints(
@@ -638,8 +553,6 @@ async def rag_retrieve(
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="TENANT_NOT_FOUND") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
     schema_hint, graph_relations, graph_out = await build_graph_hints(
         session,
         tenant_id=await _tenant_id_by_key(session, req.tenant_key),
@@ -710,10 +623,6 @@ async def recall_probe(
                 caller_user_id=user.user_id,
             )
         )
-    except TenantForbiddenApi:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except DatasourceInvalid:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
     except LookupError:
         raise HTTPException(status_code=404, detail="TENANT_NOT_FOUND") from None
 
@@ -728,21 +637,21 @@ async def list_documents(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
-    datasource_key: str = "default",
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     limit: Annotated[
         int, Query(ge=1, le=doc_paging.DOC_LIST_MAX_LIMIT)
     ] = doc_paging.DOC_LIST_MAX_LIMIT,
     offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[DocumentItemOut]:
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
     await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
-    rows = await SqlDocumentRepo(
-        session, ts_config=get_settings().rag_fulltext_ts_config
-    ).list_documents(tenant_id=tid, datasource_key=datasource_key, limit=limit + 1, offset=offset)
+    rows = await build_document_repo(session).list_documents(
+        tenant_id=tid, datasource_key=datasource_key, limit=limit + 1, offset=offset
+    )
     rows = doc_paging.trim_page(rows, limit, what="文档列表")
     return [
         DocumentItemOut(
@@ -761,13 +670,13 @@ async def _ingest_doc_upload(
     session: AsyncSession, *, tenant_id: str, datasource_key: str, doc_name: str, text: str
 ) -> tuple[str, int, bool]:
     """分块+embedding+覆盖落库;空文档/超块数/并发同名冲突映射为对应状态码。"""
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
     from kongming.rag.documents_service import DocumentConflict, upload_document
     from kongming.rag.entity_extract import build_doc_entity_extractor
 
     try:
         return await upload_document(
-            SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config),
+            build_document_repo(session),
             get_agent_rag_client(get_redis()),
             tenant_id=tenant_id,
             datasource_key=datasource_key,
@@ -776,10 +685,6 @@ async def _ingest_doc_upload(
             enqueue_entities=build_doc_entity_extractor() is not None,
             sentence_boundary=get_settings().doc_chunk_sentence_boundary,
         )
-    except DocEmpty:
-        raise HTTPException(status_code=400, detail="文档内容为空") from None
-    except TooManyChunks as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
     except DocumentConflict:
         raise HTTPException(status_code=409, detail="同名文档并发上传冲突,请重试") from None
 
@@ -800,8 +705,6 @@ async def upload_doc(
     doc_name, content = await read_doc_upload(file)
     try:
         text_content = await asyncio.to_thread(parse_to_text, content, file.filename or "")
-    except UnsupportedFileType as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="文档解析失败") from None
     doc_id, blocks, skipped = await _ingest_doc_upload(
@@ -822,13 +725,11 @@ async def delete_doc(
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
-    ok = await SqlDocumentRepo(
-        session, ts_config=get_settings().rag_fulltext_ts_config
-    ).delete_document(doc_id=doc_id, tenant_id=tid)
+    ok = await build_document_repo(session).delete_document(doc_id=doc_id, tenant_id=tid)
     if not ok:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     await session.commit()
@@ -848,13 +749,13 @@ async def enrich_doc(
     的显式拒绝);抽取失败 502 DOC_ENTITY_FAILED、本地落库失败 500
     DOC_ENTITY_PERSIST_FAILED,两者都保留排队作业——失败若也报 200 entities=0,
     既与「文档确实没有实体」同形,又会清掉排队作业让该文档再无抽取机会。"""
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
     from kongming.rag.documents_service import DocNotFound, enrich_document
     from kongming.rag.entity_extract import doc_entity_extractor_scope
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
-    repo = SqlDocumentRepo(session, ts_config=get_settings().rag_fulltext_ts_config)
+    repo = build_document_repo(session)
     async with doc_entity_extractor_scope() as extractor:
         if extractor is None:
             raise HTTPException(status_code=400, detail="DOC_ENTITY_DISABLED") from None
@@ -889,7 +790,9 @@ async def retrieval_probe(
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     question: Annotated[str, Query(min_length=1, max_length=2000)],
-    datasource_key: Annotated[str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")] = "default",
+    datasource_key: Annotated[
+        str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    ] = DEFAULT_DATASOURCE_KEY,
     parent_top_k: Annotated[int, Query(ge=1, le=20)] = 20,  # 与召回缺省同源
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> RetrievalProbeOut:
@@ -928,13 +831,13 @@ async def list_doc_chunks(
     offset: Annotated[int, Query(ge=0)] = 0,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[DocumentChunkOut]:
-    from kongming.rag.documents_repo import SqlDocumentRepo
+    from kongming.rag.documents_factory import build_document_repo
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
-    rows = await SqlDocumentRepo(
-        session, ts_config=get_settings().rag_fulltext_ts_config
-    ).list_chunks(doc_id=doc_id, tenant_id=tid, limit=limit + 1, offset=offset)
+    rows = await build_document_repo(session).list_chunks(
+        doc_id=doc_id, tenant_id=tid, limit=limit + 1, offset=offset
+    )
     rows = doc_paging.trim_page(rows, limit, what="文档分块列表")
     return [
         DocumentChunkOut(

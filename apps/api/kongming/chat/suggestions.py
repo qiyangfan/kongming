@@ -12,6 +12,7 @@ from kongming.chat.ports import (
     SuggestionTenantSource,
     Suggestor,
 )
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.ports import DatasourceChecker
 
 log = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ class SuggestionsService:
 
         # 可用性预检:数据源不存在/禁用/越属均返回同形空清单,不触发生成
         # (default 内置源直通;spec「租户隔离与数据源可用性」)
-        if datasource_key != "default" and not await self._ds_checker.is_usable(
+        if datasource_key != DEFAULT_DATASOURCE_KEY and not await self._ds_checker.is_usable(
             datasource_key, tenant_id
         ):
             return []

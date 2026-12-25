@@ -10,6 +10,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
+from kongming_agent.graph.state import VERDICT_PASS
 from kongming_agent.task_context import TASK_CONTEXT_HINT
 
 log = logging.getLogger(__name__)
@@ -423,7 +424,9 @@ class RoundtableOrchestrator:
             return "ERROR", "圆桌全程无数据查证,纯文本对辩不构成完成证据"
         attempted = [t for t in speeches if str(t.get("verdict") or "") != "ABSTAIN"]
         cross = (
-            all(str(t.get("verdict") or "") == "PASS" for t in attempted) if attempted else False
+            all(str(t.get("verdict") or "") == VERDICT_PASS for t in attempted)
+            if attempted
+            else False
         )
         reservation: str | None = None
         if notes:

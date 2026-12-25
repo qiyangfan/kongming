@@ -20,7 +20,13 @@ from kongming_agent.graph.react.prompts import (
     initial_user_prompt,
 )
 from kongming_agent.graph.react.state import ReactState, ResultScope
-from kongming_agent.graph.state import ExecutionResult
+from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    DEFAULT_TENANT_KEY,
+    VERDICT_BLOCKED,
+    VERDICT_ERROR,
+    ExecutionResult,
+)
 from kongming_agent.graph.streams import emit_event
 from kongming_agent.llm import LlmToolCall
 from kongming_agent.settings import Settings
@@ -136,7 +142,7 @@ async def _task_context_observation(state: ReactState) -> tuple[dict[str, object
     """内置只读续读:零参绑定派发载荷 task_id,LLM 无法指定他任务。"""
     ctx = await deps.get_api().task_context(
         task_id=str(state.get("task_id") or ""),
-        tenant_key=str(state.get("tenant_key") or "default"),
+        tenant_key=str(state.get("tenant_key") or DEFAULT_TENANT_KEY),
     )
     if ctx is None:
         return {"status": "error", "reason": "任务上下文读取失败(端点不可达/超时)"}, "rejected"
@@ -187,7 +193,7 @@ async def _execute_observation(
     outcome = await deps.get_api().tool_execute(
         trace_id=state["trace_id"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
         tenant_key=state["tenant_key"],  # pyright: ignore[reportTypedDictNotRequiredAccess]
-        datasource_key=state.get("datasource_key", "default"),
+        datasource_key=state.get("datasource_key", DEFAULT_DATASOURCE_KEY),
         user_id=state.get("user_id"),
         tool_name=call.name,
         args=cast("dict[str, object]", call.args),
@@ -440,7 +446,7 @@ def _apply_todo_for_outcome(
     result = obs.get("result")
     if isinstance(result, dict):
         verdict = str(cast("dict[str, object]", result).get("verdict") or "")
-    if verdict in ("BLOCKED", "ERROR"):
+    if verdict in (VERDICT_BLOCKED, VERDICT_ERROR):
         success = False
         reason = reason or verdict
     not_applicable = "不适用" in reason or "NO_RELEVANT" in reason
@@ -628,7 +634,7 @@ def _capture_execution(
     rows = result.get("rows")
     duration = result.get("duration_ms")
     out["last_execution"] = ExecutionResult(
-        verdict=str(result.get("verdict") or "ERROR"),
+        verdict=str(result.get("verdict") or VERDICT_ERROR),
         reason=reason if isinstance(reason, str) else None,
         # isinstance 收窄产物元素型仍 Unknown,cast 收窄(cast 运行时恒等)
         columns=(

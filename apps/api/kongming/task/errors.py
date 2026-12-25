@@ -1,7 +1,7 @@
 """task 域用例异常(用例层与协作账本共引,避免循环 import)。
 
-router 按类型映射 404/409/422;TaskInvalidTransition 的审计事件已随事务落库,
-端点须先 commit 再 409。
+映射器统一把用例异常转为 HTTP:TaskNotFound→404、TaskConflict(含非法迁移)→409、
+TopologyBotNotFound→422。非法迁移的审计事件由用例层在抛出前自行提交。
 """
 
 
@@ -14,7 +14,7 @@ class TaskConflict(Exception):
 
 
 class TaskInvalidTransition(TaskConflict):
-    """非法状态迁移(白名单拒绝;审计事件已落,端点需先 commit 再 409)。"""
+    """非法状态迁移(白名单拒绝;审计事件由用例层抛出前提交)。"""
 
 
 class TopologyBotNotFound(Exception):

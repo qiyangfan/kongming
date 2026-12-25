@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.rag.service import RagService, TenantForbidden
 
 
@@ -22,7 +23,7 @@ async def assert_doc_datasource(
     session: AsyncSession, *, tenant_id: str, datasource_key: str
 ) -> None:
     """数据源存在+启用+归属校验(伪造同形 400);default 恒可用。"""
-    if datasource_key == "default":
+    if datasource_key == DEFAULT_DATASOURCE_KEY:
         return
     row = (
         (

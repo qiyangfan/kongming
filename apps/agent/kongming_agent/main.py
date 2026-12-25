@@ -33,7 +33,13 @@ from kongming_agent.graph.extract_prompt import EXTRACT_MEMORY_SYSTEM
 from kongming_agent.graph.react import get_react_graph, react_recursion_limit
 from kongming_agent.graph.react.result import suspended_or_final as _suspended_or_final
 from kongming_agent.graph.react.state import ReactState
-from kongming_agent.graph.state import AgentState, ExecutionResult
+from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    DEFAULT_TENANT_KEY,
+    VERDICT_PASS,
+    AgentState,
+    ExecutionResult,
+)
 from kongming_agent.inflight import abort_inflight, in_owned_task
 from kongming_agent.llm import LlmError
 from kongming_agent.logging_setup import setup_logging
@@ -340,8 +346,8 @@ class GenerateReportIn(BaseModel):
 
     report_id: str
     trace_id: str = ""
-    tenant_key: str = "default"
-    datasource_key: str = "default"
+    tenant_key: str = DEFAULT_TENANT_KEY
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     user_id: str | None = None
     instruction: str = ""
     title: str = ""
@@ -355,8 +361,8 @@ class TaskRunIn(BaseModel):
     task_id: str
     epoch: int = 0
     trace_root: str = ""
-    tenant_key: str = "default"
-    datasource_key: str = "default"
+    tenant_key: str = DEFAULT_TENANT_KEY
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     user_id: str | None = None
     goal: str = ""
     budget: dict[str, object] = {}
@@ -481,7 +487,7 @@ class QueryIn(BaseModel):
     question: str = Field(min_length=1)
     user_id: str | None = None  # 缺省=系统调用(控制面豁免语义见 sql-execution spec)
     history: list[str] = []  # user 问句列表,旧→新
-    datasource_key: str = "default"
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     # 控制面注入的用户记忆提示；为空时不注入。
     memory_hint: str = ""
     # 更早轮次概要(控制面后端补全时注入;显式 history 轮次为空)
@@ -619,7 +625,9 @@ def _build_query_out(final: dict[str, object]) -> QueryOut:
     has_error = isinstance(error, str) and bool(error)
     return QueryOut(
         success=(
-            isinstance(execution, ExecutionResult) and execution.verdict == "PASS" and not has_error
+            isinstance(execution, ExecutionResult)
+            and execution.verdict == VERDICT_PASS
+            and not has_error
         ),
         verdict=verdict,
         resolved_question=diag.resolved,

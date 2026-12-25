@@ -18,6 +18,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, TypedDict, Unpack
 
+from kongming.background import spawn_background
 from kongming.chat import replay_open
 from kongming.chat.agent_client import AgentClient, AgentReply, AgentUnavailable
 from kongming.chat.costgate import ChatCostGate
@@ -31,7 +32,7 @@ from kongming.chat.domain_errors import (
     blocked_friendly,
 )
 from kongming.chat.finalize import FinalizePorts, ReplyFinalizer, persist_unavailable
-from kongming.chat.inflight import TurnCanceller, TurnSettlement
+from kongming.chat.inflight import TURN_COMPLETED, TurnCanceller, TurnSettlement
 from kongming.chat.ports import (
     AttachmentChecker,
     ChatRepo,
@@ -58,10 +59,10 @@ from kongming.chat.stream_runner import (
     PreparedQuery,
     StreamHandle,
     noop,
-    spawn_background,
     voice_turn_outcome,
 )
 from kongming.chat.tenant_resolve import resolve_tenant
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.datasource.ports import DatasourceChecker
 from kongming.rag.ports import ColumnCommentReader, QueryHistoryWriter
 from kongming.trace import ensure_trace_id, new_trace_id, set_trace_id
@@ -246,7 +247,7 @@ class ChatService:
         streaming=True 时与 USER 行同事务插轮状态行(同步路径不建行)。"""
         tenant_id, resolved_key = await resolve_tenant(self._ports.repo, user_id, tenant_key)
         await self._check_cost(tenant_id=tenant_id, user_id=user_id)
-        await self._check_datasource(datasource_key, tenant_id)
+        await self._require_ds_usable(datasource_key, tenant_id)
         sid = await self._resolve_session(
             user_id=user_id,
             tenant_id=tenant_id,
@@ -275,10 +276,10 @@ class ChatService:
         if self._ports.cost_gate is not None:
             await self._ports.cost_gate.check_login(tenant_id=tenant_id, user_id=user_id)
 
-    async def _check_datasource(self, datasource_key: str, tenant_id: str) -> None:
-        """数据源入口预检:非 default 校验存在+启用+归属当前租户,否则统一 400。"""
-        # 不调用 Agent、不建会话,连接信息留在控制面(ADR-002)
-        if datasource_key != "default" and not await self._ports.ds_checker.is_usable(
+    async def _require_ds_usable(self, datasource_key: str, tenant_id: str) -> None:
+        """数据源预检/复校共用:非内置源校验存在+启用+归属,不足即 InvalidDatasource
+        (防 key 探测;入口预检不触 Agent、连接信息留在控制面,ADR-002)。"""
+        if datasource_key != DEFAULT_DATASOURCE_KEY and not await self._ports.ds_checker.is_usable(
             datasource_key, tenant_id
         ):
             raise InvalidDatasource(datasource_key)
@@ -459,7 +460,7 @@ class ChatService:
         *,
         sid: str | None,
         repo: ChatRepo,
-        datasource_key: str = "default",
+        datasource_key: str = DEFAULT_DATASOURCE_KEY,
         attachments: list[dict[str, object]] | None = None,
         stage_trace: list[dict[str, object]] | None = None,
     ) -> ChatOutcome:
@@ -721,7 +722,7 @@ class ChatService:
             await self._ports.turn_store.settle_turn(
                 trace_id=p.trace_id,
                 session_id=p.sid,
-                status="COMPLETED",
+                status=TURN_COMPLETED,
                 assistant_message_id=outcome.message_id,
             )
             await self._ports.repo.commit()
@@ -914,8 +915,7 @@ class ChatService:
         if target is None:
             raise MessageNotFound(message_id)
         ds_key = str(target["datasource_key"])
-        if ds_key != "default" and not await self._ports.ds_checker.is_usable(ds_key, tenant_id):
-            raise InvalidDatasource(ds_key)
+        await self._require_ds_usable(ds_key, tenant_id)
         # ExecuteRunner 端口由组合根绑定 internal.service.execute(与 EXPLAIN 同范式);
         # rerun 全程不用 explainer,不做无谓检查
         if self._ports.runner is None:  # 组合根未接线(部署缺陷)——友好降级
@@ -974,9 +974,7 @@ class ChatService:
         if not sql_text.strip():
             raise ExplainNoSql(message_id)
         ds_key = str(target["datasource_key"])
-        # 数据源快照复校(与问答端点同形同码,防 key 探测)
-        if ds_key != "default" and not await self._ports.ds_checker.is_usable(ds_key, tenant_id):
-            raise InvalidDatasource(ds_key)
+        await self._require_ds_usable(ds_key, tenant_id)
         if self._ports.explainer is None:  # 组合根未接线(部署缺陷)——友好降级不裸 500
             log.error("ExplainRunner 未注入,执行计划不可用")
             return ExplainView(success=False, error="执行计划暂不可用,请稍后重试")

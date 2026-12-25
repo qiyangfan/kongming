@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kongming_agent import sqlamount, sqlattribution, sqlsemantic, sqltimebasis
-from kongming_agent.graph.state import FALLBACK_CLARIFY, AgentState, ValidationResult
+from kongming_agent.graph.state import END_NO_DATA, FALLBACK_CLARIFY, AgentState, ValidationResult
 from kongming_agent.graph.streams import emit_event
 from kongming_agent.schemagraph import SchemaGraph, graph_for_prompt
 
@@ -24,7 +24,7 @@ def _clarify_turn(
     emit_event("trace", {"node": "validate", "fields": {"kind": "clarify", "reason": reason}})
     return {
         "validation": ValidationResult(passed=False, reason=verdict.render_reason()),
-        "end_reason": "no_data",
+        "end_reason": END_NO_DATA,
         "error": text,
         "fallback_type": FALLBACK_CLARIFY,
     }

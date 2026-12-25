@@ -16,8 +16,9 @@ _LINK = re.compile(r"!?\[[^\]\n]*\]\(([^)\s]+)\)")
 # 路径形态判定:允许字母数字与 . _ - /,可带锚点;中文括注与散文不会命中
 _PATHLIKE = re.compile(r"^[A-Za-z0-9._/\-]+(?:#[^)]*)?$")
 _SKIP_SCHEMES = ("http://", "https://", "mailto:")
-# corpus_k8s 是照抄的 Kubernetes 中文文档,相对链接指向上游站点而非仓内路径
-_SKIP_DIRS = {".git", "node_modules", ".venv", "dist", "corpus_k8s"}
+# corpus_k8s/corpus_foxess 是照抄的语料文档(k8s 上游文档/设备规格书),
+# 文中「[单位](括注)」形态不是 markdown 链接,按目录整跳过
+_SKIP_DIRS = {".git", "node_modules", ".venv", "dist", "corpus_k8s", "corpus_foxess"}
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 

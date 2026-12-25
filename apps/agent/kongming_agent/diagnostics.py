@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import cast
 
-from kongming_agent.graph.state import ExecutionResult, ValidationResult
+from kongming_agent.graph.state import END_NO_DATA, ExecutionResult, ValidationResult
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ def flow_verdict(final: dict[str, object]) -> str | None:
     """终态判定:no_data 优先,其次执行/预检结论。"""
     execution = final.get("execution")
     validation = final.get("validation")
-    if final.get("end_reason") == "no_data":
+    if final.get("end_reason") == END_NO_DATA:
         # 知识未覆盖如实说明(短路,未执行)——判定最前:自愈轮短路时
         # state 残留上轮 execution(ERROR),不得遮蔽最终形态
         return "NO_DATA"

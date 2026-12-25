@@ -347,22 +347,18 @@ async def _workflow_deps(
     s: Any, *, tenant_id: str, creator_id: str
 ) -> tuple[str, dict[str, str], Any]:
     """装配 workflow 执行依赖(局部 import 防环):租户键/成员角色/服务。"""
-    from sqlalchemy import text as _text
-
     from kongming.chat.dependencies import get_agent_client
     from kongming.team.repository import SqlTeamRepo
+    from kongming.tenant import tenant_key_by_id
     from kongming.workflow.adapters import AgentWorkflowRunner, InternalSqlRunner
     from kongming.workflow.http_runner import HttpNodeRunner
     from kongming.workflow.repository import SqlWorkflowRepo
     from kongming.workflow.service import WorkflowService
 
-    # tenant_key 反解(触发器行只有 tenant_id)
-    tkey = (
-        await s.execute(
-            _text("SELECT tenant_key FROM public.sys_tenant WHERE id=CAST(:t AS uuid)"),
-            {"t": tenant_id},
-        )
-    ).scalar_one()
+    # tenant_key 反解(触发器行只有 tenant_id;委托租户单源)
+    tkey = await tenant_key_by_id(s, tenant_id)
+    if tkey is None:
+        raise ValueError(f"触发器租户不存在: {tenant_id}")
     # 派发期与 checker 使用相同的可见性规则:创建者及团队 workflow 成员
     # (经 member_roles)可执行;缺此参则团队目标 _assert_visible 恒 False,
     # 创建成功派发必败

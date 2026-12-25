@@ -12,6 +12,11 @@ from typing import Any, cast
 from kongming_agent import task_prompts as tp
 from kongming_agent.apiclient import ApiClient
 from kongming_agent.graph.checkpoints import thread_id_for_task
+from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    DEFAULT_TENANT_KEY,
+    VERDICT_PASS,
+)
 from kongming_agent.llm import LlmError
 from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.settings import Settings
@@ -103,7 +108,7 @@ class TaskOrchestrator:
         self._run_collab = collab_runner
         self._task_id = str(payload.get("task_id") or "")
         self._epoch = int(cast("int", payload.get("epoch") or 0))  # 派发代际(stale_epoch 判定依据)
-        self._tenant_key = str(payload.get("tenant_key") or "default")
+        self._tenant_key = str(payload.get("tenant_key") or DEFAULT_TENANT_KEY)
 
     async def run(self) -> dict[str, object]:
         try:
@@ -417,7 +422,7 @@ class TaskOrchestrator:
         goal = str(self._payload.get("goal") or "")
         trace_root = str(self._payload.get("trace_root") or "")
         tools = cast("list[dict[str, object]]", self._payload.get("tools") or [])
-        datasource_key = str(self._payload.get("datasource_key") or "default")
+        datasource_key = str(self._payload.get("datasource_key") or DEFAULT_DATASOURCE_KEY)
         user_id = cast("str | None", self._payload.get("user_id"))
         steps, early = await self._prepare_steps(goal, datasource_key, trace_root)
         if early is not None:
@@ -480,7 +485,7 @@ def _step_outcome(
     # 终态带 error = 轮次触顶兜底(finalize 唯一设 error 键的路径):即便途中
     # 有过真实结果集,最终结论从未产出——kernel 预算退出语义「不得批量改 DONE」
     error = str(final.get("error") or "")
-    if verdict == "PASS" and not error:
+    if verdict == VERDICT_PASS and not error:
         if not react_execution_evidence(final):
             # finalize 对纯文本直答合成空结果集 PASS:自述不构成完成证据
             return "FAILED", evidence, "步骤无工具执行证据(纯文本直答不构成完成)"
@@ -508,7 +513,7 @@ def _collab_outcome(
             "pending": [str(p) for p in pending][:10],
         },
     }
-    if verdict == "PASS":
+    if verdict == VERDICT_PASS:
         return "DONE", evidence, None
     reasons = [f"协作裁决 {verdict}"]
     if pending:

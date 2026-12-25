@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from kongming_agent.apiclient import ApiClient
 from kongming_agent.collab_gen import WorkerRunner, run_collab
+from kongming_agent.graph.state import VERDICT_PASS
 from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
 from kongming_agent.roundtable_gen import ROLE_CHARTERS, run_roundtable
 from kongming_agent.settings import Settings
@@ -229,7 +230,7 @@ def _assemble_participants(
 def _normalize_verdict(final: dict[str, object]) -> str:
     """把 ReAct 原始终态归一为编排器契约裁决(空/UNKNOWN/无证据 PASS 均算 ERROR)。"""
     verdict = react_verdict(final)
-    if verdict == "PASS" and (final.get("error") or not react_execution_evidence(final)):
+    if verdict == VERDICT_PASS and (final.get("error") or not react_execution_evidence(final)):
         return "ERROR"
     if verdict in ("", "UNKNOWN"):
         return "ERROR"
@@ -409,7 +410,7 @@ class _Session:
             tenant_key=self.wiring.tenant_key,
             run_id=self.run_id,
             worker_no=no,
-            status="DONE" if verdict == "PASS" else "FAILED",
+            status="DONE" if verdict == VERDICT_PASS else "FAILED",
             conclusion={
                 "subgoal": ledger_subgoal[:2000],
                 "verdict": verdict,
@@ -488,7 +489,7 @@ class _Session:
         if speeches == 0 or last is None:
             evidence: dict[str, object] = {"trace_id": str(p["trace"])}
             return "SKIPPED", {"abstained": True, "stance": "弃权"}, evidence
-        status = "DONE" if str(last.get("verdict") or "") == "PASS" else "FAILED"
+        status = "DONE" if str(last.get("verdict") or "") == VERDICT_PASS else "FAILED"
         conclusion: dict[str, object] = {
             "abstained": False,
             "stance": last.get("stance"),

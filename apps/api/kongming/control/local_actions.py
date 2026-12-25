@@ -28,15 +28,14 @@ class LocalCommandActions:
         }
 
     async def _tenant(self, s: AsyncSession, tenant_key: str) -> str:
-        tid = (
-            await s.execute(
-                text("SELECT id FROM public.sys_tenant WHERE tenant_key = :k"),
-                {"k": tenant_key},
-            )
-        ).scalar_one_or_none()
+        # key→id 委托租户单源;这里语义是「不存在即 ValueError」(本地动作直调,
+        # 无 HTTP 形态),不用 404 包装
+        from kongming.tenant import tenant_id_by_key
+
+        tid = await tenant_id_by_key(s, tenant_key)
         if tid is None:
             raise ValueError(f"租户不存在: {tenant_key}")
-        return str(tid)
+        return tid
 
     async def reindex(self, params: dict[str, object], *, actor: str) -> dict[str, object]:
         from kongming.rag.dependencies import get_rag_admin_service

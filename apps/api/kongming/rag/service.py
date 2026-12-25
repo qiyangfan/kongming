@@ -8,6 +8,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.rag.cache import ContextCache
 from kongming.rag.gate import GateResult, gate_hits
 from kongming.rag.models import (
@@ -63,7 +64,7 @@ async def caller_team_ids(
 
 async def require_usable_datasource(repo: RagRepo, tenant_id: str, datasource_key: str) -> None:
     """default 免校验(内置路径);非 default 存在+启用+归属(同形,防探测)。"""
-    if datasource_key != "default" and not await repo.tenant.datasource_usable(
+    if datasource_key != DEFAULT_DATASOURCE_KEY and not await repo.tenant.datasource_usable(
         datasource_key, tenant_id
     ):
         raise DatasourceInvalid(datasource_key)

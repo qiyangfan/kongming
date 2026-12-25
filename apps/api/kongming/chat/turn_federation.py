@@ -16,7 +16,12 @@ from redis.asyncio import Redis
 
 from kongming.chat.agent_client import ABORT_TIMEOUT_SEC
 from kongming.chat.domain_errors import TurnNotFound
-from kongming.chat.inflight import CANCEL_SETTLE_TIMEOUT_SEC, TurnSettlement
+from kongming.chat.inflight import (
+    CANCEL_SETTLE_TIMEOUT_SEC,
+    TURN_CANCELLED,
+    TURN_COMPLETED,
+    TurnSettlement,
+)
 from kongming.chat.ports import TurnLocation
 from kongming.config import Settings
 
@@ -125,11 +130,13 @@ class RedisTurnFederation:
         except (ValueError, TypeError, KeyError, AttributeError):
             log.warning("跨实例取消转发应答损坏 trace_id=%s", trace_id)
             return None
-        if outcome not in ("CANCELLED", "COMPLETED"):
+        if outcome not in (TURN_CANCELLED, TURN_COMPLETED):
             log.warning("跨实例取消转发应答非常态 trace_id=%s: %s", trace_id, outcome)
             return None
         base = (
-            TurnSettlement("CANCELLED") if outcome == "CANCELLED" else TurnSettlement("COMPLETED")
+            TurnSettlement(TURN_CANCELLED)
+            if outcome == TURN_CANCELLED
+            else TurnSettlement(TURN_COMPLETED)
         )
         return replace(base, message_id=None if message_id is None else str(message_id))
 

@@ -45,25 +45,11 @@ from kongming.task.schemas import (
     to_task_detail_out,
     to_task_item,
 )
-from kongming.task.service import (
-    TaskConflict,
-    TaskInvalidTransition,
-    TaskNotFound,
-    TopologyBotNotFound,
-)
+from kongming.tenant_http import require_tenant_id
 from kongming.trace import ensure_trace_id
 
 router = APIRouter(prefix="/tasks", tags=["task"])
 internal_router = APIRouter(prefix="/internal/task", tags=["internal"])
-
-
-async def _tenant_id(session: AsyncSession, user_id: str, tenant_key: str | None) -> str:
-    from kongming.tenant import resolve_tenant
-
-    resolved = await resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    if resolved is None:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    return resolved[0]
 
 
 # ── 公开端点 ──
@@ -82,7 +68,7 @@ async def create_task(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> TaskCreateOut:
     uid = user.user_id
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     trace_root = ensure_trace_id()
     task_id = str(uuid7())
     svc = get_task_service(session)
@@ -121,7 +107,7 @@ async def list_tasks(
     size: int = 20,
     status: str | None = None,
 ) -> TaskPageOut:
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     if status is not None and status not in m.TASK_TRANSITIONS:
         raise HTTPException(status_code=422, detail="INVALID_STATUS") from None
     svc = get_task_service(session)
@@ -144,12 +130,9 @@ async def get_task(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> TaskDetailOut:
     _uuid_or_404(task_id)
-    tid = await _tenant_id(session, user.user_id, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    try:
-        detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=user.user_id)
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=user.user_id)
     return to_task_detail_out(detail)
 
 
@@ -217,21 +200,12 @@ async def approve_step(
     uid = user.user_id
     _uuid_or_404(task_id)
     _uuid_or_404(step_id)
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    try:
-        await svc.approve_step(
-            task_id=task_id, step_id=step_id, tenant_id=tid, user_id=uid, approve=body.approve
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskInvalidTransition as e:
-        # 非法迁移的审计事件已入事务:先提交留痕,再 409(spec 拒绝并留审计)
-        await session.commit()
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await svc.approve_step(
+        task_id=task_id, step_id=step_id, tenant_id=tid, user_id=uid, approve=body.approve
+    )
+    await session.commit()
     detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
     # 批准与拒绝都要派发:批准=该步回队重跑;拒绝=跳过该步续跑其余步骤
     # (编排挂起即停,审批决策是循环唯一的再启动口)
@@ -256,24 +230,16 @@ async def decide_graph_confirm(
     处置后步骤回队并重派编排(图从挂起点精确恢复,非整步重跑)。"""
     uid = user.user_id
     _uuid_or_404(task_id)
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    try:
-        await svc.decide_graph_confirm(
-            task_id=task_id,
-            tenant_id=tid,
-            user_id=uid,
-            confirm_id=confirm_id,
-            approve=body.approve,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskInvalidTransition as e:
-        await session.commit()
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await svc.decide_graph_confirm(
+        task_id=task_id,
+        tenant_id=tid,
+        user_id=uid,
+        confirm_id=confirm_id,
+        approve=body.approve,
+    )
+    await session.commit()
     detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
     # 批准/拒绝都要派发:图从挂起点恢复是循环唯一的再启动口(同 approve_step)
     await bump_and_schedule(task_id)
@@ -301,24 +267,17 @@ async def set_collab_topology(
     uid = user.user_id
     _uuid_or_404(task_id)
     _uuid_or_404(step_id)
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    try:
-        topo = await svc.set_step_topology(
-            task_id=task_id,
-            step_id=step_id,
-            tenant_id=tid,
-            user_id=uid,
-            raw_topology=body.model_dump(exclude_none=True),
-            max_workers_cap=get_settings().collab_max_workers,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TopologyBotNotFound as e:
-        raise HTTPException(status_code=422, detail=f"INVALID_BOT: {e}") from e
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    topo = await svc.set_step_topology(
+        task_id=task_id,
+        step_id=step_id,
+        tenant_id=tid,
+        user_id=uid,
+        raw_topology=body.model_dump(exclude_none=True),
+        max_workers_cap=get_settings().collab_max_workers,
+    )
+    await session.commit()
     return topo
 
 
@@ -336,12 +295,9 @@ async def list_collab_runs(
     """协作运行清单(任务维度,含 worker 账本;协作观测面单源)。"""
     uid = user.user_id
     _uuid_or_404(task_id)
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    try:
-        runs = await svc.list_collab_runs(task_id=task_id, tenant_id=tid, user_id=uid)
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    runs = await svc.list_collab_runs(task_id=task_id, tenant_id=tid, user_id=uid)
     items: list[CollabRunOut] = []
     for r in runs:
         workers = [
@@ -402,13 +358,10 @@ async def task_plan(
     if not plans:
         raise HTTPException(status_code=422, detail="EMPTY_PLAN")
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        created = await get_task_service(session).apply_plan(
-            task_id=body.task_id, tenant_id=tenant_id, steps=plans
-        )
-        await session.commit()
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    created = await get_task_service(session).apply_plan(
+        task_id=body.task_id, tenant_id=tenant_id, steps=plans
+    )
+    await session.commit()
     return {"steps": created}
 
 
@@ -490,15 +443,10 @@ async def task_step_start(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        out = await get_task_service(session).begin_step(
-            task_id=body.task_id, tenant_id=tenant_id, step_id=body.step_id, epoch=body.epoch
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    out = await get_task_service(session).begin_step(
+        task_id=body.task_id, tenant_id=tenant_id, step_id=body.step_id, epoch=body.epoch
+    )
+    await session.commit()
     return out
 
 
@@ -522,15 +470,10 @@ async def task_step_result(
         ],
     )
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        decision = await get_task_service(session).finish_step(
-            task_id=body.task_id, tenant_id=tenant_id, result=result, epoch=body.epoch
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    decision = await get_task_service(session).finish_step(
+        task_id=body.task_id, tenant_id=tenant_id, result=result, epoch=body.epoch
+    )
+    await session.commit()
     # 证据校验拒绝属于业务决策，使用 200 保留原始 decision；422 会被客户端归一为失败并丢失拒绝原因。
     return {"decision": decision}
 
@@ -545,23 +488,14 @@ async def task_finish(
     if body.status not in (T_DONE, T_FAILED):
         raise HTTPException(status_code=422, detail="INVALID_FINAL_STATUS")
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        await get_task_service(session).finish(
-            task_id=body.task_id,
-            tenant_id=tenant_id,
-            status=body.status,
-            fail_reason=body.fail_reason,
-            epoch=body.epoch,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskInvalidTransition as e:
-        # 非法迁移的审计事件已入事务:先提交留痕,再 409(spec 拒绝并留审计)
-        await session.commit()
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await get_task_service(session).finish(
+        task_id=body.task_id,
+        tenant_id=tenant_id,
+        status=body.status,
+        fail_reason=body.fail_reason,
+        epoch=body.epoch,
+    )
+    await session.commit()
 
 
 # ── 内部协作回调(agent 面编排回写;拓扑以库内声明为准)──
@@ -573,15 +507,10 @@ async def collab_start(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        out = await get_collab_ledger_service(session).collab_start_run(
-            task_id=body.task_id, step_id=body.step_id, tenant_id=tenant_id, depth=body.depth
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    out = await get_collab_ledger_service(session).collab_start_run(
+        task_id=body.task_id, step_id=body.step_id, tenant_id=tenant_id, depth=body.depth
+    )
+    await session.commit()
     return out
 
 
@@ -591,21 +520,16 @@ async def collab_worker_start(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        await get_collab_ledger_service(session).collab_worker_start(
-            task_id=body.task_id,
-            run_id=body.run_id,
-            tenant_id=tenant_id,
-            worker_no=body.worker_no,
-            subgoal=body.subgoal,
-            bot_key=body.bot_key,
-            trace_id=body.trace_id,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await get_collab_ledger_service(session).collab_worker_start(
+        task_id=body.task_id,
+        run_id=body.run_id,
+        tenant_id=tenant_id,
+        worker_no=body.worker_no,
+        subgoal=body.subgoal,
+        bot_key=body.bot_key,
+        trace_id=body.trace_id,
+    )
+    await session.commit()
 
 
 @internal_router.post("/collab-worker-result", status_code=204)
@@ -614,23 +538,18 @@ async def collab_worker_result(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        await get_collab_ledger_service(session).collab_worker_result(
-            task_id=body.task_id,
-            run_id=body.run_id,
-            tenant_id=tenant_id,
-            worker_no=body.worker_no,
-            status=body.status,
-            conclusion=body.conclusion,
-            evidence=body.evidence,
-            usage=body.usage,
-            trace_id=body.trace_id,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await get_collab_ledger_service(session).collab_worker_result(
+        task_id=body.task_id,
+        run_id=body.run_id,
+        tenant_id=tenant_id,
+        worker_no=body.worker_no,
+        status=body.status,
+        conclusion=body.conclusion,
+        evidence=body.evidence,
+        usage=body.usage,
+        trace_id=body.trace_id,
+    )
+    await session.commit()
 
 
 @internal_router.post("/collab-finish")
@@ -639,21 +558,16 @@ async def collab_finish(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        status = await get_collab_ledger_service(session).collab_finish_run(
-            task_id=body.task_id,
-            run_id=body.run_id,
-            tenant_id=tenant_id,
-            verdict=body.verdict,
-            pending_count=body.pending_count,
-            dissent=body.dissent,
-            summary=body.summary,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    status = await get_collab_ledger_service(session).collab_finish_run(
+        task_id=body.task_id,
+        run_id=body.run_id,
+        tenant_id=tenant_id,
+        verdict=body.verdict,
+        pending_count=body.pending_count,
+        dissent=body.dissent,
+        summary=body.summary,
+    )
+    await session.commit()
     return {"status": status}
 
 
@@ -663,24 +577,19 @@ async def collab_turn(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        await get_collab_ledger_service(session).collab_record_turn(
-            task_id=body.task_id,
-            run_id=body.run_id,
-            tenant_id=tenant_id,
-            round_no=body.round_no,
-            worker_no=body.worker_no,
-            kind=body.kind,
-            content=body.content,
-            evidence=body.evidence,
-            usage=body.usage,
-            trace_id=body.trace_id,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    await get_collab_ledger_service(session).collab_record_turn(
+        task_id=body.task_id,
+        run_id=body.run_id,
+        tenant_id=tenant_id,
+        round_no=body.round_no,
+        worker_no=body.worker_no,
+        kind=body.kind,
+        content=body.content,
+        evidence=body.evidence,
+        usage=body.usage,
+        trace_id=body.trace_id,
+    )
+    await session.commit()
 
 
 @internal_router.post("/step-suspended")
@@ -689,22 +598,17 @@ async def task_step_suspended(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    try:
-        out = await get_task_service(session).suspend_on_graph_confirm(
-            task_id=body.task_id,
-            tenant_id=tenant_id,
-            step_id=body.step_id,
-            epoch=body.epoch,
-            confirm_id=body.confirm_id,
-            tool_name=body.tool_name,
-            summary=body.summary,
-            thread_id=body.thread_id,
-        )
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    out = await get_task_service(session).suspend_on_graph_confirm(
+        task_id=body.task_id,
+        tenant_id=tenant_id,
+        step_id=body.step_id,
+        epoch=body.epoch,
+        confirm_id=body.confirm_id,
+        tool_name=body.tool_name,
+        summary=body.summary,
+        thread_id=body.thread_id,
+    )
+    await session.commit()
     return out
 
 
@@ -849,18 +753,16 @@ async def graph_checkpoint_delete(
 
 
 async def _tenant_key_to_id(session: AsyncSession, tenant_key: str) -> str:
-    """内部回调的租户解析(agent 传 key,库内为 id;不存在 404 同形)。"""
-    from sqlalchemy import text
+    """内部回调的租户解析(agent 传 key,库内为 id;不存在 404 同形)。
 
-    row = (
-        await session.execute(
-            text("SELECT id FROM public.sys_tenant WHERE tenant_key=:k AND status='ACTIVE'"),
-            {"k": tenant_key},
-        )
-    ).scalar_one_or_none()
-    if row is None:
+    key→id 查询单源在 kongming.tenant.tenant_id_by_key;404 形态由本域决定。
+    """
+    from kongming.tenant import tenant_id_by_key
+
+    tid = await tenant_id_by_key(session, tenant_key)
+    if tid is None:
         raise HTTPException(status_code=404, detail="TENANT_NOT_FOUND") from None
-    return str(row)
+    return tid
 
 
 # ── 内部 ──
@@ -892,23 +794,14 @@ async def _mutate(
 ) -> tuple[TaskMutateOut, bool]:
     uid = user.user_id
     _uuid_or_404(task_id)
-    tid = await _tenant_id(session, uid, x_tenant_id)
+    tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
     moved = True
-    try:
-        if op == "pause":
-            status = await svc.pause(task_id=task_id, tenant_id=tid, user_id=uid, version=version)
-        elif op == "resume":
-            status, moved = await svc.resume(task_id=task_id, tenant_id=tid, user_id=uid)
-        else:
-            status = await svc.cancel(task_id=task_id, tenant_id=tid, user_id=uid)
-        await session.commit()
-    except TaskNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TaskInvalidTransition as e:
-        # 非法迁移的审计事件已入事务:先提交留痕,再 409(spec 拒绝并留审计)
-        await session.commit()
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except TaskConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+    if op == "pause":
+        status = await svc.pause(task_id=task_id, tenant_id=tid, user_id=uid, version=version)
+    elif op == "resume":
+        status, moved = await svc.resume(task_id=task_id, tenant_id=tid, user_id=uid)
+    else:
+        status = await svc.cancel(task_id=task_id, tenant_id=tid, user_id=uid)
+    await session.commit()
     return TaskMutateOut(task_id=task_id, status=status), moved

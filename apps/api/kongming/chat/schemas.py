@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from kongming.chat.results import ChatOutcome, MessageResult, SessionMessage
+from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 
 
 class ChatQueryIn(BaseModel):
@@ -20,7 +21,7 @@ class ChatQueryIn(BaseModel):
     history: list[Annotated[str, Field(max_length=2000)]] = Field(
         default_factory=list, max_length=10
     )
-    datasource_key: str = Field(default="default", pattern=r"^[a-z][a-z0-9_]{1,63}$")
+    datasource_key: str = Field(default=DEFAULT_DATASOURCE_KEY, pattern=r"^[a-z][a-z0-9_]{1,63}$")
     # Agent 内核选择(缺省 recipe,8 节点内核);react=ReAct 工具调用内核
     agent_mode: Literal["recipe", "react"] = "recipe"
     # 图片附件引用(≤3;归属校验在 service)
@@ -118,7 +119,7 @@ class ChatQueryOut(BaseModel):
     fallback_type: str | None = None
     # messageId 打通:assistant 落库消息 id(反馈提交引用)+执行数据源快照
     message_id: str | None = None
-    datasource_key: str = "default"
+    datasource_key: str = DEFAULT_DATASOURCE_KEY
     # 待确认写工具调用(空列表=无)
     pending_tool_calls: list[PendingToolCallOut] = []
     # 类型化产物(空数组)

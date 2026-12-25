@@ -10,7 +10,12 @@ from typing import cast
 
 from kongming_agent import deps
 from kongming_agent.apiclient import RagContext
-from kongming_agent.graph.state import DOC_HINT_LIMIT, INTENT_KNOWLEDGE, AgentState
+from kongming_agent.graph.state import (
+    DEFAULT_DATASOURCE_KEY,
+    DOC_HINT_LIMIT,
+    INTENT_KNOWLEDGE,
+    AgentState,
+)
 from kongming_agent.graph.streams import emit_event
 
 
@@ -181,7 +186,7 @@ async def doc_evidence(state: AgentState) -> dict[str, object]:
         *(
             api.rag_retrieve(
                 tenant_key=str(state.get("tenant_key") or ""),
-                datasource_key=state.get("datasource_key", "default"),
+                datasource_key=state.get("datasource_key", DEFAULT_DATASOURCE_KEY),
                 question=query,
                 history=None,
                 user_id=state.get("user_id"),
