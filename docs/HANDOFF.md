@@ -54,12 +54,38 @@
 
 - `make check` 全量门禁(api/agent/web pytest+e2e、liannu 1 代 cargo+python、
   静态/类型/导入/依赖/许可/安全/契约/配置 lint)+ `make admin-check`:
-  2026-12-25 结构腐化修复批次后全量绿。`openspec validate --all --strict`
+  2026-12-26 结构腐化修复第二批后全量绿。`openspec validate --all --strict`
   为 67 passed / 0 failed(66 个主规格 + 1 个在册提案
   `2026-12-23-clarify-clickable-options`,0/10 待实施)。
   契约由 `make contracts` 生成,路由/模型改动后检查漂移。
-- 结构腐化修复批次(2026-12-25,未走 openspec、owner 直令全量修复+复审):
-  task/rag/report 三域异常→HTTP 映射收编到各域 `http_api.py` 全局处理器
+- 结构腐化修复批次(2026-12-26,owner 直令全量修复,未走 openspec;第一批
+  2026-12-25 已随 28963bb 入库):rag 三大文件拆分——`documents_service.py`
+  (1701 行)拆入 service/router/域内模块后删除,`documents_repo.py`(约
+  2100 行)拆为门面 + store/query/entities/jobs/common/constants 六模块
+  (测试 monkeypatch 的常量经 `documents_repo_constants` 再导出,单点不变),
+  `documents_retrieval.py` 拆出 `documents_subquery.py`(多跳子查询分解召回
+  族:4 线索常量 + `_is_multihop_question`/`_collect_subquery_parents`/
+  `_expand_subquery_parents`/`_recall_subquery_parents`/
+  `_recall_with_decomposition`,依赖单向:subquery ← retrieval,不反向);
+  agent `graph/nodes.py`(937 行)拆为 `graph/nodes/` 包(routing/
+  understand/precheck/sqlgen/execute/doc_answer/summarize/selfheal 等一节点
+  一文件);chat `models.py`(705 行)瘦身拆 schemas;admin 全部破坏性操作
+  对话框收编 `packages/ui` 的 `confirm-dialog.tsx`(AlertDialog 标准件,
+  禁 window.confirm);迁移 0090 修 `user_prefs` 列类型(UUID v7 主外键
+  UUID v7 主外键 + JSONB,0029 误用 String(36)/JSON);report 域软删豁免记入
+  `docs/adr/004-schema-baseline.md`(报告有审计保留诉求,豁免仅限该域)。
+  第二批收尾(同日,pyright 1.1.414 引入新检查后清零):rag 拆分遗留的
+  跨模块私有引用全部公开改名——repo 系 10 个符号(如 `ENTITY_SEED_*`、
+  `INSERT_DOCUMENT_SQL`、`ChunkWrite`)、检索系 `is_multihop_question`/
+  `recall_with_decomposition`/`bridge_needed`/`query_entity_names`/
+  `recall_entity_graph`/`ENTITY_*` 常量与 `dumps_bare_terminal`
+  (finalize→turn_settle);audit/guardrail 写补偿的 `_DROPPED`/`_FLUSH_TASK`
+  改小写(全大写全局被 pyright 视为常量禁重绑定);`documents_ingest.py`
+  曾重复粘贴同一常量块两遍,已删一;再导出 import 一律 `X as X` 形式
+  (pyright 不认 flake8 noqa)。结构门禁现值:too-many-lines 仅剩
+  `chat/service.py`(1017/1000),拆分随下批收敛。
+- 第一批结构腐化修复(2026-12-25,随 28963bb 入库)遗留现值:task/rag/report
+  三域异常→HTTP 映射收编到各域 `http_api.py` 全局处理器
   (领域模块禁框架依赖,import-linter 强制);租户解析+403 单点 `tenant_http.py`
   ( TenantForbidden 异常);后台任务单点 `kongming/background.py`
   spawn_background(强引用防 GC+完成即摘);rag documents_factory 单点;
@@ -70,8 +96,21 @@
   (rag delete_table 的 KNOWLEDGE_NOT_FOUND、report 编辑 ValueError→422)
   均已在端点内/处理器恢复旧口径。跑 api 测试与 make check 须显式带
   `KM_REDIS_URL`(db 15 + 真实密码),否则 redis 认证错全量报错。
+- 测试隔离现值:conftest 用例级 TRUNCATE 回归**静态清单** `TRUNCATED`
+  (动态枚举 pg_tables 会把测试 fixture 自建的证物表一并清掉,曾致
+  `test_datasource_execute` 的 search_path 用例假红);清单漂移由
+  `tests/test_truncate_manifest.py` 校验——新增迁移建表漏登记时该测试红,
+  把新表名补进 `TRUNCATED` 即可。另:本地 pg 为 trust 认证时,
+  `test_datasource_execute::test_password_change_evicts_and_rebuilds`
+  与 `test_auth_failure*` 的「错误密码认证失败」断言必然失败(环境态,
+  非 bug;CI scram-sha-256 下通过)。
+- 共享 env 栈的 redis-server 以仓库根为工作目录启动(SAVE 触发时把
+  `dump.rdb` 写进仓库根);`.gitignore` 已忽略,见到不入库,也别当项目文件删。
 - `compose-check`/`up`/`down` 走 `CONTAINER_CLI`(默认 `docker`,本机宿主为
-  OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。
+  OrbStack);有 podman CLI 的环境以 `CONTAINER_CLI=podman` 覆盖。容器栈安全
+  现值(2026-12-26):pg/redis 端口只绑 `127.0.0.1`;redis 强制 requirepass
+  (`KM_REDIS_PASSWORD` 缺失拒启);pg 主机端口可配 `KM_PG_HOST_PORT`;
+  `.env.example` 与 compose 的键同步由 `test_env_example_sync.py` 把关。
 - SQL 安全引擎运行时现值:双面消费 PyPI `liannu==3.0.2`(2026-12-23 补丁发布,
   crates.io 七 crate + PyPI wheel+sdist + GitHub Release v3.0.2 全链完成;新增
   `guard_with_catalog`/`release_with_catalog`/`advisory` 三入口,修复限定列引用
@@ -118,12 +157,25 @@
   会被静默忽略;发布冷静期放行的新版本由 pnpm 自写的 `minimumReleaseAgeExclude`
   登记。Dependabot 已开(weekly,uv×3 + npm + actions + docker + compose):
   npm 生态目录必须指仓库根(pnpm workspace 锁文件在根),指子目录静默失败。
+  2026-12-26 批量处置:22 个 open PR 全部同 major 内升级(无 major 跳变、
+  无 x.0.0),18 个全绿直接合并;3 个因锁文件竞争冲突已 `@dependabot rebase`
+  (mypy/ruff @ liannu、@types/react),1 个(eslint-plugin-sonarjs 4.2.3)
+  因新规 `sonarjs/no-redundant-optional` 卡 lint,已在 PR 分支移除
+  `chat-thread.tsx` 冗余 `| undefined` 标注后重跑 CI。升级纪律:同 major
+  直接合,major 跳变与 x.0.0(不稳定大版本)须先看 changelog 评估再合。
+  2026-12-26 uv 侧同口径批量升级(`uv lock --upgrade`,三仓):api 全量小版本
+  含 sse-starlette 3→4(唯一 major 跳变,ASGI 消息层稳定,全量测试过)、
+  cryptography 50→51;agent langgraph 1.2→1.3、langchain-core 1.6→1.9、
+  uuid-utils 0→1、websockets 16→17,anthropic 显式约束
+  `>=1.15,<2`(2.x API 破坏面未评估,升级前先解窗);liannu 全小版本。
+  pyright 1.1.411→1.1.414 随锁带入,新检查见「第二批收尾」段。
 - `lint-config` 的 yamllint 扫仓库根全部 YAML:浏览器工具的 `.playwright-mcp/`
   页面快照目录已在 `.yamllint.yml` ignore,再出现同类工具残留目录照此加。
 - 结构门禁走 pylint 默认阈值:模块 1000 行、类公有方法 20、局部变量 15、返回 6、
-  语句 50。超限要拆模块或抽函数,不要用 disable 绕过(`rag/router.py` 因此拆出
-  `doc_paging.py` 与 `doc_upload.py`;多分支文案映射用规则表驱动收敛返回数,
-  见 `chat/domain_errors.py`)。
+  语句 50。超限要拆模块或抽函数,不要用 disable 绕过(先例:`rag/router.py`
+  拆出 `doc_paging.py` 与 `doc_upload.py`;`documents_repo.py` 拆六模块;
+  多分支文案映射用规则表驱动收敛返回数,见 `chat/domain_errors.py`)。
+  现役超标:`chat/service.py` 1017/1000,下批拆分收敛。
 - 新增用例异常→HTTP 映射时:入各域 `http_api.py` 的 register_*_error_handlers
   (main.py 统一注册),不要在 router 端点内重写 try/except 样板;端点内有
   历史特殊 detail 口径的(如 rag delete_table KNOWLEDGE_NOT_FOUND、
@@ -149,10 +201,18 @@
   COLUMN_DENIED/LIMIT_NOT_ENFORCED/CATALOG_REQUIRED 已入表),REJECTED 与 FAILED
   均带 `error_detail` 原始技术原因。
 - 语音:工具参数缺失/畸形回退听写原话;单值/单行结果不追加表格提示;断句阈值 0.4、
-  静默下限 2000ms;建立中挂断释放拨号锁。
+  静默下限 2000ms;建立中挂断释放拨号锁。STT 上传限长改流式分块
+  (`_read_audio_limited`):multipart 下 `request.stream()` 报 Stream consumed,
+  必须读 UploadFile;上限单源 `stt/service.MAX_AUDIO_BYTES`(15MB)。
 
 ### 检索与文档
 
+- 检索面模块地图(2026-12-26 拆分后):`documents_retrieval.py` 只做读取与
+  编排(召回/实体图/精排编排,产物 DocRetrieval);摄取面(上传/画像/实体
+  抽取)在 `documents_ingest.py`;多跳子查询分解召回族在
+  `documents_subquery.py`(线索常量 + 判定 + 子问补检/扩展,依赖单向
+  subquery ← retrieval);仓储门面 `documents_repo.py` 组合
+  store/query/entities/jobs 五实现 + common/constants 基座,对外形态不变。
 - 生产父块窗口 top-20;复合问句先按问号确定性分句,问号不足两段时按强对比
   线索(while/whereas/compared/然而/相比/分别)分句,引文内不切、每段有最短
   长度;原问保留父块前 3,子问只走向量/全文并按父块 RRF 补足。子问文档内父块
@@ -298,6 +358,17 @@
   `CONTAINER_CLI ?= docker`,本机 docker CLI 默认 context 已切 **OrbStack**(env-* 环境栈
   实际宿主,9000 端口归它),podman CLI 本机不存在。api/agent Pyright 0 错误,
   2026-12-17 记录的「未改动文件报错」不复现。
+- 带外 DDL 与迁移重放:`0074_control_snapshot_signature_width` 与
+  `0076_control_snapshot_signature_text` 两条迁移是带外 DDL 的对账产物——0074 把
+  `control.snapshot.signature` 改 TEXT,但部分已存在的库当时手工(带外)停在
+  VARCHAR(512),0076 用逐字符相同的幂等 ALTER 抹平分叉。重放整链时两条都会执行,
+  幂等无害;教训是 schema 变更必须走迁移,禁止手工 ALTER 生产库,否则迁移链不再是
+  无损事实源。
+- trigger 表迁移立项纪律:`sys_trigger_definition` 已现同域三期追补形态
+  (0019 建表 → 0045 加 retry → 0050 加 EMAIL/7 个 imap 列并 drop-recreate
+  `ck_sys_trigger_def_type` → 0062 加 task_template 并 drop-recreate
+  `ck_sys_trigger_def_target`)。后续触发器新形态立项时按 spec 一次建全(ADR-004),
+  不再分批加列;CHECK 值域扩展沿用 0050 式 drop-recreate 模板。
 - 评测栈:`/tmp/km-fix` 下的启动脚本已被系统清掉(2026-12-08 核实);现役
   18010/18011 进程用手动方式重启到当前代码:旧进程 `ps eww <pid>` 导出环境
   (多行 PEM 会按行截断,JWT 密钥对直接 `openssl genpkey` 新生成,令牌自签自验
