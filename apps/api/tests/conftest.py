@@ -46,6 +46,11 @@ if TYPE_CHECKING:
 
 TEST_DB = "kongming_test"
 
+
+# TRUNCATE 清单:迁移创建的业务表(静态列出)。动态枚举 pg_tables 会把测试
+# fixture 自建的证物表(如 test_datasource_execute 的 public.pub_goods)一并清掉,
+# module 级 setup 数据在用例 body 前被误清(曾致 search_path 回退用例假红);
+# 清单漂移由 test_truncate_manifest_matches_migrations 校验,新增迁移漏登记时该测试红。
 TRUNCATED = (
     "control.snapshot",
     "control.command_receipt",
@@ -106,6 +111,25 @@ TRUNCATED = (
     "public.sys_agent_collab_run",
     "public.sys_agent_task_step",
     "public.sys_agent_task",
+    "public.sys_agent_collab_turn",
+    "public.sys_agent_graph_checkpoint",
+    "public.sys_agent_graph_confirm",
+    "public.sys_datasource_column_rule",
+    "public.sys_datasource_column_tag",
+    "public.sys_tool_domain_state",
+    "public.chat_turns",
+    "public.chat_turn_score",
+    "public.judge_run",
+    "public.judge_result",
+    "public.legacy_billing_plan",
+    "public.legacy_invoice",
+    "public.legacy_payment",
+    "public.legacy_quota_policy",
+    "public.skill_pack",
+    "public.skill_pack_binding",
+    "rag.document_chunk_entities",
+    "rag.document_links",
+    "rag.document_profiles",
     "public.tool_http_connectors",
 )
 
@@ -241,7 +265,7 @@ async def _drain_tasks() -> AsyncIterator[None]:
 
 @pytest.fixture(autouse=True)
 async def _clean(_migrated_db: None) -> AsyncIterator[None]:  # pyright: ignore[reportUnusedFunction]
-    """用例级隔离:TRUNCATE 全部身份/审计表 + Redis 库清空(pytest 按名发现)。"""
+    """用例级隔离:TRUNCATE 全部业务表(静态清单) + Redis 库清空(pytest 按名发现)。"""
     global last_subject
     last_subject = None
     async with get_sessionmaker()() as s:

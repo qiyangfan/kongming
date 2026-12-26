@@ -857,8 +857,6 @@ def test_end_call_idempotent_single_release_and_audit() -> None:
     """同一通话两次收口(挂断与通道断开竞态):准入只释放一次,审计只落一条。"""
     import anyio
 
-    from tests.test_voice_calls import FakeGateway, FakeTickets
-
     gate = FakeGate()
     sink = FakeOperLog()
     svc = VoiceService(
