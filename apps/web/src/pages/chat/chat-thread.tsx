@@ -102,7 +102,7 @@ function StreamingBlock({
   onResult: ChatThreadProps["onResult"];
   onError: ChatThreadProps["onError"];
   onTraceId: ChatThreadProps["onTraceId"];
-  onReplayFailed?: ChatThreadProps["onReplayFailed"] | undefined;
+  onReplayFailed?: ChatThreadProps["onReplayFailed"];
 }) {
   return (
     <>
