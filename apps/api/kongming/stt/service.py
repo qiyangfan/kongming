@@ -11,7 +11,8 @@ from kongming.stt.ports import EngineUnavailable, WhisperEngine
 
 log = logging.getLogger(__name__)
 
-_MAX_AUDIO_BYTES = 15 * 1024 * 1024  # 15MB(浏览器 MediaRecorder 1min webm 远小于此)
+# 15MB(浏览器 MediaRecorder 1min webm 远小于此);路由层流式闸共用此单源
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
 
 class AudioTooLarge(Exception):
@@ -25,8 +26,8 @@ class SttService:
     async def transcribe(self, audio: bytes) -> str:
         if len(audio) == 0:
             raise EngineUnavailable("空音频")
-        if len(audio) > _MAX_AUDIO_BYTES:
-            raise AudioTooLarge(f"音频超 {_MAX_AUDIO_BYTES // 1024 // 1024}MB 上限")
+        if len(audio) > MAX_AUDIO_BYTES:
+            raise AudioTooLarge(f"音频超 {MAX_AUDIO_BYTES // 1024 // 1024}MB 上限")
         try:
             text = await self._engine.transcribe(audio)
         except EngineUnavailable:

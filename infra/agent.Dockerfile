@@ -10,8 +10,10 @@ RUN apt-get update \
        build-essential ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+# rustup 安装脚本无版本化 URL,钉 toolchain 版本保证构建可复现;
+# 升级需同步改 api.Dockerfile(与本文件保持同版)
 RUN curl -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
-    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain stable \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.85.0 \
     && rm -f /tmp/rustup-init.sh \
     && chmod -R a+w /usr/local/rustup /usr/local/cargo
 ENV PATH="/usr/local/cargo/bin:${PATH}"

@@ -21,6 +21,9 @@ coverage.xml
 *.pem
 contracts/openapi.json.tmp
 
+# 共享 env 栈的 redis-server 从仓库根启动时,SAVE 落盘的快照(误入仓库根)
+dump.rdb
+
 # editor/OS
 .idea/
 .vscode/
@@ -36,8 +39,9 @@ apps/web/.voice-test.vite.config.mjs
 .example-data/
 
 # 审计归档产物(015:含真实 user_id/action/ip 审计数据,目录随 audit_archive_dir 配置;
-# 进程 CWD=apps/api,故规则锚 apps/api/var/)
+# 缺省为相对路径,落点随进程 CWD 变化:CWD=apps/api 落 apps/api/var/,仓库根起进程落根 var/,两处都锚)
 apps/api/var/
+/var/
 
 # 评估器上次运行 prompt 指纹(073:本地跨次可比性记录,非入库基线)
 apps/api/evals/.baseline_fingerprint

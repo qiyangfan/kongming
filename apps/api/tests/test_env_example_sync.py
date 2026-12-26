@@ -26,6 +26,8 @@ EXTERNAL_OK = {
     "KM_API_HOST_PORT",
     "KM_AGENT_HOST_PORT",
     "KM_REDIS_HOST_PORT",
+    "KM_PG_HOST_PORT",
+    "KM_REDIS_PASSWORD",
 }
 
 _ASSIGNMENT = re.compile(r"^\s*#?\s*(KM_[A-Z0-9_]+)=", re.M)

@@ -3,12 +3,14 @@ name: kongming
 services:
   postgres:
     image: pgvector/pgvector:pg18  # 与本地开发环境使用相同的 PostgreSQL 主版本。
+    restart: unless-stopped
     environment:
       POSTGRES_DB: kongming
       POSTGRES_USER: kongming
       POSTGRES_PASSWORD: ${KM_DB_PASSWORD:?KM_DB_PASSWORD required}
     ports:
-      - "5432:5432"
+      # 只绑本机回环:容器化 pg 不应对外网暴露(数据面单点)
+      - "127.0.0.1:${KM_PG_HOST_PORT:-5432}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./pg-init:/docker-entrypoint-initdb.d:ro
@@ -20,9 +22,11 @@ services:
   redis:
     image: redis:8-alpine
     restart: unless-stopped
+    # 回环外一律要求密码(缺变量拒启,与 compose 强校验口径一致)
+    command: ["redis-server", "--requirepass", "${KM_REDIS_PASSWORD:?KM_REDIS_PASSWORD required}"]
     ports:
       # 主机端口可配:本机 podman-machine gvproxy 常占 6379,缺省 6380 避撞
-      - "${KM_REDIS_HOST_PORT:-6380}:6379"
+      - "127.0.0.1:${KM_REDIS_HOST_PORT:-6380}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -33,9 +37,9 @@ services:
       context: ..
       dockerfile: infra/api.Dockerfile
     environment:
-      KM_ENVIRONMENT: dev
+      KM_ENVIRONMENT: ${KM_ENVIRONMENT:-dev}
       KM_DATABASE_URL: postgresql+asyncpg://kongming:${KM_DB_PASSWORD}@postgres:5432/kongming
-      KM_REDIS_URL: redis://redis:6379/0
+      KM_REDIS_URL: redis://:${KM_REDIS_PASSWORD:?KM_REDIS_PASSWORD required}@redis:6379/0
       KM_INTERNAL_TOKEN: ${KM_INTERNAL_TOKEN:?KM_INTERNAL_TOKEN required}
       # 容器间通过服务名访问；localhost 会指向当前容器。
       KM_AGENT_BASE_URL: http://agent:8001
@@ -52,6 +56,11 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
+    # trigger 调度器为单进程假设(scheduler.py):到期扫描无 DB 级占位,
+    # 不得对 api 服务扩多副本;扩容前须先加 FOR UPDATE SKIP LOCKED 互斥。
+    deploy:
+      mode: replicated
+      replicas: 1
 
   agent:
     build:
