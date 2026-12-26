@@ -16,9 +16,17 @@ VERDICT_ERROR: Final = "ERROR"
 DEFAULT_DATASOURCE_KEY: Final = "default"
 DEFAULT_TENANT_KEY: Final = "default"
 
-# 终态分类(end_reason 取值域;比较一律引常量,防字面串漂移)
+# 终态分类(end_reason 取值域;比较一律引常量,防字面串漂移)。
+# 三键协议:终态要么带 END_* 常量,要么带空串——空串=清空终态标记继续重试
+# (graph/nodes.py summarize 前的重置);消费方(build.py 短路路由、diagnostics
+# 失败归因)只识别 END_NO_DATA/END_BLOCKED/END_RETRY_EXHAUSTED(预算耗尽,
+# 自救重试上限打满,由路由收束为失败终态),其余取值视为未终态。
+# 新增早退场景必须复用三键之一表达终态,不得另造 end_reason 字面值——
+# 消费方按白名单识别,新字面值会被当作未终态放行,短路路由失效。
 END_NO_DATA = "no_data"
 END_BLOCKED = "blocked"
+# 预算耗尽(selfheal 重试上限打满)——无常量前以字面值散落,收编防漂移
+END_RETRY_EXHAUSTED = "retry_exhausted"
 
 # 意图路由取值域(nodes/streams 共引,避免 streams→nodes 反向依赖成环)。
 # chitchat 为兜底态:完全不携带取数意图的输入由语义判定收口
@@ -79,7 +87,7 @@ class AgentState(TypedDict, total=False):
     stats: NotRequired[dict[str, object]]
     compute_values: NotRequired[list[float]]  # 本轮计算工具返回值(可信数值源)
     compute_slots: NotRequired[dict[str, float]]  # 计算工具具名结果(calc.* 槽位)
-    end_reason: NotRequired[str]  # 终态分类(blocked 等)
+    end_reason: NotRequired[str]  # 终态分类(取值域见 END_* 常量;空串=清除继续重试)
     memory_hint: NotRequired[str]  # 召回的用户已知信息段(控制面注入)
     history_summary: NotRequired[str]  # 更早轮次概要(控制面后端补全注入)
     relations_hint: NotRequired[str]  # 召回集合内 JOIN path 段

@@ -1,14 +1,6 @@
 /* 部门页的编辑/新建对话框与删除确认对话框。 */
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { Button } from "@kongming/ui/button";
 import {
   Dialog,
@@ -124,24 +116,14 @@ interface DeleteDeptDialogProps {
 /** 删除部门确认:成功才关,失败保持开启展示上方错误(Radix Action 点击即关)。 */
 export function DeleteDeptDialog(props: DeleteDeptDialogProps) {
   return (
-    <AlertDialog open={props.deleting !== null} onOpenChange={(open) => !open && props.onClose()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除部门 {props.deleting?.dept_name}?</AlertDialogTitle>
-          <AlertDialogDescription>仍有子部门或有账号在使用的部门无法删除。</AlertDialogDescription>
-        </AlertDialogHeader>
-        {props.error && (
-          <p className="text-destructive text-sm" role="alert">
-            {props.error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <Button variant="destructive" onClick={props.onConfirm} disabled={props.pending}>
-            {props.pending ? "删除中…" : "删除"}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      open={props.deleting !== null}
+      onOpenChange={(open) => !open && props.onClose()}
+      title={<>删除部门 {props.deleting?.dept_name}?</>}
+      description="仍有子部门或有账号在使用的部门无法删除。"
+      error={props.error}
+      pending={props.pending}
+      onConfirm={props.onConfirm}
+    />
   );
 }

@@ -1,9 +1,9 @@
 /* 知识库列表:筛选栏、DataView 列定义与分页。 */
 
 import { Badge } from "@kongming/ui/badge";
-import { Button } from "@kongming/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kongming/ui/select";
 import { DataView } from "@kongming/ui/data-view";
+import { Pagination } from "@kongming/ui/pagination";
 import { formatDateTime } from "@kongming/api-client/datetime";
 import type { DatasourceOptionOut } from "@kongming/api-client/datasource-api";
 import type { KnowledgeItemOut, TeamScope } from "@kongming/api-client/rag-api";
@@ -93,27 +93,11 @@ function RagFilters(props: RagTableProps) {
 
 function RagPager(props: Pick<RagTableProps, "page" | "totalPages" | "onPageChange">) {
   return (
-    <div className="flex items-center justify-end gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={props.page <= 1}
-        onClick={() => props.onPageChange(props.page - 1)}
-      >
-        上一页
-      </Button>
-      <span className="text-sm text-muted-foreground">
-        {props.page}/{props.totalPages}
-      </span>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={props.page >= props.totalPages}
-        onClick={() => props.onPageChange(props.page + 1)}
-      >
-        下一页
-      </Button>
-    </div>
+    <Pagination
+      page={props.page}
+      pageCount={props.totalPages}
+      onPageChange={props.onPageChange}
+    />
   );
 }
 

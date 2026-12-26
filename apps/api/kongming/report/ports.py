@@ -44,15 +44,12 @@ class ReportRepo(Protocol):
         """终态落库(单事务):仅当行仍处于 GENERATING 才生效(删除竞态守卫);
         version 非 None 时同事务写版本与章节树。"""
 
-    async def claim_next_version(
-        self, *, report_id: str, tenant_id: str, user_id: str, expected_version: int
-    ) -> int | None: ...
-
     async def cas_version(
         self, *, report_id: str, tenant_id: str, user_id: str, expected_version: int
     ) -> int | None:
-        """乐观锁:仅当当前版本=expected 且状态可编辑时推进到 expected+1,
-        返回新版本号;不匹配/不可编辑返回 None(冲突,不静默覆盖)。"""
+        """原子申领下一版本号(编辑与刷新共用):仅当当前版本=expected
+        且状态可编辑时推进到 expected+1,返回新版本号;不匹配/不可编辑
+        返回 None(冲突,不静默覆盖)。"""
 
     async def rename(self, *, report_id: str, tenant_id: str, user_id: str, title: str) -> None: ...
 

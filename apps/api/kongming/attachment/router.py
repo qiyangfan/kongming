@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.attachment import service
 from kongming.auth.deps import CurrentUser, require_perm
+from kongming.auth.repository import SqlOperLogRepo
 from kongming.db import get_session
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ async def upload_attachment(
             filename=file.filename,
             user_id=user.user_id,
             tenant_key=x_tenant_id,
+            oper=SqlOperLogRepo(session),
         )
     except service.AttachmentTooLarge:
         raise HTTPException(status_code=400, detail="ATTACHMENT_TOO_LARGE") from None

@@ -2,6 +2,7 @@
 
 import type { UseMutationResult } from "@tanstack/react-query";
 
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -123,37 +124,22 @@ export function RagDeleteDialog({
   remove: UseMutationResult<void, Error, string>;
 }) {
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={target !== null}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除知识条目?</AlertDialogTitle>
-          <AlertDialogDescription>
-            将删除表 {target?.schema_name}.{target?.table_name} 的知识条目, 删除后 AI
-            问答不再引用;此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {remove.isError && (
-          <p className="text-sm text-destructive" role="alert">
-            {errText(remove.error)}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <Button
-            variant="destructive"
-            disabled={remove.isPending}
-            onClick={() => target && remove.mutate(target.id)}
-          >
-            {remove.isPending ? "删除中…" : "删除"}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title="删除知识条目?"
+      description={
+        <>
+          将删除表 {target?.schema_name}.{target?.table_name} 的知识条目, 删除后 AI
+          问答不再引用;此操作不可恢复。
+        </>
+      }
+      error={remove.isError ? errText(remove.error) : ""}
+      pending={remove.isPending}
+      onConfirm={() => target && remove.mutate(target.id)}
+    />
   );
 }
 

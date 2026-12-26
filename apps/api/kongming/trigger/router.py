@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
+from kongming.background import spawn_background
 from kongming.db import get_session, get_sessionmaker
 from kongming.tenant_http import require_tenant_id
 from kongming.trigger.definition import TriggerDraft
@@ -32,6 +33,7 @@ from kongming.trigger.service import (
     TriggerValidationError,
     WebhookRejected,
 )
+from kongming.tz import ASIA_SHANGHAI
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ async def cron_preview(
     """接下来 3 次触发时刻(单次看不出日历跳跃类缺陷);
     非法表达式 400 附原文案——与创建期校验同口径,禁第二套 cron 语义。"""
     try:
-        fire = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))  # Asia/Shanghai(与服务层同钟)
+        fire = dt.datetime.now(ASIA_SHANGHAI)
         fires: list[str] = []
         for _i in range(3):
             fire = next_fire(expr, fire)
@@ -275,7 +277,6 @@ async def webhook_inbound(
     x_github_event: Annotated[str | None, Header()] = None,
     x_hub_signature_256: Annotated[str | None, Header()] = None,
 ) -> JSONResponse:
-    import asyncio
 
     # Content-Length 预检(超限不读 body 进内存)
     declared = request.headers.get("content-length")
@@ -302,7 +303,7 @@ async def webhook_inbound(
             inputs = svc.normalize_inputs(row=row, body=body, event_header=x_github_event or "")
         except WebhookRejected:
             return JSONResponse(status_code=401, content={"detail": "REJECTED"})
-        task = asyncio.create_task(_fire_background(dict(row), inputs))
+        task = spawn_background(_fire_background(dict(row), inputs))
         task.add_done_callback(lambda _t: None)
     return JSONResponse(status_code=202, content={"accepted": True})
 

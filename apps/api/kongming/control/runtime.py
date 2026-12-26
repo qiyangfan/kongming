@@ -231,12 +231,13 @@ class ControlRuntime:
         from kongming.guardrail.policy_scope import install_policy_scope
 
         install_policy_scope(None)
-        if not self._tasks:
-            return
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks = []
+        if self._tasks:
+            for task in self._tasks:
+                task.cancel()
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+            self._tasks = []
+        if self._client is not None:
+            await self._client.aclose()
 
     async def _snapshot_loop(self) -> None:
         while True:

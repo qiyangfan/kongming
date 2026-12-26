@@ -51,14 +51,24 @@ class ControlPlaneClient:
         self._tenant_keys = tenant_key_resolver
         self._transport = transport
         self._timeout = timeout_sec
+        self._http_client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=self._base,
-            timeout=self._timeout,
-            transport=self._transport,
-            trust_env=False,
-        )
+        # 懒创建并复用同一连接池,避免每请求新建客户端;关闭统一走 aclose()
+        if self._http_client is None:
+            self._http_client = httpx.AsyncClient(
+                base_url=self._base,
+                timeout=self._timeout,
+                transport=self._transport,
+                trust_env=False,
+            )
+        return self._http_client
+
+    async def aclose(self) -> None:
+        """释放底层 HTTP 连接池;重复调用幂等。"""
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
 
     async def _headers(self) -> dict[str, str]:
         token = await self._tokens.token()
@@ -102,8 +112,8 @@ class ControlPlaneClient:
         if etag:
             headers["If-None-Match"] = etag
         try:
-            async with self._http() as http:
-                resp = await http.get(_SNAPSHOT_PATH, headers=headers)
+            http = self._http()
+            resp = await http.get(_SNAPSHOT_PATH, headers=headers)
         except httpx.HTTPError as e:
             raise ControlUnavailable("控制快照拉取失败") from e
         if resp.status_code == 304:
@@ -250,8 +260,8 @@ class ControlPlaneClient:
         headers = await self._headers()
         headers["Content-Type"] = "application/json"
         try:
-            async with self._http() as http:
-                resp = await http.post(path, json=payload, headers=headers)
+            http = self._http()
+            resp = await http.post(path, json=payload, headers=headers)
         except httpx.HTTPError as e:
             raise ControlUnavailable(f"控制面{action}失败") from e
         # 终态重复回执返回 409;本地已终态,按幂等成功处理

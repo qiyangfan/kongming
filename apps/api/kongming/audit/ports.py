@@ -4,6 +4,7 @@ AuditRepo 镜像 AuditRepository 公开方法 + commit/rollback;
 service 仅持本端口,不触碰 session(chat/feedback 同一反转范式)。
 """
 
+from datetime import datetime
 from typing import Protocol
 
 
@@ -22,8 +23,8 @@ class AuditRepo(Protocol):
         user_id: str | None,
         tenant_id: str | None,
         verdict: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:
@@ -40,8 +41,8 @@ class AuditRepo(Protocol):
         vis_user_id: str | None,
         action: str | None,
         user_id: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:

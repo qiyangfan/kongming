@@ -10,6 +10,8 @@ from anthropic import APIError, AsyncAnthropic
 from openai import APIError as OpenAIAPIError
 from openai import AsyncOpenAI
 
+from kongming_agent.llm_json import json_object as _json_object_or_none
+
 log = logging.getLogger(__name__)
 
 # 协议常量(取值域单源在 settings.VALID_PROTOCOLS;此处语义化别名供分支判定)
@@ -81,17 +83,6 @@ class ProtocolReply:
     content: str | None = None
     tool_calls: list[LlmToolCall] = field(default_factory=list[LlmToolCall])
     usage: ProtocolUsage | None = None
-
-
-def _json_object_or_none(raw: str) -> dict[str, object] | None:
-    """arguments JSON 文本 → dict;空串视空参 {};标量/数组/畸形 → None(喂回自纠)。"""
-    try:
-        parsed: object = json.loads(raw) if raw.strip() else {}
-        if not isinstance(parsed, dict):
-            return None
-        return cast("dict[str, object]", parsed)
-    except json.JSONDecodeError:
-        return None
 
 
 # ── anthropic Messages 翻译(canonical → 请求 kwargs / 应答 → ProtocolReply) ──

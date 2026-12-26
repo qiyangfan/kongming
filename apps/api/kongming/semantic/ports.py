@@ -8,9 +8,8 @@ from kongming.semantic.models import CallerScope
 class FkIntrospector(Protocol):
     """外键扫描端口：默认数据源使用控制面会话，动态数据源使用只读连接。"""
 
-    async def fetch_fk_pairs(
-        self, *, schemas: list[str]
-    ) -> list[dict[str, Any]]:  # [{source_table, target_table, left_col, right_col}]
+    async def fetch_fk_pairs(self) -> list[dict[str, Any]]:
+        # 命中形如 [{source_table, target_table, left_col, right_col}]
         ...
 
 

@@ -105,7 +105,7 @@ def test_question_beats_assets() -> None:
 
 
 def test_zero_hit_schema_hint_is_sentinel_shape() -> None:
-    """零命中 → 表集合为空 → format_schema_hint 无内容(调用方走 _EMPTY_HINT
+    """零命中 → 表集合为空 → format_schema_hint 无内容(调用方走 EMPTY_HINT
     哨兵路径,不注入硬凑表集合)。"""
     from kongming_agent.graph.nodes import format_schema_hint
 
@@ -167,8 +167,8 @@ def test_question_keywords_cjk_and_latin() -> None:
 async def test_retrieve_fallback_emits_prune_trace(monkeypatch: pytest.MonkeyPatch) -> None:
     """入选依据与被裁表数随 trace 事件下发(可解释,非黑盒)。"""
     from kongming_agent import deps
-    from kongming_agent.graph import nodes as nodes_mod
     from kongming_agent.graph.nodes import retrieve
+    from kongming_agent.graph.nodes import retrieve_node as nodes_mod
 
     events: list[tuple[str, dict[str, object]]] = []
 

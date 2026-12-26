@@ -13,7 +13,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from kongming_agent.schemagraph import SchemaGraph, TableKey
+from kongming_agent.schemagraph import SchemaGraph, TableKey, mentioned_in_question
+from kongming_agent.sqlquery import column_key
 
 CATEGORY_JOIN_KEY = "JOIN_KEY_MISMATCH"
 CATEGORY_SORT_KEYS = "SORT_KEYS_MISSING"
@@ -50,8 +51,8 @@ def join_key_violations(facts: _Facts) -> list[tuple[str, str]]:
             left, right = eq.this, eq.expression
             if not isinstance(left, exp.Column) or not isinstance(right, exp.Column):
                 continue
-            left_key = _column_key(left, facts.aliases)
-            right_key = _column_key(right, facts.aliases)
+            left_key = column_key(left, facts.aliases)
+            right_key = column_key(right, facts.aliases)
             if left_key is None or right_key is None or left_key == right_key:
                 continue
             if left.name.lower() == right.name.lower():
@@ -150,19 +151,9 @@ def option_label(label: str) -> str:
     return f" {label}" if label.isascii() else label
 
 
-def mentioned_in_question(question: str, table: object) -> bool:
-    """问句是否直接点名表名或表说明(归属规则据此放行合法维度)。"""
-    text = question.lower()
-    for attr in ("table_name", "comment"):
-        value = str(getattr(table, attr, "") or "").strip().lower()
-        if len(value) >= 2 and value in text:
-            return True
-    return False
-
-
-def _column_key(column: exp.Column, aliases: dict[str, TableKey | None]) -> TableKey | None:
-    """限定列 → 表键;未限定列不参与本规则(歧义时不猜)。"""
-    return aliases.get(column.table) if column.table else None
+# mentioned_in_question 单源在 schemagraph(与 sqlquery 互不依赖,避免环);
+# 此处 re-export 维持既有导入面(sqlsemantic 等顶层从此导入)。
+__all__ = ["mentioned_in_question", "option_label"]
 
 
 def _id_vs_descriptor(left: str, right: str) -> bool:

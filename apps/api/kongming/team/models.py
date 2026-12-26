@@ -24,8 +24,8 @@ class TeamNotFound(TeamError):
     """404(不存在/跨租户/非成员——同形)。"""
 
 
-class TeamForbidden(TeamError):
-    """403(成员但角色不足)。"""
+class TeamForbiddenError(TeamError):
+    """403(成员但角色不足/末位 OWNER 保护/目标团队非 OWNER)。"""
 
 
 def visible(*, team_id: str | None, creator_id: str, user_id: str, member_role: str | None) -> bool:

@@ -49,25 +49,30 @@ async def _probe_filter_type(
     tenant_schemas: list[str],
     sql: str,
     guarded: "Guarded | None",
-) -> str | None:
-    """探测过滤目标列类型(uuid 等);主表不可定位时记降级告警并返回 None。"""
+) -> tuple[str | None, str | None]:
+    """探测过滤目标列类型(uuid 等);返回 (data_type, 降级原因)。
+
+    data_type 非 None 时 reason 为 None;data_type 为 None 时 reason 区分两种
+    降级来源——主表不可定位 / 目标表缺过滤列——告警与审计按真实原因落。"""
     # 列探测(DEPT 系与 CUSTOM 探 dept_id,SELF 探 create_by)
     dept_family = scope in ("DEPT", "DEPT_AND_BELOW", "CUSTOM")
     target_column = COL_DEPT_ID if dept_family else COL_CREATE_BY
     ref = guarded.main_table_ref() if guarded is not None else rewrite.extract_main_table_ref(sql)
     if ref is None:
-        log.warning(
-            "data_scope=%s: 无法提取主表名(UNION/子查询 FROM),降级为不过滤 (user_id=%s)",
-            scope,
-            user_id,
-        )
-        return None
+        reason = "无法提取主表名(UNION/子查询 FROM),降级为不过滤"
+        log.warning("data_scope=%s: %s (user_id=%s)", scope, reason, user_id)
+        return None, reason
     table, explicit_schema = ref
     # 显式 schema 限定的表只探该 schema(防跨 schema 同名表不同列集的误判)
     probe_schemas = [explicit_schema] if explicit_schema else tenant_schemas
-    return await probe_column_type(
+    data_type = await probe_column_type(
         biz_conn, schemas=probe_schemas, table=table, column=target_column
     )
+    if data_type is None:
+        reason = f"目标表无 {target_column} 列,降级为不过滤"
+        log.warning("data_scope=%s: %s (user_id=%s)", scope, reason, user_id)
+        return None, reason
+    return data_type, None
 
 
 async def _load_scope(session: AsyncSession, user_id: str) -> tuple[str, str | None]:
@@ -118,7 +123,7 @@ async def apply(
     # 列探测(DEPT 系与 CUSTOM 探 dept_id,SELF 探 create_by)
     data_type: str | None = None
     if scope in ("DEPT", "DEPT_AND_BELOW", "CUSTOM", "SELF"):
-        data_type = await _probe_filter_type(
+        data_type, probe_reason = await _probe_filter_type(
             biz_conn,
             scope,
             user_id=user_id,
@@ -127,8 +132,9 @@ async def apply(
             guarded=guarded,
         )
         if data_type is None:
-            warn = f"data_scope={scope}: 无法提取主表名(UNION/子查询 FROM),降级为不过滤"
-            return AppliedSQL(sql=sql, warning=warn)
+            # 主表不可定位或列缺失:按探测实际原因降级告警并返回
+            # (列缺失的 SKIP 语义与 service.resolve 一致,此处提前收敛省去后续解析)
+            return AppliedSQL(sql=sql, warning=probe_reason)
 
     flt = service.resolve(ctx, column_exists=data_type is not None)
     if flt.type is FilterType.UNSUPPORTED:

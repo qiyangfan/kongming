@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +33,6 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/system/semantic", tags=["semantic"])
 
-_PG_NAME = r"^[a-zA-Z_][a-zA-Z0-9_]*$"  # PG 标识符(表名段)
 # 手工关系表引用须两段限定名(schema.table)——知识条目与内省关系恒两段,
 # 单段在存在性闸下必拒(静默死配置),语法层即拒语义更准(422 早失败于 400)
 _TABLE_REF = r"^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*$"
@@ -63,19 +61,9 @@ async def _assert_datasource_usable(
     default 恒可用(平台配置)。"""
     if datasource_key == DEFAULT_DATASOURCE_KEY:
         return
-    row = (
-        (
-            await session.execute(
-                text(
-                    "SELECT status, tenant_id FROM public.sys_datasource WHERE datasource_key = :k"
-                ),
-                {"k": datasource_key},
-            )
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if row is None or row["status"] != "ACTIVE" or str(row["tenant_id"]) != tenant_id:
+    if not await SqlSemanticRepo(session).datasource_usable(
+        tenant_id=tenant_id, datasource_key=datasource_key
+    ):
         raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
 
 
@@ -138,8 +126,8 @@ class _DefaultIntrospector:
         self._s = session
         self._schemas = [f"tenant_{tenant_key}", "public"]
 
-    async def fetch_fk_pairs(self, *, schemas: list[str]) -> list[dict[str, object]]:
-        del schemas
+    async def fetch_fk_pairs(self) -> list[dict[str, object]]:
+        # 扫描范围绑定构造时注入的 schema 集:调用方不得越出数据域
         return await fetch_fk_pairs(self._s, schemas=self._schemas)
 
 
@@ -160,7 +148,8 @@ async def introspect_relations(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> IntrospectOut:
     tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    await _assert_datasource_usable(session, tenant_id=tid, datasource_key=req.datasource_key)
+    # 存在+启用+归属判定:default 恒过(平台配置);非 default 由
+    # resolve_for_read 同形校验,前置重复查询省略
     svc = SemanticService(SqlSemanticRepo(session), recall_ctx_evictor=_recall_ctx_evictor())
     if req.datasource_key == DEFAULT_DATASOURCE_KEY:
         # schema 集按解析出的租户反查(不直接用请求头,防无头时错配);委托租户单源
@@ -311,17 +300,7 @@ async def upsert_metric(
     if req.visible_scope == "DEPT" and req.dept_id is not None:
         # 归属部门存在性+同租户校验(键级校验在模型,租户匹配在端点——
         # 防跨租户 dept_id 借写)。部门停用不拒(同口径:启停是呈现标志)。
-        row = (
-            (
-                await session.execute(
-                    text("SELECT tenant_id FROM public.sys_dept WHERE id = :d"),
-                    {"d": str(req.dept_id)},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None or str(row["tenant_id"]) != tid:
+        if not await SqlSemanticRepo(session).dept_belongs(dept_id=str(req.dept_id), tenant_id=tid):
             raise HTTPException(status_code=400, detail="DEPT_INVALID") from None
         dept_id = str(req.dept_id)
     row_id = await SqlSemanticRepo(session).upsert_metric(

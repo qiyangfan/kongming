@@ -1,6 +1,7 @@
 """skillpack 仓储:skill_pack / skill_pack_binding SQL(租户双过滤)。
 
-零框架纪律:本模块只依赖 sqlalchemy text/session。
+零框架纪律:本模块只依赖 sqlalchemy text/session;IntegrityError 在
+此翻译为域异常 PackExistsError,上层不感知实现层异常类型。
 """
 
 from __future__ import annotations
@@ -9,9 +10,11 @@ import json
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import uuid7
+from kongming.skillpack.ports import PackExistsError
 
 
 class SqlSkillPackRepo:
@@ -32,22 +35,26 @@ class SqlSkillPackRepo:
         content: dict[str, Any],
     ) -> str:
         pid = str(uuid7())
-        await self._s.execute(
-            text(
-                "INSERT INTO public.skill_pack"
-                " (id, tenant_id, pack_key, name, version, description, content, status)"
-                " VALUES (:i, :t, :k, :n, :v, :d, CAST(:c AS jsonb), 'ACTIVE')"
-            ),
-            {
-                "i": pid,
-                "t": tenant_id,
-                "k": pack_key,
-                "n": name,
-                "v": version,
-                "d": description,
-                "c": json.dumps(content, ensure_ascii=False),
-            },
-        )
+        try:
+            await self._s.execute(
+                text(
+                    "INSERT INTO public.skill_pack"
+                    " (id, tenant_id, pack_key, name, version, description, content, status)"
+                    " VALUES (:i, :t, :k, :n, :v, :d, CAST(:c AS jsonb), 'ACTIVE')"
+                ),
+                {
+                    "i": pid,
+                    "t": tenant_id,
+                    "k": pack_key,
+                    "n": name,
+                    "v": version,
+                    "d": description,
+                    "c": json.dumps(content, ensure_ascii=False),
+                },
+            )
+        except IntegrityError as e:
+            # (tenant_id, pack_key, version) 唯一约束冲突 → 域异常
+            raise PackExistsError("pack_key+version 已存在") from e
         return pid
 
     async def get_pack(self, *, pack_id: str, tenant_id: str) -> dict[str, Any] | None:

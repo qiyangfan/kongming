@@ -5,10 +5,13 @@
 不依赖通用机制对审计表列做推断。
 """
 
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from kongming.datascope.repository import SqlDataScopeRepo
 
 
 class AuditRepository:
@@ -16,19 +19,8 @@ class AuditRepository:
         self._s = session
 
     async def user_has_scope_all(self, *, user_id: str) -> bool:
-        v = (
-            await self._s.execute(
-                text(
-                    # 未启用角色的 data_scope 不兑现(与 datascope.user_role_scopes 同闸):
-                    # 停用角色即失去 ALL,不得留作可见面放宽的暗道
-                    "SELECT bool_or(r.data_scope = 'ALL') FROM public.sys_role r"
-                    " JOIN public.sys_user_role ur ON ur.role_id = r.id"
-                    " WHERE ur.user_id = :u AND r.status = 'ACTIVE'"
-                ),
-                {"u": user_id},
-            )
-        ).scalar_one_or_none()
-        return bool(v)
+        """单源判定,见 SqlDataScopeRepo.user_has_scope_all。"""
+        return await SqlDataScopeRepo(self._s).user_has_scope_all(user_id=user_id)
 
     # ============ SQL 审计 ============
 
@@ -77,8 +69,8 @@ class AuditRepository:
         user_id: str | None,
         tenant_id: str | None,
         verdict: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:
@@ -149,8 +141,8 @@ class AuditRepository:
         vis_user_id: str | None,
         action: str | None,
         user_id: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:

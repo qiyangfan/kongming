@@ -1,6 +1,6 @@
 """-doc-answer-citations api 面测试:键派生恒定/异构/改名稳定(控制面纯函数)。"""
 
-from kongming.rag.documents_service import derive_citation_key
+from kongming.rag.documents_ingest import derive_citation_key
 
 
 def test_same_parent_constant() -> None:

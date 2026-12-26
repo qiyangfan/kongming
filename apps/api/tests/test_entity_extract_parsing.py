@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from kongming.rag.chunker import chunk_document
-from kongming.rag.documents_service import _collect_all_entity_rows, _group_parent_children
+from kongming.rag.documents_ingest import _collect_all_entity_rows, _group_parent_children
 from kongming.rag.entity_extract import EntityExtractError, _json_dict
 
 

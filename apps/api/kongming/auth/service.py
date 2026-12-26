@@ -86,10 +86,20 @@ class AuthService:
             extra["abs_exp"] = int(abs_exp)
         return extra
 
-    async def _issue_pair(self, user: User) -> TokenPair:
-        fid = uuid7().hex
+    async def _issue_pair(
+        self, user: User, *, fid: str | None = None, abs_exp: int | None = None
+    ) -> TokenPair:
+        """签发令牌对(联邦回调与 refresh 轮换共用同一签发体)。
+
+        fid/abs_exp 缺省=全新会话:生成新 fid 并按配置计算绝对上限;
+        refresh 轮换必须透传既有 fid 与 abs_exp,绝不顺延绝对上限。
+        """
+        new_session = fid is None
+        if fid is None:
+            fid = uuid7().hex
         jti = uuid7().hex
-        abs_exp = int(time.time()) + self._absolute_ttl if self._absolute_ttl is not None else None
+        if new_session and abs_exp is None and self._absolute_ttl is not None:
+            abs_exp = int(time.time()) + self._absolute_ttl
         access = tokens.issue(user.id, "access", ttl_sec=self._access_ttl)
         refresh = tokens.issue(
             user.id,
@@ -134,16 +144,7 @@ class AuthService:
                 await self._families.revoke_family(tomb, self._refresh_ttl)
             raise TokenInvalid("refresh token 无效或已失效")
 
-        new_jti = uuid7().hex
-        access = tokens.issue(user.id, "access", ttl_sec=self._access_ttl)
-        refresh = tokens.issue(
-            user.id,
-            "refresh",
-            extra=self._refresh_extra(fid, new_jti, abs_exp),
-            ttl_sec=self._refresh_ttl,
-        )
-        await self._families.issue(user.id, fid, new_jti, self._refresh_ttl)
-        return TokenPair(access, refresh)
+        return await self._issue_pair(user, fid=fid, abs_exp=abs_exp)
 
     async def logout_sso(self, refresh_token: str) -> str | None:
         """撤销本地 refresh 家族并返回Keycloak end_session 地址;无可用端点时 None。"""

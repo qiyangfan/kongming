@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from kongming.sqlfw import firewall, guard
+from kongming.sqlfw import guard
 
 
 def _report(verdict: str, *, code: str | None = None, reason: str = "") -> dict[str, Any]:
@@ -68,7 +68,7 @@ def test_primary_maps_v2_block_report_to_firewall_verdict() -> None:
     )
     guard.configure("primary", engine=engine)
 
-    verdict = firewall.check("SELECT * FROM customer")
+    verdict = guard.check("SELECT * FROM customer")
 
     assert not verdict.passed
     assert verdict.reason == "BLOCKED_ROOT: delete"
@@ -79,7 +79,7 @@ def test_shadow_mode_keeps_builtin_authoritative_for_v2_reports() -> None:
     engine = _FakeLiannu(reports=[_report("BLOCKED", code="BLOCKED_ROOT", reason="blocked")])
     guard.configure("shadow", engine=engine)
 
-    verdict = firewall.check("SELECT * FROM customer")
+    verdict = guard.check("SELECT * FROM customer")
 
     assert verdict.passed
     assert engine.checked
@@ -90,8 +90,8 @@ def test_general_firewall_keeps_reserved_objects_as_a_separate_check() -> None:
     engine = _FakeLiannu(reports=[_report("PASS"), _report("PASS")])
     guard.configure("primary", engine=engine)
 
-    assert firewall.check("SELECT * FROM user_prefs").passed
-    reserved = firewall.check_reserved_tables("SELECT * FROM user_prefs")
+    assert guard.check("SELECT * FROM user_prefs").passed
+    reserved = guard.check_reserved_tables("SELECT * FROM user_prefs")
 
     assert not reserved.passed
     assert reserved.reason is not None

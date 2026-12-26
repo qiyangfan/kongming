@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
 from kongming.config import get_settings
+from kongming.rag.documents_ingest import build_profile_payload
 from kongming.rag.documents_linker import (
     ProfileAlias,
     ProfileHit,
@@ -18,7 +19,6 @@ from kongming.rag.documents_linker import (
     select_links,
     title_aliases,
 )
-from kongming.rag.documents_service import build_profile_payload
 from tests.test_toolcall import _login
 
 DOC = """# Service
@@ -355,7 +355,7 @@ async def test_internal_retrieve_and_probe_return_plan(
 
 
 async def test_profile_backfill_failure_skipped() -> None:
-    from kongming.rag.documents_service import build_document_profile_from_repo
+    from kongming.rag.documents_ingest import build_document_profile_from_repo
 
     calls: list[str] = []
 

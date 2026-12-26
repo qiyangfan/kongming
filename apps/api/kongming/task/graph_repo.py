@@ -6,18 +6,13 @@
 SQL 形态与 SqlTaskRepo 同款(text + CAS/谓词返回,原生 uuid 绑定)。
 """
 
-import json
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import uuid7
-
-
-def _dump(obj: object) -> str:
-    return json.dumps(obj, ensure_ascii=False, default=str)
+from kongming.task.serde import dump_json
 
 
 class SqlGraphRepo:
@@ -276,9 +271,5 @@ class SqlGraphRepo:
                 " SET events = events || CAST(:ev AS jsonb), updated_at = now()"
                 " WHERE id = CAST(:i AS uuid)"
             ),
-            {"i": task_id, "ev": _dump([event])},
+            {"i": task_id, "ev": dump_json([event])},
         )
-
-    @staticmethod
-    def now_iso() -> str:
-        return datetime.now(UTC).isoformat()

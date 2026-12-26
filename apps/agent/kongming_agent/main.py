@@ -1,15 +1,14 @@
 """Agent 内网服务入口(ADR-002):NL2SQL、ReAct、向量化、表元数据润色与
 报告生成端点;所有端点由内部令牌保护。"""
 
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, cast
+from contextlib import nullcontext
+from typing import cast
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langgraph.errors import GraphRecursionError
-from langgraph.types import Command
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse, Response
 
@@ -21,29 +20,36 @@ from kongming_agent.describer import (
     TableSpec,
     describe_table,
 )
-from kongming_agent.diagnostics import diagnostics, flow_verdict
 from kongming_agent.graph.budget import PromptBudgetExceeded
 from kongming_agent.graph.build import get_graph
-from kongming_agent.graph.checkpoints import (
-    reset_checkpoint_context,
-    set_checkpoint_context,
-    thread_id_for_task,
-)
 from kongming_agent.graph.extract_prompt import EXTRACT_MEMORY_SYSTEM
 from kongming_agent.graph.react import get_react_graph, react_recursion_limit
-from kongming_agent.graph.react.result import suspended_or_final as _suspended_or_final
-from kongming_agent.graph.react.state import ReactState
 from kongming_agent.graph.state import (
     DEFAULT_DATASOURCE_KEY,
     DEFAULT_TENANT_KEY,
-    VERDICT_PASS,
     AgentState,
-    ExecutionResult,
 )
 from kongming_agent.inflight import abort_inflight, in_owned_task
 from kongming_agent.llm import LlmError
+from kongming_agent.llm_usage import collect_usage
 from kongming_agent.logging_setup import setup_logging
 from kongming_agent.prompt_fingerprint import prompt_fingerprint
+
+# F1 拆分:问答契约与检查点恢复协议各自成模块;此处 re-export 维持
+# 既有 import 面(测试与控制面依赖 main 的这些名字)。
+# 端点薄壳:契约符号来自 query_contract/react_resume(跨模块复用私有名,既有 import 面)。
+# pyright: reportPrivateUsage=false
+from kongming_agent.query_contract import (
+    QueryIn,
+    QueryOut,
+    QueryReactIn,
+    _build_query_out,
+    _initial_react_state,
+    _initial_state,
+    _internal_error_frame,
+    _single_result_frames,
+)
+from kongming_agent.react_resume import _run_react, _run_react_task
 from kongming_agent.report_gen import run_report_generation
 from kongming_agent.session_summary_api import router as session_summary_router
 from kongming_agent.settings import Settings
@@ -164,6 +170,23 @@ async def describe_table_endpoint(req: DescribeTableIn) -> DescribeTableOut:
     )
 
 
+async def _llm_callback[T, R](
+    fn: Callable[[], Awaitable[T]],
+    on_error: Callable[[], R],
+    on_success: Callable[[T], R],
+) -> R:
+    """内部 LLM 回调端点骨架:调用 → 领域错误降级 → 成功映射;
+    六个 /internal/* 判读端点共用,失败不抛 5xx 的契约由 on_error 承载。"""
+    try:
+        out = await fn()
+    except Exception:
+        # 领域层已把可预期失败收敛为各自 Error 类型;此处统一降级,
+        # 意外异常同口径(api 侧只认降级字段),但日志留痕便于排障
+        log.exception("内部 LLM 回调执行异常")
+        return on_error()
+    return on_success(out)
+
+
 class TitleIn(BaseModel):
     """会话标题改写请求(api 回调,首轮成功后异步触发)。"""
 
@@ -178,13 +201,18 @@ class TitleOut(BaseModel):
 @app.post("/internal/rewrite-title", response_model=TitleOut, tags=["internal"])
 async def rewrite_title_endpoint(req: TitleIn) -> TitleOut:
     """LLM 会话标题改写;失败不抛 5xx(rewritten=False),api 侧保持截断标题。"""
-    from kongming_agent.titler import TitleError, rewrite_title
+    from kongming_agent.titler import rewrite_title
 
-    try:
-        title = await rewrite_title(req.question, deps.get_llm())
-    except TitleError:
+    async def call() -> str:
+        return await rewrite_title(req.question, deps.get_llm())
+
+    def on_error() -> TitleOut:
         return TitleOut(rewritten=False)
-    return TitleOut(rewritten=True, title=title)
+
+    def on_ok(title: str) -> TitleOut:
+        return TitleOut(rewritten=True, title=title)
+
+    return await _llm_callback(call, on_error, on_ok)
 
 
 class ScoreAnswerIn(BaseModel):
@@ -205,22 +233,27 @@ class ScoreAnswerOut(BaseModel):
 async def score_answer_endpoint(req: ScoreAnswerIn) -> ScoreAnswerOut:
     """LLM 答案评审(只产出主张分解,分数由控制面重算);
     失败不抛 5xx(decomposed=False),api 侧不落评分仅记日志。"""
-    from kongming_agent.scorer import ScoringError, score_answer
+    from kongming_agent.scorer import score_answer
 
-    try:
-        decomposition = await score_answer(
+    async def call() -> dict[str, object]:
+        return await score_answer(
             req.material,
             deps.get_llm(),
             trace_id=req.trace_id or None,
             tenant_key=req.tenant_key or None,
         )
-    except ScoringError:
+
+    def on_error() -> ScoreAnswerOut:
         return ScoreAnswerOut(decomposed=False)
-    return ScoreAnswerOut(
-        decomposed=True,
-        decomposition=decomposition,
-        score_model=deps.get_llm().routed_model("ANSWER_SCORING"),
-    )
+
+    def on_ok(decomposition: dict[str, object]) -> ScoreAnswerOut:
+        return ScoreAnswerOut(
+            decomposed=True,
+            decomposition=decomposition,
+            score_model=deps.get_llm().routed_model("ANSWER_SCORING"),
+        )
+
+    return await _llm_callback(call, on_error, on_ok)
 
 
 class JudgeStagnationIn(BaseModel):
@@ -240,18 +273,25 @@ class JudgeStagnationOut(BaseModel):
 @app.post("/internal/judge-stagnation", response_model=JudgeStagnationOut, tags=["internal"])
 async def judge_stagnation_endpoint(req: JudgeStagnationIn) -> JudgeStagnationOut:
     """任务停滞判读(看门狗 judge 侧);失败不抛 5xx(judged=False),api 侧降级。"""
-    from kongming_agent.watchdog import JudgeError, judge_stagnation
+    from kongming_agent.watchdog import judge_stagnation
 
-    try:
-        out = await judge_stagnation(
+    async def call() -> dict[str, object]:
+        return await judge_stagnation(
             goal=req.goal,
             events_tail=req.events,
             stale_sec=req.stale_sec,
             llm=deps.get_llm(),
         )
-    except JudgeError:
+
+    def on_error() -> JudgeStagnationOut:
         return JudgeStagnationOut(judged=False)
-    return JudgeStagnationOut(judged=True, verdict=str(out["verdict"]), reason=str(out["reason"]))
+
+    def on_ok(out: dict[str, object]) -> JudgeStagnationOut:
+        return JudgeStagnationOut(
+            judged=True, verdict=str(out["verdict"]), reason=str(out["reason"])
+        )
+
+    return await _llm_callback(call, on_error, on_ok)
 
 
 class JudgeEventIn(BaseModel):
@@ -271,18 +311,23 @@ class JudgeEventOut(BaseModel):
 @app.post("/internal/judge-event", response_model=JudgeEventOut, tags=["internal"])
 async def judge_event_endpoint(req: JudgeEventIn) -> JudgeEventOut:
     """事件立项判读(触发器过滤闸语义层);失败不抛 5xx(judged=False),api 侧降级。"""
-    from kongming_agent.event_judge import JudgeError, judge_event
+    from kongming_agent.event_judge import judge_event
 
-    try:
-        out = await judge_event(
+    async def call() -> dict[str, object]:
+        return await judge_event(
             source=req.source,
             summary=req.summary,
             goal_preview=req.goal_preview,
             llm=deps.get_llm(),
         )
-    except JudgeError:
+
+    def on_error() -> JudgeEventOut:
         return JudgeEventOut(judged=False)
-    return JudgeEventOut(judged=True, verdict=str(out["verdict"]), reason=str(out["reason"]))
+
+    def on_ok(out: dict[str, object]) -> JudgeEventOut:
+        return JudgeEventOut(judged=True, verdict=str(out["verdict"]), reason=str(out["reason"]))
+
+    return await _llm_callback(call, on_error, on_ok)
 
 
 class SuggestQuestionsIn(BaseModel):
@@ -299,13 +344,18 @@ class SuggestQuestionsOut(BaseModel):
 @app.post("/internal/suggest-questions", response_model=SuggestQuestionsOut, tags=["internal"])
 async def suggest_questions_endpoint(req: SuggestQuestionsIn) -> SuggestQuestionsOut:
     """LLM 建议问题生成;失败不抛 5xx(generated=False),api 侧降级。"""
-    from kongming_agent.suggester import SuggestError, suggest_questions
+    from kongming_agent.suggester import suggest_questions
 
-    try:
-        questions = await suggest_questions(req.digest, deps.get_llm())
-    except SuggestError:
+    async def call() -> list[str]:
+        return await suggest_questions(req.digest, deps.get_llm())
+
+    def on_error() -> SuggestQuestionsOut:
         return SuggestQuestionsOut(generated=False)
-    return SuggestQuestionsOut(generated=True, questions=questions)
+
+    def on_ok(questions: list[str]) -> SuggestQuestionsOut:
+        return SuggestQuestionsOut(generated=True, questions=questions)
+
+    return await _llm_callback(call, on_error, on_ok)
 
 
 class ExtractMemoryIn(BaseModel):
@@ -455,76 +505,42 @@ async def extract_memory_endpoint(req: ExtractMemoryIn) -> ExtractMemoryOut:
     失败/畸形收敛空数组(api 侧静默跳过)。"""
     from kongming_agent.graph.nodes import parse_summary_json
 
-    try:
-        raw = await deps.get_llm().chat(
+    async def call() -> str:
+        return await deps.get_llm().chat(
             EXTRACT_MEMORY_SYSTEM,
             f"用户问题:{req.question}\n助手答复:{req.answer[:1000]}\n\n输出 JSON:",
             temperature=0.1,
             max_tokens=300,
             task="EXTRACT",  # 任务路由(缺省主模型)
         )
-    except LlmError:
+
+    def on_error() -> ExtractMemoryOut:
         return ExtractMemoryOut()
-    parsed = parse_summary_json(raw)
-    out: list[dict[str, object]] = []
-    memories_raw = parsed.get("memories")
-    # isinstance 收窄产物元素型仍 Unknown,守卫后 cast 再用(判定序不变)
-    for item in cast("list[object]", memories_raw if isinstance(memories_raw, list) else []):
-        typed = cast("dict[str, object]", item) if isinstance(item, dict) else None
-        if typed is None:
-            continue
-        kept = {str(k): v for k, v in typed.items() if v is not None and v != "" and v != []}
-        if kept:
-            out.append(kept)
-    return ExtractMemoryOut(memories=out[:3])
+
+    return await _llm_callback(call, on_error, _memory_out(parse_summary_json))
 
 
-class QueryIn(BaseModel):
-    """控制面 → agent 的问答请求(nl2sql spec「控制面回调 Agent 面」)。"""
+def _memory_out(
+    parse_summary_json: Callable[[str], dict[str, object]],
+) -> Callable[[str], ExtractMemoryOut]:
+    """extract-memory 成功映射:LLM 原始输出 → 槽位清单(过滤空槽,截取 3 条);
+    畸形 JSON 由 parse_summary_json 收敛空 dict,同走空数组降级。"""
 
-    trace_id: str = Field(min_length=1, max_length=64)  # 与审计同宽,全程贯穿
-    tenant_key: str = Field(min_length=1, max_length=64)
-    question: str = Field(min_length=1)
-    user_id: str | None = None  # 缺省=系统调用(控制面豁免语义见 sql-execution spec)
-    history: list[str] = []  # user 问句列表,旧→新
-    datasource_key: str = DEFAULT_DATASOURCE_KEY
-    # 控制面注入的用户记忆提示；为空时不注入。
-    memory_hint: str = ""
-    # 更早轮次概要(控制面后端补全时注入;显式 history 轮次为空)
-    history_summary: str = Field(default="", max_length=4000)
-    # 图片附件引用(一次性消费;空=纯文本)
-    attachment_ids: list[str] = []
-    # 上一轮兜底分类(澄清防循环判据;诊断字段,缺省不携带)
-    last_fallback: str | None = None
-    # 上一轮澄清问句(与用户补充回答一起补全,缺省不携带)
-    last_clarification: str = ""
+    def on_ok(raw: str) -> ExtractMemoryOut:
+        parsed = parse_summary_json(raw)
+        out: list[dict[str, object]] = []
+        memories_raw = parsed.get("memories")
+        # isinstance 收窄产物元素型仍 Unknown,守卫后 cast 再用(判定序不变)
+        for item in cast("list[object]", memories_raw if isinstance(memories_raw, list) else []):
+            typed = cast("dict[str, object]", item) if isinstance(item, dict) else None
+            if typed is None:
+                continue
+            kept = {str(k): v for k, v in typed.items() if v is not None and v != "" and v != []}
+            if kept:
+                out.append(kept)
+        return ExtractMemoryOut(memories=out[:3])
 
-
-class QueryOut(BaseModel):
-    success: bool
-    verdict: str | None = None  # PASS / BLOCKED / ERROR / NO_DATA(如实说明)
-    # None=未生成 SQL(LLM 故障——起 no_data 短路判别为 NO_DATA,不再落 None)
-    summary: str = ""
-    insights: list[dict[str, str]] = []
-    stats: dict[str, object] = {}
-    columns: list[str] = []
-    rows: list[list[object]] = []
-    sql: str = ""
-    retry_count: int = 0
-    error: str | None = None
-    # 管理面诊断信息由 API 落库；单轮问答未改写时为空。
-    resolved_question: str | None = None
-    # prompt 资产指纹(启动期计算;纯函数同源,前 8 位)
-    prompt_version: str | None = None
-    # 语义层口径命中(空=无命中;api 侧随 result_json 落库+回显)
-    metric_hits: list[dict[str, str | None]] = []
-    # 文档道结构化来源(空=SQL 道/无命中;落库+回显)
-    sources: list[dict[str, str]] = []
-    related_references: list[dict[str, str]] = []
-    # 兜底轮分类(CHITCHAT/CLARIFY;管理面诊断,api 落库不进用户响应)
-    fallback_type: str | None = None
-    # 仅挂载用量收集器的 /query_react 请求会返回明细。
-    usage_records: list[dict[str, object]] = []
+    return on_ok
 
 
 @app.post("/query", response_model=QueryOut, tags=["agent"])
@@ -555,26 +571,6 @@ async def _combine_with_attachments(req: QueryIn) -> str:
     return combine_question(prefix, req.question)
 
 
-def _initial_state(req: QueryIn) -> AgentState:
-    state: AgentState = {
-        "trace_id": req.trace_id,
-        "tenant_key": req.tenant_key,
-        "question": req.question,
-        "user_id": req.user_id,
-        "history": req.history,
-        "datasource_key": req.datasource_key,
-        "retry_count": 0,
-        "memory_hint": req.memory_hint,
-        "history_summary": req.history_summary,
-        "has_attachments": bool(req.attachment_ids),  # 图片附件会影响问答分流。
-    }
-    if req.last_fallback:
-        state["last_fallback"] = req.last_fallback  # 澄清防循环判据(缺省不带)
-    if req.last_clarification:
-        state["last_clarification"] = req.last_clarification
-    return state
-
-
 async def _run_graph(req: QueryIn) -> dict[str, object]:
     """图执行 + LLM 故障收敛(同步/流式同口径:key 缺失/超时等友好返回)。"""
     try:
@@ -594,63 +590,6 @@ async def _run_graph(req: QueryIn) -> dict[str, object]:
         # 「服务暂不可用」(真实原因是我方装配,运维按服务故障查不到东西)
         return {"prompt_budget_exceeded": True}
     return final
-
-
-def _build_query_out(final: dict[str, object]) -> QueryOut:
-    """终态构造(同步/流式共用,单一定义防字段漂移;nl2sql-agent spec)。"""
-    if final.get("llm_unavailable"):
-        return QueryOut(success=False, error="LLM 服务暂不可用,请稍后重试")
-    if final.get("prompt_budget_exceeded"):
-        # 如实归因——不可切段(纪律/问句/自愈喂回)本身已超模型窗口,
-        # 自动收敛救不回来的配置型失败
-        return QueryOut(
-            success=False,
-            verdict="ERROR",
-            error=(
-                "本轮问题的上下文已超出模型可处理范围(自动收敛后仍无法容纳),"
-                "请缩小问题范围,或联系管理员调整模型上下文窗口配置"
-            ),
-        )
-    execution = final.get("execution")
-    verdict = flow_verdict(final)
-    summary = final.get("summary", "")
-    insights = final.get("insights", [])
-    stats = final.get("stats", {})
-    sql = final.get("generated_sql", "")
-    retry = final.get("retry_count", 0)
-    error = final.get("error")
-    diag = diagnostics(final)
-    # error 非空 ⇒ 恒非成功终态(轮次触顶携带部分结果的形态:execution
-    # 可能 PASS 但 error 优先;其余既有形态 error 与非 PASS 并存,零影响)
-    has_error = isinstance(error, str) and bool(error)
-    return QueryOut(
-        success=(
-            isinstance(execution, ExecutionResult)
-            and execution.verdict == VERDICT_PASS
-            and not has_error
-        ),
-        verdict=verdict,
-        resolved_question=diag.resolved,
-        prompt_version=_PROMPT_VERSION,
-        metric_hits=diag.metric_hits,
-        sources=diag.sources,
-        related_references=diag.related_references,
-        fallback_type=diag.fallback,
-        summary=summary if isinstance(summary, str) else "",
-        # isinstance 守卫后 cast 收窄(守卫产物元素/键型仍 Unknown;cast 运行时恒等)
-        insights=cast("list[dict[str, str]]", insights) if isinstance(insights, list) else [],
-        stats=cast("dict[str, object]", stats) if isinstance(stats, dict) else {},
-        columns=execution.columns if isinstance(execution, ExecutionResult) else [],
-        rows=execution.rows if isinstance(execution, ExecutionResult) else [],
-        sql=sql if isinstance(sql, str) else "",
-        retry_count=retry if isinstance(retry, int) else 0,
-        error=str(error) if isinstance(error, str) and error else None,
-    )
-
-
-async def _single_result_frames(out: QueryOut) -> AsyncIterator[str]:
-    """单帧 result 终态(预处理失败等早退形态)。"""
-    yield _sse_frame("result", out.model_dump_json())
 
 
 async def _query_stream_frames(state: AgentState, trace_id: str | None) -> AsyncIterator[str]:
@@ -675,13 +614,7 @@ async def _query_stream_frames(state: AgentState, trace_id: str | None) -> Async
         return
     except Exception:
         log.exception("流式问答图执行异常 trace_id=%s", trace_id)
-        yield _sse_frame(
-            "error",
-            json.dumps(
-                {"error": "问答服务内部错误,请稍后重试", "reason_code": None},
-                ensure_ascii=False,
-            ),
-        )
+        yield _sse_frame("error", _internal_error_frame())
         return
     yield _sse_frame("result", _build_query_out(final).model_dump_json())
 
@@ -728,191 +661,23 @@ async def abort_query(req: AbortQueryIn) -> AbortQueryOut:
 # ── ReAct 工具调用内核(与 8 节点图并存,终态同构) ──
 
 
-class QueryReactIn(QueryIn):
-    """ReAct 端点请求:QueryIn 字段 + api 注入的授权工具 schema(唯一真理源=api)。
-
-    tools 为空列表时 LLM 无工具可用,退化为纯文本问答(成功终态,不报错)。
-    """
-
-    tools: list[dict[str, object]] = []
-    # Bot 系统提示(身份/场景段;内核纪律后缀由 prompts 强制拼接)
-    bot_system_prompt: str = ""
-    # Bot 模型覆盖(注册表名;空=任务路由/主模型)
-    model: str = ""
-    # 渠道标记(审计平铺给 tool/execute)
-    channel: str = "chat"
-    # 仅 Bot 请求启用同步采集；普通 chat 和 workflow 保持异步上报。
-    collect_usage: bool = False
-    # 任务通道续读绑定(worker task_context 取自身任务上下文)
-    task_id: str = ""
-
-
-def _initial_react_state(req: QueryReactIn) -> ReactState:
-    return {
-        "trace_id": req.trace_id,
-        "tenant_key": req.tenant_key,
-        "task_id": req.task_id,
-        "question": req.question,
-        "user_id": req.user_id,
-        "history": req.history,
-        "datasource_key": req.datasource_key,
-        "tools": req.tools,
-        "rounds": 0,
-        "memory_hint": req.memory_hint,
-        "history_summary": req.history_summary,
-        "bot_system_prompt": req.bot_system_prompt,
-        "model_override": req.model,
-        "channel": req.channel,
-    }
-
-
-def _interrupt_confirm_id(tup: object) -> str:
-    """从检查点元组提取在途确认标识(恢复提示复合校验的安全闸):挂起写入行
-    __interrupt__ 携带 interrupt 载荷。读不出/解析失败=空串——宁可重挂等待
-    该确认自身的处置,不可把旧决策套到新在途确认上(未决动作被错兑=越权)。"""
-    try:
-        pending: Any = cast("Any", getattr(tup, "pending_writes", None)) or []
-        for w in pending:
-            if str(w[1]) != "__interrupt__":
-                continue
-            value: Any = w[2]
-            # 反序列化恢复的挂起值为 Interrupt 元组(兼容裸 dict/单对象形态)
-            for it in cast("list[Any]", value if isinstance(value, (list, tuple)) else [value]):
-                payload = getattr(it, "value", it)
-                d = cast("dict[str, Any]", payload) if isinstance(payload, dict) else None
-                if d is not None:
-                    cid = str(d.get("confirm_id") or "")
-                    if cid:
-                        return cid
-    except Exception:
-        log.warning("在途确认判读失败,恢复提示按失配处理", exc_info=True)
-    return ""
-
-
-def _match_resume(
-    existing: object, resume_confirm: dict[str, object] | None
-) -> dict[str, object] | None:
-    """恢复提示复合校验(安全红线):confirm_id 须与快照在途确认一致才兑现。"""
-    if resume_confirm is None:
-        return None
-    inflight_id = _interrupt_confirm_id(existing) if existing is not None else ""
-    if inflight_id and str(resume_confirm.get("confirm_id") or "") == inflight_id:
-        return {
-            "decision": str(resume_confirm.get("decision") or ""),
-            "confirm_id": inflight_id,
-        }
-    return None
-
-
-async def _invoke_react(
-    graph: Any,
-    config: Any,
-    req: QueryReactIn,
-    has_thread: bool,
-    effective_resume: dict[str, object] | None,
-    thread_id: str,
-) -> tuple[Any, str]:
-    """按恢复形态调用图;恢复路径异常时如实回退整步重跑。"""
-    try:
-        if effective_resume is not None:
-            return await graph.ainvoke(Command(resume=effective_resume), config=config), "snapshot"
-        if has_thread:
-            # 快照续跑(步骤内中断恢复);若快照停在确认点且无决策/决策失配,
-            # confirm_gate 会再次挂起(同一确认行幂等复用)
-            return await graph.ainvoke(None, config=config), "snapshot"
-        return await graph.ainvoke(_initial_react_state(req), config=config), "fresh"
-    except Exception:
-        if effective_resume is None and not has_thread:
-            raise
-        # 恢复路径异常(线程态漂移/无挂起点可续):如实回退整步重跑,
-        # 不向账本谎称恢复成功
-        log.warning("检查点恢复失败,回退整步重跑: thread=%s", thread_id, exc_info=True)
-        return await graph.ainvoke(_initial_react_state(req), config=config), "fresh"
-
-
-async def _run_react_task(
-    req: QueryReactIn,
-    *,
-    task_id: str,
-    step_id: str,
-    resume_confirm: dict[str, object] | None,
-) -> dict[str, object]:
-    """任务通道受限循环(检查点形态):线程确定性派生,
-    推进点快照落控制面;已决确认经 Command(resume) 从挂起点精确恢复;
-    线程既有快照(无确认挂起)时从中断处续跑(快照缺席回退整步重跑)。
-    恢复方式随终态携带(fresh/snapshot),编排如实入步骤账,不谎称首次执行。"""
-    graph = cast("Any", get_react_graph(checkpointed=True))
-    thread_id = thread_id_for_task(task_id, step_id)
-    set_checkpoint_context(
-        tenant_key=req.tenant_key,
-        task_id=task_id,
-        step_id=step_id,
-        trace_id=req.trace_id,
-    )
-    config = {
-        "recursion_limit": react_recursion_limit(),
-        "configurable": {"thread_id": thread_id},
-    }
-    try:
-        has_thread = False
-        existing: object = None
-        if graph.checkpointer is not None:
-            existing = await graph.checkpointer.aget_tuple(config)
-            has_thread = existing is not None
-        # 失配/无法判读一律视为无决策,走快照续跑:confirm_gate 原地重挂,
-        # 同一确认行幂等复用,等待该确认自身的处置
-        effective_resume = _match_resume(existing, resume_confirm)
-        final, origin = await _invoke_react(
-            graph, config, req, has_thread, effective_resume, thread_id
-        )
-    except GraphRecursionError:
-        return {"error": "工具调用步数超限,请缩小问题范围后重试"}
-    except LlmError:
-        return {"llm_unavailable": True}
-    finally:
-        reset_checkpoint_context()
-    return _suspended_or_final(final, origin)
-
-
-async def _run_react(req: QueryReactIn) -> dict[str, object]:
-    """ReAct 图执行 + 故障收敛(与 _run_graph 同口径)。"""
-    try:
-        graph = get_react_graph()
-        # langgraph 成员签名自带库侧 Unknown,访问点豁免;运行时即 dict(边界 cast)
-        final = cast(
-            "dict[str, object]",
-            await graph.ainvoke(  # pyright: ignore[reportUnknownMemberType]
-                _initial_react_state(req),
-                config={"recursion_limit": react_recursion_limit()},
-            ),
-        )
-    except GraphRecursionError:
-        # 图步数兜底(不应触发:轮次上限先于 recursion_limit 收束)
-        return {"error": "工具调用步数超限,请缩小问题范围后重试"}
-    except LlmError:
-        return {"llm_unavailable": True}
-    return final
-
-
 @app.post("/query_react", response_model=QueryOut, tags=["agent"])
 async def query_react(req: QueryReactIn) -> QueryOut:
     """执行 ReAct 问答并返回与 /query 同形的结果；启用用量采集时随响应返回明细。"""
-    from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
     from kongming_agent.multimodal import AttachmentError
 
     collector: list[dict[str, object]] = []
-    token = set_usage_collector(collector) if req.collect_usage else None
-    try:
-        req.question = await _combine_with_attachments(req)  # 与普通问答共用附件处理。
-        final = await _run_react(req)
-    except AttachmentError as e:
-        # 部分图片处理成功后仍保留已收集的用量记录。
-        out = QueryOut(success=False, verdict="ERROR", summary="", error=str(e))
-        out.usage_records = collector
-        return out
-    finally:
-        if token is not None:
-            reset_usage_collector(token)
+    # collect_usage 自建活跃清单:with 内重绑,保证早返携带的与收集的是同一份。
+    cm = collect_usage() if req.collect_usage else nullcontext(collector)
+    with cm as collector:
+        try:
+            req.question = await _combine_with_attachments(req)  # 与普通问答共用附件处理。
+            final = await _run_react(req)
+        except AttachmentError as e:
+            # 部分图片处理成功后仍保留已收集的用量记录。
+            out = QueryOut(success=False, verdict="ERROR", summary="", error=str(e))
+            out.usage_records = collector
+            return out
     out = _build_query_out(final)
     out.usage_records = collector
     return out
@@ -944,28 +709,21 @@ async def _react_graph_frames(
         yield _sse_frame("result", capped.model_dump_json())
     except Exception:
         log.exception("ReAct 流式执行异常 trace_id=%s", req.trace_id)
-        yield _sse_frame(
-            "error",
-            json.dumps(
-                {"error": "问答服务内部错误,请稍后重试", "reason_code": None},
-                ensure_ascii=False,
-            ),
-        )
+        yield _sse_frame("error", _internal_error_frame())
 
 
 async def _react_stream_frames(
     req: QueryReactIn, collector: list[dict[str, object]]
 ) -> AsyncIterator[str]:
     """ReAct 流式帧:过程事件 + 终态 result;收集器在生成器上下文内挂载。"""
-    from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
     from kongming_agent.multimodal import AttachmentError
 
     # 收集器在生成器上下文内挂载/卸载:流式响应的迭代任务与端点 handler
     # 分属不同上下文,端点级 set 不传播到 gen(同步端点同款语义)。
     # 附件预处理同在 gen 内执行:vision 用量发生在 combine 段,
     # 挂载若晚于 combine 则该段收集缺位、用量绕过「响应携带」契约。
-    token = set_usage_collector(collector) if req.collect_usage else None
-    try:
+    cm = collect_usage() if req.collect_usage else nullcontext(collector)
+    with cm as collector:
         try:
             req.question = await _combine_with_attachments(req)
         except AttachmentError as e:
@@ -980,9 +738,6 @@ async def _react_stream_frames(
         out = _build_query_out(final)
         out.usage_records = collector  # bot 渠道流式化的同步入账口径
         yield _sse_frame("result", out.model_dump_json())
-    finally:
-        if token is not None:
-            reset_usage_collector(token)
 
 
 @app.post("/query_react/stream", tags=["agent"])

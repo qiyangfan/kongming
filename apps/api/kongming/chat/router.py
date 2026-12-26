@@ -41,11 +41,7 @@ from kongming.chat.dependencies import (
 from kongming.chat.domain_errors import (
     AttachmentNotFound,
     ExplainNoSql,
-    InvalidDatasource,
     InvalidTitle,
-    MessageNotFound,
-    SessionNotFound,
-    TenantForbidden,
     TurnNotFound,
     VoiceTurnInvalid,
 )
@@ -96,8 +92,6 @@ def _chat_query_errors() -> Generator[None]:
     流式前段校验失败在流开始前以常规 JSON 错误响应)。"""
     try:
         yield
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
     except ChatRateLimited:
         raise HTTPException(status_code=429, detail="CHAT_RATE_LIMITED") from None
     except ChatQuotaExceeded as e:
@@ -110,11 +104,6 @@ def _chat_query_errors() -> Generator[None]:
         raise HTTPException(status_code=503, detail="CHAT_QUOTA_UNAVAILABLE") from None
     except AttachmentNotFound:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except SessionNotFound:
-        raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
-    except InvalidDatasource:
-        # 不存在/禁用/越属同形(防 key 探测);与 internal 面同一 detail 码
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
     except VoiceTurnInvalid:
         raise HTTPException(status_code=400, detail="VOICE_TURN_INVALID") from None
 
@@ -148,7 +137,7 @@ async def chat_query(
             question=req.question,
             session_id=None if req.session_id is None else str(req.session_id),
             persist=req.persist,
-            history=req.history[-5:],  # 防御性截断(agent 侧另有限制)
+            history=req.history,
             datasource_key=req.datasource_key,
             agent_mode=req.agent_mode,
             attachment_ids=[str(a) for a in req.attachment_ids],
@@ -200,14 +189,11 @@ async def chat_suggestions(
         str, Query(pattern=r"^[a-z][a-z0-9_]{1,63}$")
     ] = DEFAULT_DATASOURCE_KEY,
 ) -> SuggestionsOut:
-    try:
-        items = await svc.list_suggestions(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            datasource_key=datasource_key,
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    items = await svc.list_suggestions(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        datasource_key=datasource_key,
+    )
     return SuggestionsOut(items=items)
 
 
@@ -286,7 +272,7 @@ async def chat_query_stream(
             question=req.question,
             session_id=None if req.session_id is None else str(req.session_id),
             persist=req.persist,
-            history=req.history[-5:],
+            history=req.history,
             datasource_key=req.datasource_key,
             agent_mode=req.agent_mode,
             attachment_ids=[str(a) for a in req.attachment_ids],
@@ -385,9 +371,8 @@ async def replay_session_stream(
             session_id=session_id,
             after=after or last_event_id,
         )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except (SessionNotFound, TurnNotFound):
+    except TurnNotFound:
+        # 轮次不在途且无落库结果:与会话不存在同形 404(防探测);其余族异常走全局映射
         raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
     return StreamingResponse(
         _replay_gen(handle),
@@ -415,19 +400,13 @@ async def rerun_artifact(
     svc: Annotated[ChatService, Depends(get_chat_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ChatQueryOut:
-    try:
-        outcome = await svc.rerun_artifact(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            message_id=str(req.message_id),
-            sql=req.sql,
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except MessageNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except InvalidDatasource:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    outcome = await svc.rerun_artifact(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        message_id=str(req.message_id),
+        sql=req.sql,
+    )
+    # MessageNotFound→404 NOT_FOUND 与 InvalidDatasource→400 由 chat/http_api 全局映射
     return to_chat_query_out(outcome)
 
 
@@ -443,15 +422,12 @@ async def list_sessions(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     q: Annotated[str | None, Query(max_length=200)] = None,
 ) -> list[SessionItemOut]:
-    try:
-        rows = await svc.list_sessions(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            limit=limit,
-            keyword=q or "",
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    rows = await svc.list_sessions(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        limit=limit,
+        keyword=q or "",
+    )
     return [
         SessionItemOut(
             id=s.id,
@@ -481,11 +457,6 @@ async def rename_session(
             session_id=str(session_id),
             title=req.title,
         )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except SessionNotFound:
-        # 不存在/越权/跨租户同形 404,不泄露会话存在性(chat spec)
-        raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
     except InvalidTitle:
         raise HTTPException(status_code=400, detail="TITLE_INVALID") from None
     return SessionItemOut(
@@ -506,17 +477,11 @@ async def session_messages(
     svc: Annotated[ChatSessionService, Depends(get_session_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> list[SessionMessageOut]:
-    try:
-        msgs = await svc.session_messages(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            session_id=str(session_id),
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except SessionNotFound:
-        # 不存在、越权和跨租户请求统一返回 404，避免泄露会话是否存在。
-        raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
+    msgs = await svc.session_messages(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        session_id=str(session_id),
+    )
     return [to_session_message_out(m) for m in msgs]
 
 
@@ -531,14 +496,9 @@ async def delete_session(
     svc: Annotated[ChatSessionService, Depends(get_session_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
-    try:
-        await svc.delete_session(
-            user_id=user.user_id, tenant_key=x_tenant_id, session_id=str(session_id)
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except SessionNotFound:
-        raise HTTPException(status_code=404, detail="SESSION_NOT_FOUND") from None
+    await svc.delete_session(
+        user_id=user.user_id, tenant_key=x_tenant_id, session_id=str(session_id)
+    )
 
 
 # ============ 结果导出(chat spec「结果导出 CSV/Excel」) ============
@@ -554,17 +514,14 @@ async def export_result(
     svc: Annotated[ChatSessionService, Depends(get_session_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> Response:
-    try:
-        content, media_type, ext = await svc.export_result(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            fmt=req.format,
-            columns=req.columns,
-            rows=req.rows,
-            max_rows=get_settings().export_max_rows,
-        )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
+    content, media_type, ext = await svc.export_result(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        fmt=req.format,
+        columns=req.columns,
+        rows=req.rows,
+        max_rows=get_settings().export_max_rows,
+    )
     # 「查询结果-<时间戳>.<ext>」(chat spec);RFC 5987 filename* 携带中文名
     filename = quote(f"查询结果-{datetime.now(UTC):%Y%m%d-%H%M%S}.{ext}")
     return Response(
@@ -592,13 +549,7 @@ async def explain_message(
         view = await svc.explain_message(
             user_id=user.user_id, tenant_key=x_tenant_id, message_id=str(req.message_id)
         )
-    except TenantForbidden:
-        raise HTTPException(status_code=403, detail="TENANT_FORBIDDEN") from None
-    except MessageNotFound:
-        # 不存在/越权/跨租户同形 404,不泄露消息存在性(与会话端点同语义)
-        raise HTTPException(status_code=404, detail="MESSAGE_NOT_FOUND") from None
     except ExplainNoSql:
         raise HTTPException(status_code=400, detail="EXPLAIN_NO_SQL") from None
-    except InvalidDatasource:
-        raise HTTPException(status_code=400, detail="DATASOURCE_INVALID") from None
+    # TenantForbidden/MessageNotFound/InvalidDatasource 由 chat/http_api 全局映射
     return ExplainOut(success=view.success, plan=view.plan, error=view.error)

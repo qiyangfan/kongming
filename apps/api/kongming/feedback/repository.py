@@ -4,11 +4,14 @@
 (同会话=同事务,组合模式);统计口径 Asia/Shanghai 固定时区分桶(spec)。
 """
 
+from datetime import datetime
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming import tenant
 from kongming.auth.repository import SqlOperLogRepo
+from kongming.datascope.repository import SqlDataScopeRepo
 from kongming.feedback.models import OverviewData
 
 
@@ -95,7 +98,7 @@ class FeedbackRepository:
         )
 
     async def recent_user_question_before(
-        self, *, session_id: str, message_created_at: object
+        self, *, session_id: str, message_created_at: datetime
     ) -> str | None:
         """查找同一会话中创建时间早于目标消息的最近一条 user 问句；时间相同时按 id 倒序。"""
         v = (
@@ -114,21 +117,8 @@ class FeedbackRepository:
     # ============ 管理面 ============
 
     async def user_has_scope_all(self, *, user_id: str) -> bool:
-        """角色集含 data_scope=ALL 即 True(无角色 None→False,降级收紧)。
-
-        未启用角色的 data_scope 不兑现——与 datascope.user_role_scopes 同闸。
-        """
-        v = (
-            await self._s.execute(
-                text(
-                    "SELECT bool_or(r.data_scope = 'ALL') FROM public.sys_role r"
-                    " JOIN public.sys_user_role ur ON ur.role_id = r.id"
-                    " WHERE ur.user_id = :u AND r.status = 'ACTIVE'"
-                ),
-                {"u": user_id},
-            )
-        ).scalar_one_or_none()
-        return bool(v)
+        """单源判定,见 SqlDataScopeRepo.user_has_scope_all。"""
+        return await SqlDataScopeRepo(self._s).user_has_scope_all(user_id=user_id)
 
     async def find_message_for_admin(
         self, *, message_id: str, vis_user_id: str | None, require_feedback: bool = False

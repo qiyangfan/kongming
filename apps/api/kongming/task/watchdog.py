@@ -5,21 +5,17 @@ commit 所有权在巡检循环(整 tick 原子)。
 """
 
 import logging
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from kongming.task import models as m
 from kongming.task.ports import StagnationJudge, TaskRepo
+from kongming.task.service_common import now_iso
 
 log = logging.getLogger(__name__)
 
 # 看门狗事件账本 kinds(巡检去重标记 + 夺权留痕;web 事件流按原始 kind 兜底展示)
 EVENT_WATCHDOG_JUDGED = "watchdog_judged"
 EVENT_WATCHDOG_TAKEN_OVER = "watchdog_taken_over"
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 class TaskWatchdog:
@@ -55,7 +51,7 @@ class TaskWatchdog:
                 await self._repo.append_task_event(
                     task_id=str(row["id"]),
                     event={
-                        "at": _now(),
+                        "at": now_iso(),
                         "kind": EVENT_WATCHDOG_JUDGED,
                         "verdict": "unavailable",
                         "reason": "判读不可用,二次超窗将机械收口",
@@ -67,7 +63,7 @@ class TaskWatchdog:
                 await self._repo.append_task_event(
                     task_id=str(row["id"]),
                     event={
-                        "at": _now(),
+                        "at": now_iso(),
                         "kind": EVENT_WATCHDOG_JUDGED,
                         "verdict": "progressing",
                         "reason": verdict.reason,
@@ -93,7 +89,7 @@ class TaskWatchdog:
             to_status=m.T_INTERRUPTED,
             fail_reason=reason,
             event={
-                "at": _now(),
+                "at": now_iso(),
                 "kind": EVENT_WATCHDOG_TAKEN_OVER,
                 "reason": reason,
                 "epoch": epoch,

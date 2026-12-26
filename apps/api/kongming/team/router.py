@@ -16,9 +16,13 @@ from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.models import AuthenticatedUser
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.db import get_session
-from kongming.team.models import TeamNotFound, TeamValidationError
+from kongming.team.models import (
+    TeamForbiddenError,
+    TeamNotFound,
+    TeamValidationError,
+)
 from kongming.team.repository import SqlTeamRepo
-from kongming.team.service import TeamForbiddenError, TeamService
+from kongming.team.service import TeamService
 from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
@@ -343,23 +347,9 @@ async def attach_resource(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     role = await SqlTeamRepo(session).get_member_role(team_id=team_id, user_id=user.user_id)
-    # 资源创建者反查(bot/workflow 两表)
-    from sqlalchemy import text as _text
-
-    table = {
-        "bot": "public.sys_bot_definition",
-        "workflow": "public.sys_workflow_def",
-    }[body.resource_type]
-    # 资源行租户过滤(反查与 UPDATE 同租户收口;跨租户 404 同形)
-    creator = (
-        await session.execute(
-            _text(
-                f"SELECT created_by FROM {table}"  # noqa: S608  # 常量表名映射
-                " WHERE id=CAST(:i AS uuid) AND tenant_id=CAST(:t AS uuid)"
-            ),
-            {"i": body.resource_id, "t": tenant_id},
-        )
-    ).scalar_one_or_none()
+    creator = await SqlTeamRepo(session).get_resource_creator(
+        resource_type=body.resource_type, resource_id=body.resource_id, tenant_id=tenant_id
+    )
     if creator is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     try:

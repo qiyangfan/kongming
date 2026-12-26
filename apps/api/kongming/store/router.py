@@ -49,11 +49,10 @@ class _StoreGuardrail:
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> list[str]:
         from kongming.db import get_sessionmaker
-        from kongming.guardrail.repository import SqlGuardrailAuditWriter, SqlGuardrailRepo
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
         async with get_sessionmaker()() as s:
-            svc = GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())
+            svc = open_guardrail_service(s)
             return await svc.evaluate_outputs(
                 trace_id=trace_id,
                 user_id=user_id,
@@ -67,11 +66,10 @@ class _StoreGuardrail:
     ) -> tuple[bool, list[str]]:
         """输入面判定(回滚重审系统提示词;与 bot 域同口径)。"""
         from kongming.db import get_sessionmaker
-        from kongming.guardrail.repository import SqlGuardrailAuditWriter, SqlGuardrailRepo
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
         async with get_sessionmaker()() as s:
-            svc = GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())
+            svc = open_guardrail_service(s)
             verdict = await svc.evaluate_input(
                 trace_id=trace_id, user_id=user_id, tenant_id=tenant_id, texts=texts
             )

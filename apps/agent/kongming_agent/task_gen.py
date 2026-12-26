@@ -18,7 +18,8 @@ from kongming_agent.graph.state import (
     VERDICT_PASS,
 )
 from kongming_agent.llm import LlmError
-from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
+from kongming_agent.llm_json import strip_fence
+from kongming_agent.llm_usage import collect_usage, usage_of
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -35,12 +36,8 @@ CollabRunner = Callable[[str, str, str, dict[str, object]], Awaitable[dict[str, 
 
 
 def _extract_steps(raw: str) -> list[dict[str, object]]:
-    """规划输出 → 步骤清单(剥围栏 + 首尾括号;畸形拒绝)。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text[:-3]
+    """规划输出 → 步骤清单(剥围栏(单源 llm_json)+ 首尾括号;畸形拒绝)。"""
+    text = strip_fence(raw)
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end <= start:
         raise ValueError("plan 输出无数组")
@@ -238,9 +235,7 @@ class TaskOrchestrator:
         collab_cfg: object,
     ) -> tuple[dict[str, object], int]:
         """按是否声明协作拓扑择路执行单步,返回终态与本次新增用量。"""
-        collector: list[dict[str, object]] = []
-        token = set_usage_collector(collector)
-        try:
+        with collect_usage() as collector:
             if is_collab:
                 # 声明协作拓扑的步骤走协作编排(聚合结论驱动步骤终态)
                 final = await cast("CollabRunner", self._run_collab)(
@@ -248,9 +243,7 @@ class TaskOrchestrator:
                 )
             else:
                 final = await self._run_step(str(step.get("goal") or ""), context)
-        finally:
-            reset_usage_collector(token)
-        step_tokens = sum(int(cast("int", r.get("total_tokens") or 0)) for r in collector)
+        step_tokens = int(cast("int", usage_of(collector)["total_tokens"]))
         if is_collab:
             step_tokens += _collab_tokens(final)
         return final, step_tokens

@@ -1,25 +1,34 @@
-"""以 sqlglot AST 校验 PostgreSQL 查询;执行模式与引擎降级由 `guard.py` 管理。"""
+"""以 sqlglot AST 校验 PostgreSQL 查询;执行模式与引擎降级由 `guard.py` 管理。
+
+依赖方向:guard→firewall→liannu_policy,顶层 import 单向;Verdict 与保留
+名单常量下沉到 `verdict.py`。旧入口 check/check_schema_scope/
+check_reserved_tables 已迁至 guard 模块(消费方同步迁移),本模块只保留
+语句级判定核心,依赖完全单向。
+"""
 
 from sqlglot import Expr, exp
 
 from kongming.sqlfw import liannu_policy as _policy
-from kongming.sqlfw.guard import parse_guarded
+from kongming.sqlfw.verdict import (
+    RESERVED_SCHEMA_NAMES,
+    RESERVED_TABLE_NAMES,
+    RESERVED_TABLE_PREFIXES,
+    Verdict,
+)
+
+__all__ = [
+    "RESERVED_SCHEMA_NAMES",
+    "RESERVED_TABLE_NAMES",
+    "RESERVED_TABLE_PREFIXES",
+    "Verdict",
+    "check_reserved_tables_statements",
+    "check_schema_scope_statements",
+    "check_statements",
+]
 
 # Kongming 策略由 liannu_policy 单点定义;此处维持现有消费方引用。
-RESERVED_TABLE_PREFIXES = _policy.RESERVED_TABLE_PREFIXES
-RESERVED_TABLE_NAMES = _policy.RESERVED_TABLE_NAMES
-RESERVED_SCHEMA_NAMES = _policy.RESERVED_SCHEMA_NAMES
 _READONLY_ROOTS = _policy.READONLY_ROOTS
 _FORBIDDEN_FUNCS = _policy.FORBIDDEN_FUNCS
-
-
-class Verdict:
-    def __init__(self, passed: bool, reason: str | None = None) -> None:
-        self.passed = passed
-        self.reason = reason
-
-    def __repr__(self) -> str:  # 便于测试断言
-        return f"Verdict(passed={self.passed}, reason={self.reason!r})"
 
 
 # ── 内置路径规则体(吃共享解析产物,不再自行 parse)──
@@ -120,18 +129,3 @@ def check_reserved_tables_statements(statements: list[Expr | None]) -> Verdict:
             if name.startswith(RESERVED_TABLE_PREFIXES) or name in RESERVED_TABLE_NAMES:
                 return Verdict(False, f"RESERVED_TABLE: {table.name}")
     return Verdict(True)
-
-
-# ── 公开 API(薄适配:委托 guard 门,模式语义见 guard.py)──────────────
-
-
-def check(sql: str) -> Verdict:
-    return parse_guarded(sql).check()
-
-
-def check_schema_scope(sql: str, allowed_schemas: set[str]) -> Verdict:
-    return parse_guarded(sql).check_schema_scope(allowed_schemas)
-
-
-def check_reserved_tables(sql: str) -> Verdict:
-    return parse_guarded(sql).check_reserved_tables()

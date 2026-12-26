@@ -9,8 +9,8 @@ import logging
 
 from kongming.db import get_sessionmaker
 from kongming.rag.documents_factory import build_document_repo
+from kongming.rag.documents_ingest import DocNotFound, enrich_document
 from kongming.rag.documents_repo import SqlDocumentRepo  # 类型标注用
-from kongming.rag.documents_service import DocNotFound, enrich_document
 from kongming.rag.entity_extract import EntityExtractorPort, doc_entity_extractor_scope
 
 log = logging.getLogger(__name__)

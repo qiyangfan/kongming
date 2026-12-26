@@ -237,6 +237,37 @@ class SqlSemanticRepo:
         ).scalar_one()
         return str(row_id)
 
+    async def datasource_usable(self, *, tenant_id: str, datasource_key: str) -> bool:
+        """数据源写边界闸(存在+启用+归属当前租户):供 router 前置校验。"""
+        row = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT status, tenant_id FROM public.sys_datasource"
+                        " WHERE datasource_key = :k"
+                    ),
+                    {"k": datasource_key},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return row is not None and row["status"] == "ACTIVE" and str(row["tenant_id"]) == tenant_id
+
+    async def dept_belongs(self, *, dept_id: str, tenant_id: str) -> bool:
+        """部门存在且归属当前租户(防跨租户 dept_id 借写);停用不拒。"""
+        row = (
+            (
+                await self._s.execute(
+                    text("SELECT tenant_id FROM public.sys_dept WHERE id = :d"),
+                    {"d": dept_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return row is not None and str(row["tenant_id"]) == tenant_id
+
     async def delete_metric(self, *, metric_id: str, tenant_id: str) -> bool:
         hit = (
             await self._s.execute(

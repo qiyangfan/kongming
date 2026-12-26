@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
+from kongming.toolgateway.gateway import UNDELIVERED_EXCS, translate_httpx_error
 from kongming.toolgateway.models import (
     FAILURE_PROTOCOL_PREFIX,
     FAILURE_UNDELIVERED_PREFIX,
@@ -352,15 +353,6 @@ class WebSearchExecutor:
 
     async def __call__(self, *, url: str, payload: dict[str, object], timeout_s: float) -> object:
         """url/payload/timeout 由网关切面给定(域清单口径);执行器只发一次。"""
-        # 未完整取得响应族(拒连在 macOS anyio 后端以 ReadError 浮现,按语义归纳)
-        undelivered = (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.RemoteProtocolError,
-            httpx.ReadError,
-            httpx.WriteError,
-            httpx.CloseError,
-        )
         try:
             async with (
                 httpx.AsyncClient(
@@ -379,13 +371,39 @@ class WebSearchExecutor:
             ):
                 return await self._read_results(resp)
         # 顺序铁律:未送达族(含 ConnectTimeout)先于读超时
-        except undelivered as e:
-            raise WebSearchError(f"{_UNDELIVERED_PREFIX} 联网检索拒连({type(e).__name__})") from e
+        except UNDELIVERED_EXCS as e:
+            # 未完整取得响应族(拒连在 macOS anyio 后端以 ReadError 浮现,
+            # 按语义归纳),重试至多一次
+            raise WebSearchError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="联网检索拒连",
+                    label_timeout="检索读超时",
+                    label_http_status="上游 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except httpx.TimeoutException as e:
             # 读超时=请求已送达、响应未按期 → 响应类不重试
-            raise WebSearchError(f"{_PROTOCOL_PREFIX} 检索读超时({type(e).__name__})") from e
+            raise WebSearchError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="联网检索拒连",
+                    label_timeout="检索读超时",
+                    label_http_status="上游 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except httpx.HTTPStatusError as e:
-            raise WebSearchError(f"{_PROTOCOL_PREFIX} 上游 HTTP {e.response.status_code}") from e
+            raise WebSearchError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="联网检索拒连",
+                    label_timeout="检索读超时",
+                    label_http_status="上游 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except _ResponseTooLarge as e:
             raise WebSearchError(f"{_PROTOCOL_PREFIX} 响应超 {_RESPONSE_CAP // 1024}KB 上限") from e
         except (ValueError, TypeError) as e:
@@ -393,7 +411,23 @@ class WebSearchExecutor:
         except httpx.DecodingError as e:
             # 解码失败继承 RequestError(非 TransportError),不单列会以裸 httpx
             # 异常逃逸收敛链、审计 error_reason 丢结构化前缀
-            raise WebSearchError(f"{_PROTOCOL_PREFIX} 响应解码失败({type(e).__name__})") from e
+            raise WebSearchError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="联网检索拒连",
+                    label_timeout="检索读超时",
+                    label_http_status="上游 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except httpx.TransportError as e:
             # 传输层未枚举残族(防 httpx 分层演进逃逸;同款兜底)
-            raise WebSearchError(f"{_UNDELIVERED_PREFIX} 联网检索拒连({type(e).__name__})") from e
+            raise WebSearchError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="联网检索拒连",
+                    label_timeout="检索读超时",
+                    label_http_status="上游 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e

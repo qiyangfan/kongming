@@ -26,7 +26,8 @@ class RelationExpansionAdapter:
 class TeamMembershipAdapter:
     """组合根适配器:rag 域只见 MemberTeamsReader/MemberRoleReader 窄端口,
     成员关系查询走 team 域既有仓储(只读消费,team 域零改动)。
-    team_ids_of_user 角色全收(可见性按「所在团队」判,VIEWER 亦在集合)。"""
+    team_ids_of_user 角色全收(可见性按「所在团队」判,VIEWER 亦在集合;
+    角色口径单源 team/models.ROLES)。"""
 
     def __init__(self, session: AsyncSession) -> None:
         from kongming.team.repository import SqlTeamRepo

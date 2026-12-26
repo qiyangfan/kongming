@@ -49,6 +49,26 @@ def get_mcp_service(
     )
 
 
+# 管理面探测短超时(秒):远端不可达时创建/更新/测试/同步最多等这么久,
+# 运行时出站(问数链路)维持部署配置超时不变
+_PROBE_TIMEOUT_SEC = 5
+
+
+def get_mcp_service_probe(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    user: CurrentUser,
+) -> McpService:
+    """管理面探测用服务:与 get_mcp_service 同装配,caller 换短超时实例,
+    避免远端不可达把请求挂满运行时全程预算(约 16s)。"""
+    settings = get_settings()
+    return McpService(
+        SqlMcpRepo(session, get_cipher(settings.datasource_encrypt_key)),
+        build_mcp_caller(settings, timeout_sec=_PROBE_TIMEOUT_SEC),
+        _OperLogger(session, user.user_id),
+        breaker=get_mcp_breaker(),
+    )
+
+
 # ── 传输层模型 ──
 
 
@@ -239,7 +259,7 @@ async def list_servers(
 async def create_server(
     body: McpServerIn,
     user: CurrentUser,
-    svc: Annotated[McpService, Depends(get_mcp_service)],
+    svc: Annotated[McpService, Depends(get_mcp_service_probe)],
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
@@ -274,7 +294,7 @@ async def update_server(
     server_id: str,
     body: McpServerUpdateIn,
     user: CurrentUser,
-    svc: Annotated[McpService, Depends(get_mcp_service)],
+    svc: Annotated[McpService, Depends(get_mcp_service_probe)],
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
@@ -358,7 +378,7 @@ async def delete_server(
 async def test_server(
     server_id: str,
     user: CurrentUser,
-    svc: Annotated[McpService, Depends(get_mcp_service)],
+    svc: Annotated[McpService, Depends(get_mcp_service_probe)],
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpTestOut:
@@ -377,7 +397,7 @@ async def test_server(
 async def sync_server(
     server_id: str,
     user: CurrentUser,
-    svc: Annotated[McpService, Depends(get_mcp_service)],
+    svc: Annotated[McpService, Depends(get_mcp_service_probe)],
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpSyncOut:

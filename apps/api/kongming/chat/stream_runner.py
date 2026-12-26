@@ -130,6 +130,7 @@ class AgentStreamConsumer:
         finalizer: ReplyFinalizer,
         repo: ChatRepo,
         implicit_memory_task: "Callable[..., Coroutine[Any, Any, None]] | None" = None,
+        scoring_task: "Callable[..., Coroutine[Any, Any, None]] | None" = None,
         turns: TurnRegistry | None = None,
         federation: TurnFederation | None = None,
         voice_binding: "VoiceTurnBinding | None" = None,
@@ -140,6 +141,7 @@ class AgentStreamConsumer:
         self._finalizer = finalizer
         self._repo = repo
         self._implicit_memory_task = implicit_memory_task
+        self._scoring_task = scoring_task
         self._turns = turns
         self._federation = federation
         self._voice_binding = voice_binding
@@ -418,7 +420,6 @@ class AgentStreamConsumer:
                     trace_id=p.trace_id,
                     attachments=p.attachments,
                     user_id=p.user_id,
-                    is_react=is_react,
                     stage_trace=stage_trace,
                     turns=store.turns if p.turn_open else None,
                 )
@@ -449,6 +450,16 @@ class AgentStreamConsumer:
                 )
             if summary_trigger is not None:
                 spawn_background(summary_trigger(outcome.session_id, p.trace_id, p.resolved_key))
+        # 答案异步评分(spec:成功 persist recipe 轮;ReAct 轮与不落库轮排除;
+        # is_react 此处成为活判定——任务内再守卫 role/status/证据)
+        if (
+            is_react is False
+            and outcome.success
+            and persist
+            and outcome.message_id is not None
+            and self._scoring_task is not None
+        ):
+            spawn_background(self._scoring_task(message_id=outcome.message_id, agent=self._agent))
         return outcome
 
     def _spawn_implicit_memory(

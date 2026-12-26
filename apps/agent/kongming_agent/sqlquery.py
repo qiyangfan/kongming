@@ -12,8 +12,13 @@ from typing import Any, Protocol, cast
 
 from sqlglot import exp
 
-from kongming_agent.schemagraph import GraphTable, SchemaGraph, TableKey, schema_hint_keys
-from kongming_agent.sqlprecheck import mentioned_in_question
+from kongming_agent.schemagraph import (
+    GraphTable,
+    SchemaGraph,
+    TableKey,
+    mentioned_in_question,
+    schema_hint_keys,
+)
 
 _LABEL_SPLIT = re.compile(r"[（(\-—:：,，;；/、\s]")
 _QUALIFIED = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b")
@@ -260,6 +265,7 @@ def names_table(graph: SchemaGraph, question: str, table: GraphTable, *, within:
     (「到达城市」对「城市」看「到达」)。"""
     text = question.lower().strip()
     label = table_label(table).lower().strip()
+
     if mentioned_in_question(text, table):
         return True
     rest = (

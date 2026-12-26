@@ -443,25 +443,23 @@ async def _tenant_id_by_key(session: AsyncSession, tenant_key: str) -> str | Non
 
 
 async def _semantic_hints(
-    session: AsyncSession, req: RetrieveIn, schema_hint: str
+    session: AsyncSession, req: RetrieveIn, recalled_keys: list[tuple[str, str]]
 ) -> tuple[str, str, list["MetricHit"]]:
-    """语义段:按召回表集合生成关系/指标提示;失败降级为空提示。"""
+    """语义段:按召回表集合生成关系/指标提示;失败降级为空提示。
+
+    表集合用 RagContext.recalled_keys(结构化键),不从 schema_hint
+    文本反解析——提示格式变化不再影响注入面。"""
     relations_hint = ""
     metric_hints = ""
     metric_hits: list[MetricHit] = []
     try:
-        import re as _re
-
         from kongming.semantic.adapters import CallerDeptScopeAdapter
         from kongming.semantic.repository import SqlSemanticRepo
         from kongming.semantic.service import SemanticService
 
         tid_row = await _tenant_id_by_key(session, req.tenant_key)
         if tid_row:
-            # 召回形态唯一:build_schema_hint=`schema.table(列…)`;
-            # 「表 x.y」形态只存在于 agent 侧内省回退,不经此处
-            tables = _re.findall(r"^([\w]+\.[\w]+)\(", schema_hint, _re.M)
-            tables = list(dict.fromkeys(tables))
+            tables = list(dict.fromkeys(f"{s}.{t}" for s, t in recalled_keys))
             relations_hint, metric_hints, metric_hits = await SemanticService(
                 SqlSemanticRepo(session),
                 # 指标注入面按调用者 data_scope 收窄(解析失败 service 内读面降级)
@@ -490,7 +488,7 @@ async def _doc_hints(
     plan: dict[str, object] | None = None
     try:
         from kongming.rag.documents_factory import build_document_repo
-        from kongming.rag.documents_service import retrieve_docs_with_plan
+        from kongming.rag.documents_retrieval import retrieve_docs_with_plan
         from kongming.rag.entity_extract import doc_entity_extractor_scope
         from kongming.rag.rerank import build_doc_reranker
 
@@ -563,7 +561,7 @@ async def rag_retrieve(
     )
     # 语义提示用于收窄召回表集合；生成失败时传空提示继续召回。
     relations_hint, metric_hints, metric_hits_objs = await _semantic_hints(
-        session, req, schema_hint
+        session, req, list(ctx.recalled_keys)
     )
     relations_hint = merge_hint_lines(relations_hint, graph_relations)
     doc_hints, doc_plan = await _doc_hints(session, req)
@@ -671,7 +669,7 @@ async def _ingest_doc_upload(
 ) -> tuple[str, int, bool]:
     """分块+embedding+覆盖落库;空文档/超块数/并发同名冲突映射为对应状态码。"""
     from kongming.rag.documents_factory import build_document_repo
-    from kongming.rag.documents_service import DocumentConflict, upload_document
+    from kongming.rag.documents_ingest import DocumentConflict, upload_document
     from kongming.rag.entity_extract import build_doc_entity_extractor
 
     try:
@@ -750,7 +748,7 @@ async def enrich_doc(
     DOC_ENTITY_PERSIST_FAILED,两者都保留排队作业——失败若也报 200 entities=0,
     既与「文档确实没有实体」同形,又会清掉排队作业让该文档再无抽取机会。"""
     from kongming.rag.documents_factory import build_document_repo
-    from kongming.rag.documents_service import DocNotFound, enrich_document
+    from kongming.rag.documents_ingest import DocNotFound, enrich_document
     from kongming.rag.entity_extract import doc_entity_extractor_scope
 
     svc = get_rag_service_dep(session)
@@ -798,7 +796,7 @@ async def retrieval_probe(
 ) -> RetrievalProbeOut:
     """文档检索试跑(只读零副作用):逐路命中/融合名次/父块回填,与主检索同源。"""
     from kongming.rag.documents_factory import build_document_repo
-    from kongming.rag.documents_service import probe_docs
+    from kongming.rag.documents_retrieval import probe_docs
     from kongming.rag.entity_extract import doc_entity_extractor_scope
     from kongming.rag.rerank import build_doc_reranker
 

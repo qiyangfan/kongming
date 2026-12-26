@@ -649,6 +649,7 @@ class SuggestionRepository:
         self._s = session
 
     async def find(self, *, tenant_id: str, datasource_key: str) -> Suggestion | None:
+        """读缓存建议问题(tenant+datasource 唯一键;无记录返回 None)。"""
         row = (
             (
                 await self._s.execute(

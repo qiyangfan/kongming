@@ -1,7 +1,6 @@
 /* 触发器执行历史弹窗:按时间倒序分页展示执行状态、尝试次数与失败原因。 */
 
 import { Badge } from "@kongming/ui/badge";
-import { Button } from "@kongming/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -11,6 +10,7 @@ import {
 } from "@kongming/ui/dialog";
 import { EmptyState } from "@kongming/ui/empty-state";
 import { ErrorAlert } from "@kongming/ui/error-alert";
+import { Pagination } from "@kongming/ui/pagination";
 import { StatusBadge } from "@kongming/ui/status-badge";
 import type { TriggerItem, TriggerRunItem } from "@kongming/api-client/trigger-api";
 import { formatDateTime, formatDuration } from "@kongming/api-client/datetime";
@@ -73,27 +73,13 @@ export function TriggersHistoryDialog(props: TriggersHistoryDialogProps) {
           })()}
         </div>
         {(total ?? 0) > PAGE_SIZE && (
-          <div className="flex items-center justify-between pt-2">
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={page <= 1}
-              onClick={() => onPageChange(page - 1)}
-            >
-              上一页
-            </Button>
-            <span className="text-xs text-muted-foreground">
-              第 {page} / {Math.ceil((total ?? 0) / PAGE_SIZE)} 页
-            </span>
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={page * PAGE_SIZE >= (total ?? 0)}
-              onClick={() => onPageChange(page + 1)}
-            >
-              下一页
-            </Button>
-          </div>
+          <Pagination
+            size="xs"
+            className="pt-2"
+            page={page}
+            pageCount={Math.ceil((total ?? 0) / PAGE_SIZE)}
+            onPageChange={onPageChange}
+          />
         )}
       </DialogContent>
     </Dialog>

@@ -150,7 +150,7 @@ class DocReranker:
     """精排执行器:单次供应商协议适配(POST + Bearer);零治理。
 
     失败在执行器内收敛为 RerankError(三类 reason);降级决策与用量留痕由
-    检索编排(documents_service)承担。transport 仅测试注入;凭证只在
+    检索编排(documents_retrieval)承担。transport 仅测试注入;凭证只在
     构造期注入,只进请求头。"""
 
     def __init__(

@@ -2,6 +2,11 @@
 
 无 service 层:本域零业务规则(落库+聚合直读),用例过薄不设 service
 (宪法分层「组织」非每层必有;领域规则出现时再引入)。
+
+可见性口径:管理面 summary/page 按调用者 data_scope 收敛——ALL=全量,
+其余档=绑定 ACTIVE 租户集(tenant_ids 参数,None=不过滤;收敛在 router
+编排完成)。trend/timeline 刻意全局:趋势无租户维度输出,时间线按
+trace_id 排查(观测查询,与 audit 同口径)。
 """
 
 from typing import Any
@@ -114,13 +119,19 @@ class SqlLlmUsageRepo:
         return inserted
 
     async def summary(
-        self, *, start: object = None, end: object = None, protocol: str | None = None
+        self,
+        *,
+        start: object = None,
+        end: object = None,
+        protocol: str | None = None,
+        tenant_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """按租户+模型+任务聚合(时间范围可选;tenant 未反解归 unknown)。
         补失败次数与延迟统计——延迟仅 SUCCESS 且 latency_ms 非空参与
         (失败耗时语义归时间线,聚合指标保持成功口径干净;无样本组 avg 为
         None、max 为 None)。protocol 为过滤型筛选(不新增分组键)
-        ——同名模型跨协议条目流量可拆分,不过滤时与现状逐字一致。"""
+        ——同名模型跨协议条目流量可拆分,不过滤时与现状逐字一致。
+        tenant_ids 非 None=可见性收敛至绑定租户集(空列表=空集)。"""
         conditions = ["1=1"]
         params: dict[str, object] = {}
         if start:
@@ -132,6 +143,9 @@ class SqlLlmUsageRepo:
         if protocol:
             conditions.append("u.protocol = :protocol")
             params["protocol"] = protocol
+        if tenant_ids is not None:
+            conditions.append("u.tenant_id = ANY(CAST(:t_ids AS uuid[]))")
+            params["t_ids"] = tenant_ids
         where = " AND ".join(conditions)
         rows = (
             (
@@ -212,12 +226,15 @@ class SqlLlmUsageRepo:
         trace_id: str | None = None,
         tenant_id: str | None = None,
         protocol: str | None = None,
+        tenant_ids: list[str] | None = None,
     ) -> tuple[int, list[dict[str, Any]]]:
         """明细分页(created_at 倒序;model/task/status/trace_id/tenant 筛选)。
         protocol 过滤 + 行含 protocol 列(null 行原样返回不炸)。
         返回 (total, rows);tenant 未反解归 unknown(展示口径);租户筛选经
         u.tenant_id 直滤——该租户全部行均返回,含 tenant_key 反解失败展示为
-        unknown 的行(展示 unknown ≠ 无 tenant_id)。"""
+        unknown 的行(展示 unknown ≠ 无 tenant_id)。
+        tenant_ids 非 None=可见性收敛至绑定租户集(空列表=空集),与显式
+        tenant_id 筛选取交集。"""
         conditions = ["1=1"]
         params: dict[str, object] = {"limit": limit, "offset": offset}
         if model:
@@ -238,6 +255,9 @@ class SqlLlmUsageRepo:
         if protocol:
             conditions.append("u.protocol = :protocol")
             params["protocol"] = protocol
+        if tenant_ids is not None:
+            conditions.append("u.tenant_id = ANY(CAST(:t_ids AS uuid[]))")
+            params["t_ids"] = tenant_ids
         where = " AND ".join(conditions)
         total = int(
             (
@@ -290,3 +310,18 @@ class SqlLlmUsageRepo:
             .all()
         )
         return [dict(r) for r in rows]
+
+    async def list_bound_tenant_ids(self, *, user_id: str) -> list[str]:
+        """查询方绑定租户全集(ACTIVE;非 ALL 权限方的收敛源——观测面越权
+        可见性等同数据越权,quality/audit 同款口径)。"""
+        rows = (
+            await self._s.execute(
+                text(
+                    "SELECT t.id FROM public.sys_tenant t"
+                    " JOIN public.sys_user_tenant ut ON ut.tenant_id = t.id"
+                    " WHERE ut.user_id = :u AND t.status = 'ACTIVE'"
+                ),
+                {"u": user_id},
+            )
+        ).all()
+        return [str(r[0]) for r in rows]

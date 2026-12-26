@@ -23,6 +23,7 @@ from kongming.toolcall.repository import SqlToolCallRepo
 if TYPE_CHECKING:
     from kongming.connector.service import ConnectorService
     from kongming.mcp.service import McpService
+    from kongming.memory.service import MemoryService
 
 log = logging.getLogger(__name__)
 
@@ -139,34 +140,30 @@ class MemoryAdapter:
     """记忆端口绑定:独立短会话(同步/流式/后台任务通用);
     form_explicit 的敏感拒绝转 False(适配端口 bool 语义)。"""
 
-    async def recall_hint(self, *, user_id: str, tenant_id: str, question: str) -> str:
+    def _memory_service(self) -> tuple[AsyncSession, "MemoryService"]:
+        """开独立短会话并装配 MemoryService(五端口方法共用的构建段)。"""
         from kongming.memory.repository import SqlMemoryRepo
         from kongming.memory.service import MemoryService
         from kongming.rag.agent_callback import get_agent_rag_client
         from kongming.redis_client import get_redis
 
-        async with get_sessionmaker()() as s:
-            svc = MemoryService(
-                SqlMemoryRepo(s),
-                get_agent_rag_client(get_redis()),
-                SqlOperLogRepo(s),
-                _TeamRolesAdapter(),
-            )
+        s = get_sessionmaker()()
+        svc = MemoryService(
+            SqlMemoryRepo(s),
+            get_agent_rag_client(get_redis()),
+            SqlOperLogRepo(s),
+            _TeamRolesAdapter(),
+        )
+        return s, svc
+
+    async def recall_hint(self, *, user_id: str, tenant_id: str, question: str) -> str:
+        s, svc = self._memory_service()
+        async with s:
             return await svc.recall_hint(user_id=user_id, tenant_id=tenant_id, question=question)
 
     async def preference_hint(self, *, user_id: str, tenant_id: str) -> str:
-        from kongming.memory.repository import SqlMemoryRepo
-        from kongming.memory.service import MemoryService
-        from kongming.rag.agent_callback import get_agent_rag_client
-        from kongming.redis_client import get_redis
-
-        async with get_sessionmaker()() as s:
-            svc = MemoryService(
-                SqlMemoryRepo(s),
-                get_agent_rag_client(get_redis()),
-                SqlOperLogRepo(s),
-                _TeamRolesAdapter(),
-            )
+        s, svc = self._memory_service()
+        async with s:
             return await svc.preference_hint(user_id=user_id, tenant_id=tenant_id)
 
     async def explicit_intent(self, question: str) -> str | None:
@@ -175,18 +172,10 @@ class MemoryAdapter:
         return extract_explicit_intent(question)
 
     async def form_explicit(self, *, user_id: str, tenant_id: str, content: str) -> bool:
-        from kongming.memory.repository import SqlMemoryRepo
-        from kongming.memory.service import MemoryService, SensitiveContentRejected
-        from kongming.rag.agent_callback import get_agent_rag_client
-        from kongming.redis_client import get_redis
+        from kongming.memory.service import SensitiveContentRejected
 
-        async with get_sessionmaker()() as s:
-            svc = MemoryService(
-                SqlMemoryRepo(s),
-                get_agent_rag_client(get_redis()),
-                SqlOperLogRepo(s),
-                _TeamRolesAdapter(),
-            )
+        s, svc = self._memory_service()
+        async with s:
             try:
                 await svc.form_explicit(user_id=user_id, tenant_id=tenant_id, content=content)
             except SensitiveContentRejected:
@@ -201,18 +190,8 @@ class MemoryAdapter:
         candidates: list[dict[str, object]],
         pref_revision: int | None = None,
     ) -> int:
-        from kongming.memory.repository import SqlMemoryRepo
-        from kongming.memory.service import MemoryService
-        from kongming.rag.agent_callback import get_agent_rag_client
-        from kongming.redis_client import get_redis
-
-        async with get_sessionmaker()() as s:
-            svc = MemoryService(
-                SqlMemoryRepo(s),
-                get_agent_rag_client(get_redis()),
-                SqlOperLogRepo(s),
-                _TeamRolesAdapter(),
-            )
+        s, svc = self._memory_service()
+        async with s:
             return await svc.form_implicit(
                 user_id=user_id,
                 tenant_id=tenant_id,
@@ -221,18 +200,8 @@ class MemoryAdapter:
             )
 
     async def current_revision(self, *, user_id: str, tenant_id: str) -> int | None:
-        from kongming.memory.repository import SqlMemoryRepo
-        from kongming.memory.service import MemoryService
-        from kongming.rag.agent_callback import get_agent_rag_client
-        from kongming.redis_client import get_redis
-
-        async with get_sessionmaker()() as s:
-            svc = MemoryService(
-                SqlMemoryRepo(s),
-                get_agent_rag_client(get_redis()),
-                SqlOperLogRepo(s),
-                _TeamRolesAdapter(),
-            )
+        s, svc = self._memory_service()
+        async with s:
             return await svc.current_revision(user_id=user_id, tenant_id=tenant_id)
 
 
@@ -349,14 +318,10 @@ class ChatGuardrail:
     async def check_input(
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> tuple[bool, list[str]]:
-        from kongming.guardrail.repository import (
-            SqlGuardrailAuditWriter,
-            SqlGuardrailRepo,
-        )
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
         async with get_sessionmaker()() as s:
-            svc = GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())
+            svc = open_guardrail_service(s)
             verdict = await svc.evaluate_input(
                 trace_id=trace_id, user_id=user_id, tenant_id=tenant_id, texts=texts
             )
@@ -365,14 +330,10 @@ class ChatGuardrail:
     async def filter_output(
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> list[str]:
-        from kongming.guardrail.repository import (
-            SqlGuardrailAuditWriter,
-            SqlGuardrailRepo,
-        )
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
         async with get_sessionmaker()() as s:
-            svc = GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())
+            svc = open_guardrail_service(s)
             return await svc.evaluate_outputs(
                 trace_id=trace_id,
                 user_id=user_id,

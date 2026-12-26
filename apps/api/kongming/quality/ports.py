@@ -4,6 +4,7 @@
 """
 
 from collections.abc import Coroutine
+from datetime import datetime
 from typing import Any, Protocol
 
 
@@ -15,8 +16,8 @@ class QualityRepo(Protocol):
         self,
         *,
         tenant_ids: list[str] | None,
-        start: object | None,
-        end: object | None,
+        start: datetime | None,
+        end: datetime | None,
         low_score_threshold: int,
     ) -> Coroutine[Any, Any, dict[str, Any]]: ...
 
@@ -25,11 +26,11 @@ class QualityRepo(Protocol):
     ) -> Coroutine[Any, Any, list[dict[str, Any]]]: ...
 
     def by_datasource(
-        self, *, tenant_ids: list[str] | None, start: object | None, end: object | None
+        self, *, tenant_ids: list[str] | None, start: datetime | None, end: datetime | None
     ) -> Coroutine[Any, Any, list[dict[str, Any]]]: ...
 
     def by_prompt_version(
-        self, *, tenant_ids: list[str] | None, start: object | None, end: object | None
+        self, *, tenant_ids: list[str] | None, start: datetime | None, end: datetime | None
     ) -> Coroutine[Any, Any, list[dict[str, Any]]]: ...
 
     def page(
@@ -39,8 +40,8 @@ class QualityRepo(Protocol):
         status: str | None,
         datasource_key: str | None,
         fallback: str | None,
-        start: object | None,
-        end: object | None,
+        start: datetime | None,
+        end: datetime | None,
         page: int,
         size: int,
     ) -> Coroutine[Any, Any, tuple[int, list[dict[str, Any]]]]: ...
@@ -64,8 +65,8 @@ class QualityRepo(Protocol):
         status: str | None,
         datasource_key: str | None,
         fallback: str | None,
-        start: object | None,
-        end: object | None,
+        start: datetime | None,
+        end: datetime | None,
         limit: int,
     ) -> Coroutine[Any, Any, list[dict[str, Any]]]: ...
 

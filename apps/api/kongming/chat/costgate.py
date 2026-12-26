@@ -14,10 +14,11 @@ from contextvars import ContextVar
 from typing import Protocol
 
 from kongming.quota import check_quota
-
-_TZ = dt.timezone(dt.timedelta(hours=8))  # Asia/Shanghai(与 billing 同口径)
+from kongming.tz import ASIA_SHANGHAI
 
 log = logging.getLogger(__name__)
+
+_QUOTA_WARN_PCT = 80  # 配额预警线百分比(_check_quota_dim 判警与 _warn_header 拼头共用)
 
 # 达预警线值(请求域;与 audit 的 client_ip_var 同范式——横切回传响应头,
 # 免穿 service→outcome 多层 dataclass)。每请求独立 task,无跨请求泄漏。
@@ -72,7 +73,7 @@ class ChatQuotaUnavailable(Exception):
 
 def day_window(now: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
     """Asia/Shanghai 当月/当日起点(纯函数,可测)。"""
-    local = now.astimezone(_TZ)
+    local = now.astimezone(ASIA_SHANGHAI)
     day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
     month_start = day_start.replace(day=1)
     return day_start, month_start
@@ -138,7 +139,7 @@ class ChatCostGate:
         """单维配额判定:超限拒绝;达预警线仅记审计。limit<=0 不限。"""
         if limit <= 0:
             return
-        v = check_quota(used=used, limit=limit, warn_pct=80, dimension="CALLS")
+        v = check_quota(used=used, limit=limit, warn_pct=_QUOTA_WARN_PCT, dimension="CALLS")
         if not v.allowed:
             await self._reject(tenant_id, dimension, used, limit)
         if v.warn:
@@ -148,9 +149,9 @@ class ChatCostGate:
     def _warn_header(*, used_day: int, used_month: int, daily: int, monthly: int) -> str:
         """预警头:任一维达线即带(维度: 已用/限额),逗号连接。"""
         warns: list[str] = []
-        if daily > 0 and used_day * 100 >= daily * 80:
+        if daily > 0 and used_day * 100 >= daily * _QUOTA_WARN_PCT:
             warns.append(f"CHAT_DAILY_CALLS:{used_day}/{daily}")
-        if monthly > 0 and used_month * 100 >= monthly * 80:
+        if monthly > 0 and used_month * 100 >= monthly * _QUOTA_WARN_PCT:
             warns.append(f"CHAT_MONTHLY_CALLS:{used_month}/{monthly}")
         return ",".join(warns)
 
@@ -160,7 +161,7 @@ class ChatCostGate:
         if self._counter is None:
             return ""  # 无配额维(bot 面):仅速率闸
         daily, monthly = await self._limits(tenant_id)
-        day_start, month_start = day_window(self._now or dt.datetime.now(_TZ))
+        day_start, month_start = day_window(self._now or dt.datetime.now(ASIA_SHANGHAI))
         try:
             used_day, used_month = await self._counter.count_calls(
                 tenant_id=tenant_id, day_start=day_start, month_start=month_start

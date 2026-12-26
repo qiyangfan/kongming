@@ -11,7 +11,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.chat.dependencies import get_agent_client
-from kongming.chat.models import humanize_stats, relabel_column_mentions, resolve_column_labels
+from kongming.chat.presentation import (
+    humanize_stats,
+    relabel_column_mentions,
+    resolve_column_labels,
+)
 from kongming.main import app
 from tests.conftest import MakeUser
 from tests.test_chat_query import FakeAgent, _auth, _pass_reply, _user_with_chat_perm

@@ -20,6 +20,8 @@ from kongming.rag.models import (
 )
 from kongming.rag.schema_graph import SchemaGraph
 
+EMBED_BATCH_LIMIT = 64  # agent /internal/embedding 单批上限,超限 422 静默失败
+
 
 class EmbeddingError(Exception):
     """embedding 服务不可用(端点失败/网络/超时)——调用方按降级处理。"""
@@ -137,8 +139,10 @@ class MemberTeamsReader(Protocol):
     组合适配,组合根注入,team 域零改动)。
 
     返回该用户全部团队 id(角色不分——可见性按「所在团队」判,VIEWER 亦在
-    集合内,与 team/models.visible 同判)。未注入/无身份=空集合=纯公共形态
-    (既有调用方)。"""
+    集合内;语义对应 team/models.visible 的成员可见分支,rag 侧为 SQL 集合
+    形态 team_id IS NULL OR team_id = ANY(可见集合),单条 creator/角色判定
+    由 team 域 visible() 单源承载)。
+    未注入/无身份=空集合=纯公共形态(既有调用方)。"""
 
     async def team_ids_of_user(self, user_id: str) -> list[str]: ...
 
@@ -379,3 +383,181 @@ class CoverageRepo(Protocol):
     async def history_overview(self, *, tenant_id: str, datasource_key: str) -> HistoryOverview:
         """few-shot 通道概况:成功沉淀条数/去重问题数/上限占用。"""
         ...
+
+
+# ── 文档域异常(实现与用例层共用;repo 把驱动错误翻译成领域语义) ──
+
+
+class DocumentConflict(Exception):
+    """同名并发上传唯一约束冲突(映射 409)。"""
+
+
+class DocNotFound(Exception):
+    """文档不存在或不在该租户(映射 404 同形)。"""
+
+
+class DocumentStoreError(Exception):
+    """文档存储读路径失败(连接/查询层错误;写路径语义由调用方按驱动异常处理)。"""
+
+
+class DocumentRepo(EntityGraphPort, Protocol):
+    """文档检索/上传/实体伴表的持久化窄端口(实现=documents_repo.SqlDocumentRepo)。
+
+    service 与 recall 编排零框架依赖:全部持久化经本协议;事务收口
+    (commit/rollback)由用例编排显式调用,协议不假设事务边界。"""
+
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+    async def find_by_name(
+        self, *, tenant_id: str, datasource_key: str, doc_name: str
+    ) -> dict[str, Any] | None: ...
+
+    async def replace_document(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        doc_name: str,
+        content_hash: str,
+        chunks: list[dict[str, object]],
+        vectors: list[list[float] | None],
+        pages: list[dict[str, object]] | None = None,
+        parse_profile: str | None = None,
+        parser_version: str | None = None,
+        page_count: int | None = None,
+    ) -> str: ...
+
+    async def enqueue_entity_job(
+        self, *, tenant_id: str, datasource_key: str, document_id: str
+    ) -> None: ...
+
+    async def ensure_entity_job(
+        self, *, tenant_id: str, datasource_key: str, document_id: str
+    ) -> None: ...
+
+    async def upsert_profile(
+        self,
+        *,
+        document_id: str,
+        tenant_id: str,
+        datasource_key: str,
+        title: str,
+        profile_text: str,
+        alias_keys: list[str],
+        embedding: list[float] | None,
+    ) -> None: ...
+
+    async def fetch_doc_for_enrich(
+        self, *, tenant_id: str, doc_id: str
+    ) -> dict[str, Any] | None: ...
+
+    async def replace_entities(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        document_id: str,
+        rows: list[tuple[str, str, str, str]],
+    ) -> int: ...
+
+    async def entity_index_ready(self, *, tenant_id: str, datasource_key: str) -> bool: ...
+
+    async def has_pending_entity_jobs(self, *, tenant_id: str, datasource_key: str) -> bool: ...
+
+    async def entity_coverage(self, *, tenant_id: str, datasource_key: str) -> dict[str, int]: ...
+
+    async def list_chunks(
+        self, *, doc_id: str, tenant_id: str, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]: ...
+
+    async def fetch_parents(
+        self, *, tenant_id: str, parent_ids: list[str]
+    ) -> list[dict[str, Any]]: ...
+
+    async def fetch_child_texts(
+        self, *, tenant_id: str, datasource_key: str, child_ids: list[str]
+    ) -> dict[str, str]: ...
+
+    async def seed_sibling_child_ids(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        seed_ids: list[str],
+        limit: int = 32,
+    ) -> list[str]: ...
+
+    async def recall_children_fulltext(
+        self, *, tenant_id: str, datasource_key: str, question: str, top_k: int
+    ) -> list[dict[str, Any]]: ...
+
+    async def match_entity_names(
+        self, *, tenant_id: str, datasource_key: str, question: str, limit: int
+    ) -> list[str]: ...
+
+    async def recall_children_vector(
+        self, *, tenant_id: str, datasource_key: str, vector: list[float], top_k: int
+    ) -> list[dict[str, Any]]: ...
+
+    async def recall_parents_vector_in_documents(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        document_ids: list[str],
+        vector: list[float],
+        per_doc: int = 1,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]: ...
+
+    async def links_for_documents(
+        self, *, tenant_id: str, datasource_key: str, document_ids: list[str]
+    ) -> list[dict[str, Any]]: ...
+
+    async def list_document_names(
+        self, *, tenant_id: str, datasource_key: str
+    ) -> list[dict[str, Any]]: ...
+
+
+class DocumentLinkRepo(Protocol):
+    """实体链接用例的画像别名/候选窄面(实现=SqlDocumentRepo;见 link_resolution)。
+
+    独立于 DocumentRepo:链接用例只读画像与父块,不触及文档写路径。"""
+
+    async def fetch_parents(
+        self, *, tenant_id: str, parent_ids: list[str]
+    ) -> list[dict[str, Any]]: ...
+
+    async def profile_aliases(
+        self, *, tenant_id: str, datasource_key: str
+    ) -> list[dict[str, Any]]: ...
+
+    async def profile_candidates(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        vector: list[float],
+        limit: int,
+    ) -> list[dict[str, Any]]: ...
+
+    async def parents_for_documents(
+        self, *, tenant_id: str, document_ids: list[str]
+    ) -> list[dict[str, Any]]: ...
+
+    async def recall_parents_vector_in_documents(
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        document_ids: list[str],
+        vector: list[float],
+        per_doc: int = 1,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]: ...
+
+    async def links_for_documents(
+        self, *, tenant_id: str, datasource_key: str, document_ids: list[str]
+    ) -> list[dict[str, Any]]: ...

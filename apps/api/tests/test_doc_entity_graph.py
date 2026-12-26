@@ -10,14 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
 from kongming.config import get_settings
-from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import (
+from kongming.rag.documents_ingest import (
     _title_subject_seed,
     _title_subject_variants,
     build_entity_graph_state,
-    probe_docs,
     upload_document,
 )
+from kongming.rag.documents_repo import SqlDocumentRepo
+from kongming.rag.documents_retrieval import probe_docs
 from tests.doc_helpers import tid_default
 from tests.test_doc_entity_recall import _FakeExtractor, _first_child_id, _seed_entity
 
@@ -352,7 +352,7 @@ async def test_seed_entities_prefer_seed_hit_chunk(session: AsyncSession) -> Non
         name="PWC",
         role="ORG",
     )
-    names = await SqlDocumentRepo(session)._fetch_seed_entities(
+    names = await SqlDocumentRepo(session)._entities._fetch_seed_entities(  # pyright: ignore[reportPrivateUsage]
         tenant_id=tid,
         datasource_key="default",
         chunk_ids=[last_child],

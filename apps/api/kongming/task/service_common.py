@@ -18,6 +18,16 @@ def epoch_mismatch(task: dict[str, Any], epoch: int | None) -> bool:
     return epoch is not None and epoch != int(task.get("dispatch_epoch") or 0)
 
 
+async def assert_all_steps_done(repo: TaskRepo, *, task_id: str) -> None:
+    """DONE 前置:全部步骤须 DONE(spec:SKIPPED/FAILED 也是未完成,
+    不得借终态口径全称完成);存在未完成步骤抛 TaskConflict。"""
+    steps = await repo.get_steps(task_id=task_id)
+    open_steps = [s for s in steps if s["status"] != m.S_DONE]
+    if open_steps:
+        states = ",".join(sorted({str(s["status"]) for s in open_steps}))
+        raise TaskConflict(f"存在未完成步骤({states}),不可 DONE")
+
+
 async def move_task(
     repo: TaskRepo,
     *,

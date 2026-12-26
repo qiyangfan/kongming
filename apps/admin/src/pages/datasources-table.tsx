@@ -1,15 +1,6 @@
 /* 数据源列表与删除确认对话框。 */
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
-import { Button } from "@kongming/ui/button";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { StatusSwitch } from "@kongming/ui/status-switch";
 import { DataView } from "@kongming/ui/data-view";
 import type { DatasourceItemOut } from "@kongming/api-client/datasource-api";
@@ -123,27 +114,14 @@ interface DeleteDatasourceDialogProps {
 /** 删除数据源确认:成功才关,失败保持开启并展示错误。 */
 export function DeleteDatasourceDialog(props: DeleteDatasourceDialogProps) {
   return (
-    <AlertDialog open={props.deleting !== null} onOpenChange={(open) => !open && props.onClose()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除数据源 {props.deleting?.datasource_key}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            删除立即生效且不可恢复:删除后,使用该数据源的问答将直接报错。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {props.error && (
-          <p className="text-destructive text-sm" role="alert">
-            {props.error.message}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          {/* 受控关闭:mutation 成功才关对话框,失败保持开启展示错误 */}
-          <Button variant="destructive" onClick={props.onConfirm} disabled={props.pending}>
-            {props.pending ? "删除中…" : "删除"}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      open={props.deleting !== null}
+      onOpenChange={(open) => !open && props.onClose()}
+      title={<>删除数据源 {props.deleting?.datasource_key}?</>}
+      description="删除立即生效且不可恢复:删除后,使用该数据源的问答将直接报错。"
+      error={props.error?.message ?? ""}
+      pending={props.pending}
+      onConfirm={props.onConfirm}
+    />
   );
 }

@@ -58,7 +58,8 @@ function FeedbackTrendChart({ trend }: { trend: FeedbackTrendPoint[] }) {
       option={option}
       notMerge
       lazyUpdate
-      style={{ height: 220, width: "100%" }}
+      className="w-full"
+      style={{ height: 220 }}
       opts={{ renderer: "canvas" }}
     />
   );

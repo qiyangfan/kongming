@@ -10,12 +10,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
-from kongming.rag.doc_links import normalize_link_key, normalize_match_text
+from kongming.rag.doc_links import LEADING_PRONOUN_RE, normalize_link_key, normalize_match_text
+from kongming.rag.models import merge_with_quota
 
 PROFILE_MIN_SCORE = 0.55
 MAX_LINKS = 2
 
-_PRONOUN = re.compile(r"^(它|他|她|它们|他们|她们|这|那|该|此)")
 _PAREN = re.compile(r"[（(]([^）)]+)[）)]")
 
 
@@ -229,7 +229,7 @@ def _choose(  # noqa: C901  # pylint: disable=too-many-locals  # 代词/上下�
 
     句首标题即使文档已被原检索覆盖也优先:文档级覆盖不代表该子句需要的
     父块已在结果里(如长文档里承载下一跳实体的段落)。"""
-    if _PRONOUN.match(clause.strip()) and previous is not None:
+    if LEADING_PRONOUN_RE.match(clause.strip()) and previous is not None:
         if previous.secondary_document_id:
             return ClauseLink(
                 index=index,
@@ -390,11 +390,9 @@ def merge_link_parent_ids(
 ) -> list[str]:
     """原序优先保留前 top_k-len(link) 个,链接父块补尾,再用原序补足。"""
     # 至少保留主路首位:链接块不能把主路 top-1 顶掉
-    keep = max(top_k - len(link_parents), min(len(parent_ids), 1))
-    merged: list[str] = []
-    for pid in [*parent_ids[:keep], *link_parents, *parent_ids[keep:]]:
-        if pid not in merged:
-            merged.append(pid)
-        if len(merged) >= top_k:
-            break
-    return merged[:top_k]
+    return merge_with_quota(
+        parent_ids,
+        link_parents,
+        keep=max(top_k - len(link_parents), min(len(parent_ids), 1)),
+        top_k=top_k,
+    )

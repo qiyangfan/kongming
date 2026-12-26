@@ -911,14 +911,17 @@ def test_lifespan_websearch_misconfig_warns_and_degrades(
     """dev 告警降级(spec SHALL):组合残缺 → kongming.main 显式告警,且装配
     条件与告警同源(域不注册);合法缺省 → 静默零感知。"""
     from kongming.config import get_settings
-    from kongming.main import _warn_websearch_misconfiguration
+    from kongming.main import _warn_misconfigurations
     from kongming.toolcall import registry
 
     s = get_settings()
     monkeypatch.setattr(s, "websearch_provider", "tavily")
     monkeypatch.setattr(s, "websearch_api_key", "")
+    # main 导入期 setup_logging 清空根 handler(含 caplog 的收集器),断言前重挂、结束即摘。
+    logging.getLogger().addHandler(caplog.handler)
     with caplog.at_level(logging.WARNING, logger="kongming.main"):
-        _warn_websearch_misconfiguration()
+        _warn_misconfigurations()
+    logging.getLogger().removeHandler(caplog.handler)
     assert any(
         "websearch" in r.getMessage() and "KM_WEBSEARCH_API_KEY" in r.getMessage()
         for r in caplog.records
@@ -933,7 +936,7 @@ def test_lifespan_websearch_misconfig_warns_and_degrades(
     monkeypatch.setattr(s, "websearch_provider", "")
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="kongming.main"):
-        _warn_websearch_misconfiguration()
+        _warn_misconfigurations()
     assert not caplog.records
 
 

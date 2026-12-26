@@ -13,10 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import uuid7
 from kongming.task import models as m
-
-
-def _dump(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+from kongming.task.serde import dump_json
 
 
 class SqlTaskRepo:
@@ -49,7 +46,7 @@ class SqlTaskRepo:
                 "u": user_id,
                 "s": session_id,
                 "g": goal,
-                "b": _dump(budget_config),
+                "b": dump_json(budget_config),
                 "ds": datasource_key,
                 "tr": trace_root,
             },
@@ -129,7 +126,7 @@ class SqlTaskRepo:
             params["fr"] = fail_reason
         if event is not None:
             sets.append("events = events || CAST(:ev AS jsonb)")
-            params["ev"] = _dump([event])
+            params["ev"] = dump_json([event])
         hit = (
             await self._s.execute(
                 text(
@@ -212,10 +209,10 @@ class SqlTaskRepo:
             params["fr"] = fail_reason
         if budget_used is not None:
             sets.append("budget_used = CAST(:bu AS jsonb)")
-            params["bu"] = _dump(budget_used)
+            params["bu"] = dump_json(budget_used)
         if event is not None:
             sets.append("events = events || CAST(:ev AS jsonb)")
-            params["ev"] = _dump([event])
+            params["ev"] = dump_json([event])
         # 真乐观锁:期望版本入 WHERE(不命中即版本漂移),SET 统一走 version+1
         version_guard = ""
         if expect_version is not None:
@@ -322,13 +319,13 @@ class SqlTaskRepo:
             params["ep"] = expect_epoch
         if evidence is not None:
             sets.append("evidence = CAST(:ev AS jsonb)")
-            params["ev"] = _dump(evidence)
+            params["ev"] = dump_json(evidence)
         if fail_reason is not None:
             sets.append("fail_reason = :fr")
             params["fr"] = fail_reason
         if checkpoint is not None:
             sets.append("checkpoint = CAST(:cp AS jsonb)")
-            params["cp"] = _dump(checkpoint)
+            params["cp"] = dump_json(checkpoint)
         hit = (
             await self._s.execute(
                 text(
@@ -341,25 +338,6 @@ class SqlTaskRepo:
             )
         ).scalar_one_or_none()
         return hit is not None
-
-    async def first_executable_step(self, *, task_id: str) -> dict[str, Any] | None:
-        """最靠前的可执行步骤(PENDING);无则 None。"""
-        row = (
-            (
-                await self._s.execute(
-                    text(
-                        "SELECT id, ord, goal, status, require_confirm"
-                        " FROM public.sys_agent_task_step"
-                        " WHERE task_id = CAST(:t AS uuid) AND status = 'PENDING'"
-                        " ORDER BY ord LIMIT 1"
-                    ),
-                    {"t": task_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        return dict(row) if row else None
 
     async def budget_accumulate(
         self, *, task_id: str, steps: int = 0, tokens: int = 0, elapsed_ms: int = 0
@@ -408,7 +386,7 @@ class SqlTaskRepo:
                 " SET events = events || CAST(:ev AS jsonb), updated_at = now()"
                 " WHERE id = CAST(:i AS uuid)"
             ),
-            {"i": task_id, "ev": _dump([event])},
+            {"i": task_id, "ev": dump_json([event])},
         )
 
     async def commit(self) -> None:
@@ -517,3 +495,16 @@ class SqlTaskRepo:
                 {"t": task_id},
             )
         return len(runs)
+
+    async def thread_task_exists(self, *, tenant_id: str, task_id: str) -> bool:
+        """线程→任务归属校验的存储查询:任务存在且属于该租户才为真。"""
+        row = (
+            await self._s.execute(
+                text(
+                    "SELECT 1 FROM public.sys_agent_task"
+                    " WHERE id = CAST(:i AS uuid) AND tenant_id = CAST(:t AS uuid)"
+                ),
+                {"i": task_id, "t": tenant_id},
+            )
+        ).scalar_one_or_none()
+        return row is not None

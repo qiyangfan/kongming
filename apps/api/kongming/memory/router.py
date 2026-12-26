@@ -190,7 +190,6 @@ async def create_memory(
             # 管理端显式建条目:不走槽位分流(否则条目从列表消失)
             route_slot=False,
         )
-        await session.commit()
     except SensitiveContentRejected:
         raise HTTPException(status_code=400, detail="MEMORY_SENSITIVE") from None
     return {"ok": "true"}

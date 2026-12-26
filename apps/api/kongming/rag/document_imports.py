@@ -10,14 +10,16 @@ import contextlib
 import uuid
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import uuid7
-from kongming.rag.documents_repo import SqlDocumentRepo
+
+if TYPE_CHECKING:
+    from kongming.rag.documents_repo import SqlDocumentRepo
 
 QUEUED = "QUEUED"
 RUNNING = "RUNNING"
@@ -67,11 +69,11 @@ class DocumentImportRepo:
                 (
                     await self._s.execute(
                         text(
-                            "INSERT INTO rag.document_import_jobs"
+                            f"INSERT INTO rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
                             " (id, tenant_id, datasource_key, doc_name, content_hash,"
                             "  mime, size_bytes, source_path, status, parser_profile,"
                             "  created_by)"
-                            " VALUES (:i, :t, :d, :n, :h, :m, :s, :p, 'QUEUED',"
+                            f" VALUES (:i, :t, :d, :n, :h, :m, :s, :p, '{QUEUED}',"
                             "         :profile, :u)"
                             " RETURNING *"
                         ),
@@ -123,9 +125,9 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "UPDATE rag.document_import_jobs"
-                        " SET status='RUNNING', attempt=attempt+1, updated_at=now()"
-                        " WHERE id=:i AND status='QUEUED' AND source_path <> ''"
+                        f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" SET status='{RUNNING}', attempt=attempt+1, updated_at=now()"
+                        f" WHERE id=:i AND status='{QUEUED}' AND source_path <> ''"
                         " RETURNING *"
                     ),
                     {"i": job_id},
@@ -163,11 +165,11 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "UPDATE rag.document_import_jobs"
-                        " SET status='RUNNING', attempt=attempt+1, updated_at=now()"
+                        f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" SET status='{RUNNING}', attempt=attempt+1, updated_at=now()"
                         " WHERE id = ("
                         "   SELECT id FROM rag.document_import_jobs"
-                        "   WHERE status='QUEUED' AND source_path <> ''"
+                        f"   WHERE status='{QUEUED}' AND source_path <> ''"
                         "   ORDER BY created_at, id"
                         "   FOR UPDATE SKIP LOCKED LIMIT 1"
                         " )"
@@ -223,9 +225,9 @@ class DocumentImportRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE rag.document_import_jobs"
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
                     " SET pages_total=:total, pages_done=:done, updated_at=now()"
-                    " WHERE id=:i AND status='RUNNING'"
+                    f" WHERE id=:i AND status='{RUNNING}'"
                     " RETURNING id"
                 ),
                 {"i": job_id, "total": pages_total, "done": pages_done},
@@ -239,10 +241,10 @@ class DocumentImportRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE rag.document_import_jobs"
-                    " SET status='SUCCEEDED', document_id=:doc, finished_at=now(),"
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                    f" SET status='{SUCCEEDED}', document_id=:doc, finished_at=now(),"
                     "     error_code=NULL, error_message=NULL, updated_at=now()"
-                    " WHERE id=:i AND status='RUNNING'"
+                    f" WHERE id=:i AND status='{RUNNING}'"
                     " RETURNING id"
                 ),
                 {"i": job_id, "doc": document_id},
@@ -257,10 +259,10 @@ class DocumentImportRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE rag.document_import_jobs"
-                    " SET status='FAILED', error_code=:c, error_message=:m,"
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                    f" SET status='{FAILED}', error_code=:c, error_message=:m,"
                     "     finished_at=now(), updated_at=now()"
-                    " WHERE id=:i AND status IN ('QUEUED','RUNNING')"
+                    f" WHERE id=:i AND status IN ('{QUEUED}','{RUNNING}')"
                     " RETURNING id"
                 ),
                 {"i": job_id, "c": error_code[:64], "m": error_message[:2000]},
@@ -269,15 +271,35 @@ class DocumentImportRepo:
         await self._s.commit()
         return hit is not None
 
+    async def cancel_active_for_datasource(self, *, tenant_id: str, datasource_key: str) -> int:
+        """数据源删除级联:该范围活动作业(QUEUED/RUNNING)收敛取消。
+
+        错误码标记删除原因(审计可辨「人工取消」与「随源删除」);
+        作业行保留供审计与源文件保留期清理;同会话执行,事务随调用方。"""
+        hit = (
+            await self._s.execute(
+                text(
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                    f" SET status='{CANCELLED}', error_code='DATASOURCE_DELETED',"
+                    "     error_message='数据源已删除', finished_at=now(), updated_at=now()"
+                    " WHERE tenant_id=:t AND datasource_key=:d"
+                    f"   AND status IN ('{QUEUED}','{RUNNING}')"
+                    " RETURNING id"
+                ),
+                {"t": tenant_id, "d": datasource_key},
+            )
+        ).all()
+        return len(hit)
+
     async def cancel(self, *, tenant_id: str, datasource_key: str, job_id: str) -> bool:
         """调用者取消 QUEUED/RUNNING 作业;终态/越界返回 False。"""
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE rag.document_import_jobs"
-                    " SET status='CANCELLED', finished_at=now(), updated_at=now()"
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                    f" SET status='{CANCELLED}', finished_at=now(), updated_at=now()"
                     " WHERE id=:i AND tenant_id=:t AND datasource_key=:d"
-                    "   AND status IN ('QUEUED','RUNNING')"
+                    f"   AND status IN ('{QUEUED}','{RUNNING}')"
                     " RETURNING id"
                 ),
                 {"i": job_id, "t": tenant_id, "d": datasource_key},
@@ -292,11 +314,11 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "UPDATE rag.document_import_jobs"
-                        " SET status='FAILED', error_code='INTERRUPTED',"
+                        f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" SET status='{FAILED}', error_code='INTERRUPTED',"
                         "     error_message='进程重启中断,可重试', finished_at=now(),"
                         "     updated_at=now()"
-                        " WHERE status='RUNNING'"
+                        f" WHERE status='{RUNNING}'"
                         " RETURNING id"
                     )
                 )
@@ -320,8 +342,8 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id FROM rag.document_import_jobs"
-                        " WHERE status='RUNNING'"
+                        f"SELECT id FROM rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" WHERE status='{RUNNING}'"
                         "   AND updated_at < now() - (:m * interval '1 minute')"
                     ),
                     {"m": stale_minutes},
@@ -338,11 +360,11 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "UPDATE rag.document_import_jobs"
-                        " SET status='FAILED', error_code='INTERRUPTED',"
+                        f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" SET status='{FAILED}', error_code='INTERRUPTED',"
                         "     error_message='长时间无进展,已回收,可重试',"
                         "     finished_at=now(), updated_at=now()"
-                        " WHERE status='RUNNING' AND id = ANY(:ids)"
+                        f" WHERE status='{RUNNING}' AND id = ANY(:ids)"
                         " RETURNING id"
                     ),
                     {"ids": targets},
@@ -360,10 +382,10 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "UPDATE rag.document_import_jobs"
-                        " SET status='FAILED', error_code='SOURCE_MISSING',"
+                        f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" SET status='{FAILED}', error_code='SOURCE_MISSING',"
                         "     error_message='源文件未落盘', finished_at=now(), updated_at=now()"
-                        " WHERE status='QUEUED' AND source_path=''"
+                        f" WHERE status='{QUEUED}' AND source_path=''"
                         "   AND created_at < now() - make_interval(secs => :older)"
                         " RETURNING id"
                     ),
@@ -391,10 +413,11 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT COALESCE(SUM(pages_total), 0)"
+                        f"SELECT COALESCE(SUM(pages_total), 0)"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
                         " FROM rag.document_import_jobs"
                         " WHERE tenant_id=:t AND created_at::date = current_date"
-                        "   AND status IN ('QUEUED','RUNNING','SUCCEEDED','FAILED','CANCELLED')"
+                        f"   AND status IN ('{QUEUED}','{RUNNING}',"
+                        f"'{SUCCEEDED}','{FAILED}','{CANCELLED}')"
                     ),
                     {"t": tenant_id},
                 )
@@ -413,10 +436,11 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT COALESCE(SUM(pages_total), 0)"
+                        f"SELECT COALESCE(SUM(pages_total), 0)"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
                         " FROM rag.document_import_jobs"
                         " WHERE tenant_id=:t AND created_at::date = current_date"
-                        "   AND status IN ('QUEUED','RUNNING','SUCCEEDED','FAILED','CANCELLED')"
+                        f"   AND status IN ('{QUEUED}','{RUNNING}',"
+                        f"'{SUCCEEDED}','{FAILED}','{CANCELLED}')"
                     ),
                     {"t": tenant_id},
                 )
@@ -428,9 +452,9 @@ class DocumentImportRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE rag.document_import_jobs"
+                    f"UPDATE rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
                     " SET pages_total=:total, pages_done=0, updated_at=now()"
-                    " WHERE id=:i AND status='RUNNING'"
+                    f" WHERE id=:i AND status='{RUNNING}'"
                     " RETURNING id"
                 ),
                 {"i": job_id, "total": page_count},
@@ -451,8 +475,8 @@ class DocumentImportRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, source_path FROM rag.document_import_jobs"
-                        " WHERE status IN ('SUCCEEDED','FAILED','CANCELLED')"
+                        f"SELECT id, source_path FROM rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
+                        f" WHERE status IN ('{SUCCEEDED}','{FAILED}','{CANCELLED}')"
                         "   AND finished_at IS NOT NULL"
                         "   AND finished_at < now()"
                         "     - make_interval(secs => CAST(:retention AS double precision))"
@@ -542,7 +566,7 @@ class DocumentImportStorage:
 
 
 async def apply_import_result(
-    repo: SqlDocumentRepo,
+    repo: "SqlDocumentRepo",
     *,
     job: Mapping[str, Any],
     chunks: list[dict[str, object]],

@@ -1,13 +1,12 @@
 """对话建议问题生成。输入只包含表结构摘要，输出仅用于界面展示；模型失败或结果无效时返回空清单且不写缓存。"""
 
-import json
 import logging
 import re
-from typing import cast
 
 from pydantic import BaseModel, Field, field_validator
 
 from kongming_agent.llm import LlmClient, LlmError
+from kongming_agent.llm_json import json_object
 
 logger = logging.getLogger(__name__)
 
@@ -66,26 +65,11 @@ class SuggestedQuestions(BaseModel):
 
 
 def _parse_json_loose(raw: str) -> dict[str, object]:
-    """LLM 返回 JSON 的容错解析:剥 markdown 标记、取首尾花括号子串。"""
-    text = raw.strip().strip("`")
-    if text.lower().startswith("json"):
-        text = text[4:]
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                parsed = json.loads(text[start : end + 1])
-            except json.JSONDecodeError as e:
-                raise SuggestError(f"LLM 输出非合法 JSON: {e}") from e
-        else:
-            raise SuggestError("LLM 输出非 JSON") from None
-    if not isinstance(parsed, dict):
+    """LLM 返回 JSON 的容错解析(单源 llm_json.json_object);失败抛 SuggestError。"""
+    parsed = json_object(raw)
+    if parsed is None:
         raise SuggestError("LLM 输出非 JSON 对象")
-    # isinstance 收窄产物 dict[Unknown, Unknown] 仍报,守卫后收窄键型
-    return cast("dict[str, object]", parsed)
+    return parsed
 
 
 async def suggest_questions(digest: str, llm: LlmClient) -> list[str]:

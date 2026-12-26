@@ -452,6 +452,7 @@ class RagService:
         return RagContext(
             schema_hint=build_schema_hint(entries),
             history_sql=build_history_sql(fewshot_sqls),
+            recalled_keys=tuple(recalled_keys),
         )
 
     async def recall(

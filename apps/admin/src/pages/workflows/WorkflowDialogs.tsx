@@ -3,15 +3,7 @@
 import type { RefObject } from "react";
 import { Loader2 } from "lucide-react";
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { Button } from "@kongming/ui/button";
 import {
   Dialog,
@@ -254,33 +246,16 @@ export function DeleteWorkflowDialog({
   onClose: () => void;
 }) {
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={workflow !== null}
       onOpenChange={(o) => {
-        if (pending) return;
         if (!o) onClose();
       }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除工作流「{workflow?.name}」?</AlertDialogTitle>
-          <AlertDialogDescription>
-            将删除该标识的全部版本(运行历史保留)。此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>再想想</AlertDialogCancel>
-          <Button variant="destructive" disabled={pending} onClick={onConfirm}>
-            {pending && <Loader2 className="animate-spin" aria-hidden />}
-            确认删除
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title={<>删除工作流「{workflow?.name}」?</>}
+      description="将删除该标识的全部版本(运行历史保留)。此操作不可恢复。"
+      error={error}
+      pending={pending}
+      onConfirm={onConfirm}
+    />
   );
 }

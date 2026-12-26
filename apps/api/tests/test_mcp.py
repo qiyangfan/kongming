@@ -626,7 +626,7 @@ def _override_mcp_service(caller: Any | None = None) -> None:
     from kongming.db import get_session
     from kongming.main import app
     from kongming.mcp.repository import SqlMcpRepo
-    from kongming.mcp.router import get_mcp_service
+    from kongming.mcp.router import get_mcp_service, get_mcp_service_probe
     from kongming.mcp.service import McpService
 
     class _NoopOper:
@@ -645,14 +645,18 @@ def _override_mcp_service(caller: Any | None = None) -> None:
             _NoopOper(s),
         )
 
+    # 管理面探测端点(create/update/test/sync)依赖 get_mcp_service_probe,
+    # 桩须同时盖住两个 provider,否则探测走真实 HttpMcpCaller 连假端点必失败
     app.dependency_overrides[get_mcp_service] = _factory
+    app.dependency_overrides[get_mcp_service_probe] = _factory
 
 
 def _clear_mcp_override() -> None:
     from kongming.main import app
-    from kongming.mcp.router import get_mcp_service
+    from kongming.mcp.router import get_mcp_service, get_mcp_service_probe
 
     app.dependency_overrides.pop(get_mcp_service, None)
+    app.dependency_overrides.pop(get_mcp_service_probe, None)
 
 
 async def test_admin_crud_masked_and_cipher_at_rest(

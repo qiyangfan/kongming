@@ -28,36 +28,26 @@ def get_bot_service(
     session: Annotated[AsyncSession, Depends(get_session)],
     agent: Annotated[AgentClient, Depends(get_agent_client)],
 ) -> BotService:
-    return BotService(
-        SqlBotRepo(session),
-        SqlPermRepo(session),
-        AgentReactRunner(agent),
-        BotGuardrailAdapter(),
-        SqlOperLogRepo(session),  # 写操作审计
-        McpDynamicToolLister(session),
-        UsageSinkAdapter(),  # bot 用量请求内落库(独立短会话)
-    )
+    """DI 入口:标准请求会话 + chat 依赖解析的 agent 客户端。"""
+    return _build(session, agent)
 
 
 def build_bot_service_for_agent(agent: AgentClient, session: AsyncSession) -> BotService:
     """给定 agent 客户端与会话构建 Bot 服务(调用方自持客户端,避免回指 chat 依赖)。"""
-    return BotService(
-        SqlBotRepo(session),
-        SqlPermRepo(session),
-        AgentReactRunner(agent),
-        BotGuardrailAdapter(),
-        SqlOperLogRepo(session),  # 写操作审计
-        McpDynamicToolLister(session),
-        UsageSinkAdapter(),  # bot 用量请求内落库(独立短会话)
-    )
+    return _build(session, agent)
 
 
 def build_bot_service_with_session(session: AsyncSession) -> BotService:
     """为 MCP 入站请求构建 Bot 服务,并复用标准依赖工厂的客户端解析。"""
+    return _build(session, _resolve_agent_client())
+
+
+def _build(session: AsyncSession, agent: AgentClient) -> BotService:
+    """统一装配:7 个依赖的组装序列单源,三个入口只差 agent 来源。"""
     return BotService(
         SqlBotRepo(session),
         SqlPermRepo(session),
-        AgentReactRunner(_resolve_agent_client()),
+        AgentReactRunner(agent),
         BotGuardrailAdapter(),
         SqlOperLogRepo(session),  # 写操作审计
         McpDynamicToolLister(session),

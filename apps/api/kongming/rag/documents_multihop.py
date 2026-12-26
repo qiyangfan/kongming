@@ -3,7 +3,7 @@
 import logging
 import re
 
-from kongming.rag.models import rrf_fuse_ids
+from kongming.rag.models import merge_with_quota, rrf_fuse_ids
 from kongming.rag.ports import EmbeddingPort
 
 log = logging.getLogger(__name__)
@@ -70,21 +70,14 @@ def merge_multihop_parent_ids(
     """
     if not subquery_lists:
         return original[:top_k]
-    merged: list[str] = []
-    for pid in original[:keep_original]:
-        if pid not in merged:
-            merged.append(pid)
-    for pid in rrf_fuse_ids(subquery_lists, top=max(top_k * 4, 20)):
-        if pid not in merged:
-            merged.append(pid)
-        if len(merged) >= top_k:
-            break
-    for pid in original[keep_original:]:
-        if pid not in merged:
-            merged.append(pid)
-        if len(merged) >= top_k:
-            break
-    return merged[:top_k]
+    fused = rrf_fuse_ids(subquery_lists, top=max(top_k * 4, 20))
+    return merge_with_quota(
+        original,
+        fused,
+        keep=keep_original,
+        keep_tail=True,
+        top_k=top_k,
+    )
 
 
 async def embed_queries(embedder: EmbeddingPort, queries: list[str]) -> list[list[float] | None]:

@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
 from kongming.config import get_settings
-from kongming.rag import documents_repo
+from kongming.rag import documents_repo_constants
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 from kongming.rag.entity_extract import EntityExtractError, normalize_entity_name
 from kongming.rag.entity_jobs import process_next_entity_job
 from tests.doc_helpers import FakeEmbedder, tid_default
@@ -123,7 +123,7 @@ async def test_failed_extraction_retries_then_failed(
     tenant_id = await _tenant(session)
     doc_id = await _upload(session, tenant_id)
     # 退避基数置 0:本用例验证重试次数语义,退避窗口另有专门用例
-    monkeypatch.setattr(documents_repo, "_ENTITY_RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(documents_repo_constants, "ENTITY_RETRY_BACKOFF_SECONDS", 0)
     extractor = _FakeExtractor(error=True)
     for attempt in (1, 2):
         assert await process_next_entity_job(extractor) is True

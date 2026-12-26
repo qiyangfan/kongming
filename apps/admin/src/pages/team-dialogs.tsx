@@ -2,15 +2,7 @@
 
 import { Loader2 } from "lucide-react";
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { Button } from "@kongming/ui/button";
 import {
   Dialog,
@@ -265,33 +257,14 @@ interface DeleteTeamDialogProps {
 /** 删除团队确认(删除中不可关闭)。 */
 export function DeleteTeamDialog(props: DeleteTeamDialogProps) {
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={props.deleting !== null}
-      onOpenChange={(o) => {
-        if (props.pending) return;
-        props.onOpenChange(o);
-      }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除团队「{props.deleting?.name}」?</AlertDialogTitle>
-          <AlertDialogDescription>
-            成员关系解除;归属团队的 Bot/工作流自动回到个人(创建者可见,不丢资源)。 此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {props.error && (
-          <p role="alert" className="text-sm text-destructive">
-            {props.error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={props.pending}>再想想</AlertDialogCancel>
-          <Button variant="destructive" disabled={props.pending} onClick={props.onConfirm}>
-            {props.pending && <Loader2 className="animate-spin" aria-hidden />}
-            确认删除
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      onOpenChange={props.onOpenChange}
+      title={<>删除团队「{props.deleting?.name}」?</>}
+      description="成员关系解除;归属团队的 Bot/工作流自动回到个人(创建者可见,不丢资源)。 此操作不可恢复。"
+      error={props.error}
+      pending={props.pending}
+      onConfirm={props.onConfirm}
+    />
   );
 }

@@ -5,7 +5,6 @@
 收敛不追认迟到写入。
 """
 
-import json
 from typing import Any
 
 from sqlalchemy import text
@@ -14,11 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.db import uuid7
 from kongming.task import models as m
 from kongming.task.repository import SqlTaskRepo
+from kongming.task.serde import dump_json
 from kongming.task.system_repo import SqlTaskSystemRepo
-
-
-def _dump(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
 
 
 class SqlCollabRepo:
@@ -37,7 +33,7 @@ class SqlCollabRepo:
                     " WHERE id = CAST(:s AS uuid) AND task_id = CAST(:t AS uuid)"
                     "   AND status = 'PENDING' RETURNING id"
                 ),
-                {"s": step_id, "t": task_id, "tp": _dump(topology)},
+                {"s": step_id, "t": task_id, "tp": dump_json(topology)},
             )
         ).scalar_one_or_none()
         return hit is not None
@@ -64,7 +60,7 @@ class SqlCollabRepo:
                 "t": task_id,
                 "s": step_id,
                 "tn": tenant_id,
-                "tp": _dump(topology),
+                "tp": dump_json(topology),
                 "d": depth,
             },
         )
@@ -220,9 +216,9 @@ class SqlCollabRepo:
                     "r": run_id,
                     "n": worker_no,
                     "st": status,
-                    "c": _dump(conclusion),
-                    "e": _dump(evidence),
-                    "u": _dump(usage),
+                    "c": dump_json(conclusion),
+                    "e": dump_json(evidence),
+                    "u": dump_json(usage),
                     "tr": trace_id,
                 },
             )
@@ -276,9 +272,9 @@ class SqlCollabRepo:
                     "rd": round_no,
                     "n": worker_no,
                     "k": kind,
-                    "c": _dump(content),
-                    "e": _dump(evidence),
-                    "u": _dump(usage),
+                    "c": dump_json(content),
+                    "e": dump_json(evidence),
+                    "u": dump_json(usage),
                     "tr": trace_id,
                 },
             )

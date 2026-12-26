@@ -1,17 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
 import { Badge } from "@kongming/ui/badge";
 import { Button } from "@kongming/ui/button";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -109,29 +101,14 @@ export function ColumnPolicyDialog({
           />
         </DialogContent>
       </Dialog>
-      <AlertDialog
+      <ConfirmDialog
         open={deleting !== null}
-        onOpenChange={(open) => !open && !remove.isPending && setDeleting(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>删除这条配置？</AlertDialogTitle>
-            <AlertDialogDescription>
-              删除后会立即影响后续 SQL 执行，且无法恢复。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <Button
-              variant="destructive"
-              disabled={remove.isPending}
-              onClick={() => deleting && remove.mutate(deleting)}
-            >
-              确认删除
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title="删除这条配置？"
+        description="删除后会立即影响后续 SQL 执行，且无法恢复。"
+        pending={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting)}
+      />
     </>
   );
 }

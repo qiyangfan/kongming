@@ -175,6 +175,7 @@ class _ApiBase:
         self._base = settings.api_base_url.rstrip("/")
         self._timeout = settings.api_timeout_sec
         self._headers = {"X-Internal-Token": settings.internal_token or ""}
+        self._client: httpx.AsyncClient | None = None
 
     async def _post(self, path: str, payload: dict[str, object]) -> httpx.Response:
         """控制面 POST(只读类回调入口;分层重试):仅**连接层未送达**失败
@@ -189,11 +190,23 @@ class _ApiBase:
             is_transient=is_connect_phase_error,
         )
 
+    def _http(self) -> httpx.AsyncClient:
+        """进程内复用的持久连接池:懒建于首次出站,绑定实例生命周期。
+        同一 ApiClient 的所有回调共享连接(避免每请求重新握手)。"""
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self._base, timeout=self._timeout, headers=self._headers
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        """关闭持久连接池;仅 deps 层按 loop 生命周期调用,请求路径不触碰。"""
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
     async def _post_once(self, path: str, payload: dict[str, object]) -> httpx.Response:
-        async with httpx.AsyncClient(
-            base_url=self._base, timeout=self._timeout, headers=self._headers
-        ) as client:
-            return await client.post(path, json=payload)
+        return await self._http().post(path, json=payload)
 
     async def _get_retryable(self, path: str, params: dict[str, str]) -> httpx.Response:
         """控制面 GET(附件取用;同 _post 的连接层分层重试口径)。"""
@@ -206,10 +219,7 @@ class _ApiBase:
         )
 
     async def _get_once(self, path: str, params: dict[str, str]) -> httpx.Response:
-        async with httpx.AsyncClient(
-            base_url=self._base, timeout=self._timeout, headers=self._headers
-        ) as client:
-            return await client.get(path, params=params)
+        return await self._http().get(path, params=params)
 
 
 class _CheckpointApi(_ApiBase):

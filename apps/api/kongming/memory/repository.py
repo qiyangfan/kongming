@@ -12,17 +12,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.db import uuid7
+from kongming.rag.catalog import vec_literal
 
 log = logging.getLogger(__name__)
 
 RECALL_TOP_K = 3
 _DORMANT_DAYS = 90
 _DORMANT_CONFIDENCE = 0.3
-
-
-def _vec_literal(vector: list[float]) -> str:
-    """pgvector 文本字面量(repr 全精度;与 rag 域实现保持一致)。"""
-    return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
 class SqlMemoryRepo:
@@ -60,33 +56,27 @@ class SqlMemoryRepo:
         """向量召回 top-K(双过滤+非休眠+有向量);命中刷 last_hit_at(同事务)。
         team_ids 非空时并集团队记忆(user_id 本人个人记忆 ∪ 成员团队
         团队记忆[team_id 非空],同向量距离混排 top-K)。"""
+        scope = (
+            "(user_id = :u OR team_id = ANY(:tids))"
+            if team_ids
+            else "(user_id = :u AND team_id IS NULL)"
+        )
+        # scope 为本方法内二选一常量片段(非用户输入),值全部绑定参数
+        sql = (
+            "SELECT id, content, category, confidence, source"  # noqa: S608
+            " FROM public.user_memory"
+            " WHERE " + scope + " AND tenant_id = :t"
+            " AND dormant = false AND embedding IS NOT NULL"
+            " ORDER BY embedding <=> CAST(:vec AS halfvec) LIMIT :k"
+        )
+        params: dict[str, Any] = {
+            "u": user_id,
+            "t": tenant_id,
+            "vec": vec_literal(vector),
+            "k": RECALL_TOP_K,
+        }
         if team_ids:
-            params: dict[str, Any] = {
-                "u": user_id,
-                "t": tenant_id,
-                "vec": _vec_literal(vector),
-                "k": RECALL_TOP_K,
-                "tids": team_ids,
-            }
-        else:
-            params = {"u": user_id, "t": tenant_id, "vec": _vec_literal(vector), "k": RECALL_TOP_K}
-        if team_ids:
-            sql = (
-                "SELECT id, content, category, confidence, source"
-                " FROM public.user_memory"
-                " WHERE (user_id = :u OR team_id = ANY(:tids)) AND tenant_id = :t"
-                " AND dormant = false AND embedding IS NOT NULL"
-                " ORDER BY embedding <=> CAST(:vec AS halfvec) LIMIT :k"
-            )
-        else:
-            # 个人查询只取 team_id 为空的记录，团队记忆需具备成员身份才能召回。
-            sql = (
-                "SELECT id, content, category, confidence, source"
-                " FROM public.user_memory"
-                " WHERE (user_id = :u AND team_id IS NULL) AND tenant_id = :t"
-                " AND dormant = false AND embedding IS NOT NULL"
-                " ORDER BY embedding <=> CAST(:vec AS halfvec) LIMIT :k"
-            )
+            params["tids"] = team_ids
         rows = (await self._s.execute(text(sql), params)).mappings().all()
         if rows:
             await self._s.execute(
@@ -124,7 +114,7 @@ class SqlMemoryRepo:
                 "cat": category,
                 "conf": confidence,
                 "src": source,
-                "vec": _vec_literal(vector) if vector else None,
+                "vec": vec_literal(vector) if vector else None,
                 "tm": team_id,
             },
         )
@@ -188,7 +178,7 @@ class SqlMemoryRepo:
                     "t": tenant_id,
                     "c": content,
                     "cat": category,
-                    "vec": _vec_literal(vector) if vector else None,
+                    "vec": vec_literal(vector) if vector else None,
                 },
             )
         ).scalar_one_or_none()
@@ -259,7 +249,7 @@ class SqlMemoryRepo:
                     VALUES (:i, :u, :t,
                             (CAST(:p AS jsonb) - CAST(:dels AS text[])), 1, now(), now())
                     ON CONFLICT (user_id, tenant_id) DO UPDATE SET
-                      prefs = ((public.user_prefs.prefs::jsonb || CAST(:p AS jsonb))
+                      prefs = ((public.user_prefs.prefs || CAST(:p AS jsonb))
                                - CAST(:dels AS text[])),
                       manual_revision = public.user_prefs.manual_revision + 1,
                       updated_at = now()
@@ -314,10 +304,10 @@ class SqlMemoryRepo:
                       (id, user_id, tenant_id, prefs, manual_revision, updated_at, created_at)
                     VALUES (:i, :u, :t, CAST(:p AS jsonb), 0, now(), now())
                     ON CONFLICT (user_id, tenant_id) DO UPDATE SET
-                      prefs = (public.user_prefs.prefs::jsonb || COALESCE((
+                      prefs = (public.user_prefs.prefs || COALESCE((
                           SELECT jsonb_object_agg(k, v)
                           FROM jsonb_each(CAST(:p AS jsonb)) AS e(k, v)
-                          WHERE NOT (public.user_prefs.prefs::jsonb ? k)
+                          WHERE NOT (public.user_prefs.prefs ? k)
                         ), '{}'::jsonb)),
                       updated_at = now()
                     WHERE public.user_prefs.manual_revision = :rev

@@ -51,18 +51,22 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  size = "default",
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
+  /** scroll：sm+ 限高内部滚动，窄屏本就全屏滚动无需额外处理。 */
+  size?: "default" | "scroll";
 }) {
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        data-size={size}
         className={cn(
           /* 窄屏全屏；sm+ 居中并重置 right/bottom，避免 inset-0 压缩高度。 */
-          "fixed inset-0 z-50 grid h-full w-full gap-4 overflow-y-auto overscroll-contain rounded-none border-0 bg-background p-4 shadow-none outline-none duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 sm:top-[50%] sm:left-[50%] sm:right-auto sm:bottom-auto sm:h-auto sm:w-full sm:translate-x-[-50%] sm:translate-y-[-50%] sm:rounded-lg sm:border sm:p-6 sm:shadow-lg sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:zoom-in-95 sm:max-w-lg",
+          "fixed inset-0 z-50 grid h-full w-full gap-4 overflow-y-auto overscroll-contain rounded-none border-0 bg-background p-4 shadow-none outline-none duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 sm:top-[50%] sm:left-[50%] sm:right-auto sm:bottom-auto sm:h-auto sm:w-full sm:translate-x-[-50%] sm:translate-y-[-50%] sm:rounded-lg sm:border sm:p-6 sm:shadow-lg sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:zoom-in-95 sm:max-w-lg data-[size=scroll]:sm:max-h-[85dvh]",
           className,
         )}
         {...props}

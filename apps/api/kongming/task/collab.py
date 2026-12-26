@@ -5,21 +5,17 @@
 状态迁移全部经 CAS(乐观锁);迟到/重复回写诚实拒绝。
 """
 
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from kongming.task import models as m
 from kongming.task.errors import TaskConflict, TaskNotFound
 from kongming.task.ports import TaskCollabRepo
+from kongming.task.service_common import now_iso
 from kongming.uuid7 import uuid7
 
 # 协作 worker 序号硬顶(失控兜底:worker 派发 + 分歧验证 + critic 修订重派
 # 全计入;agent 面预算先于此绑死,此处只防畸形客户端灌行)
 COLLAB_WORKER_NO_HARD_CAP = 12
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 class CollabLedgerService:
@@ -64,7 +60,7 @@ class CollabLedgerService:
             depth=depth,
         )
         event: dict[str, object] = {
-            "at": _now(),
+            "at": now_iso(),
             "kind": "collab_started",
             "step": step_id,
             "run": run_id,
@@ -123,7 +119,7 @@ class CollabLedgerService:
         await self._repo.append_task_event(
             task_id=task_id,
             event={
-                "at": _now(),
+                "at": now_iso(),
                 "kind": "collab_worker_started",
                 "run": run_id,
                 "worker": worker_no,
@@ -164,7 +160,7 @@ class CollabLedgerService:
         await self._repo.append_task_event(
             task_id=task_id,
             event={
-                "at": _now(),
+                "at": now_iso(),
                 "kind": "collab_worker_finished",
                 "run": run_id,
                 "worker": worker_no,
@@ -197,7 +193,7 @@ class CollabLedgerService:
             raise TaskConflict("协作运行已终态")
         converged = await self._repo.skip_open_collab_workers(run_id=run_id)
         event: dict[str, object] = {
-            "at": _now(),
+            "at": now_iso(),
             "kind": "collab_finished",
             "run": run_id,
             "verdict": verdict,
@@ -304,7 +300,7 @@ class CollabLedgerService:
             await self._repo.append_task_event(
                 task_id=task_id,
                 event={
-                    "at": _now(),
+                    "at": now_iso(),
                     "kind": "collab_round_verdict",
                     "run": run_id,
                     "round": round_no,
@@ -320,7 +316,7 @@ class CollabLedgerService:
         await self._repo.append_task_event(
             task_id=task_id,
             event={
-                "at": _now(),
+                "at": now_iso(),
                 "kind": "collab_round_finished",
                 "run": run_id,
                 "round": round_no,

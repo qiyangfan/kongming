@@ -7,9 +7,9 @@ from typing import Any, cast
 
 from kongming.trigger.errors import TriggerValidationError
 from kongming.trigger.models import CronError, parse_cron
+from kongming.tz import ASIA_SHANGHAI
 
 TG_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
-_TZ = dt.timezone(dt.timedelta(hours=8))  # Asia/Shanghai(固定)
 
 TASK_TARGET = "task"
 
@@ -42,7 +42,7 @@ _IMAP_FIELDS = (
 
 
 def now() -> dt.datetime:
-    return dt.datetime.now(_TZ)
+    return dt.datetime.now(ASIA_SHANGHAI)
 
 
 def first_message(checks: tuple[str, ...]) -> str:

@@ -15,14 +15,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.db import get_session
-from kongming.guardrail.models import MASKERS
 from kongming.guardrail.repository import SqlGuardrailRepo
-from kongming.guardrail.rules import REGISTRY
+from kongming.guardrail.service import (
+    GuardrailService,
+    RuleNotApplicable,
+    RuleNotFound,
+)
 from kongming.toolcall.repository import user_has_all_scope
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/system/guardrails", tags=["guardrail"])
+
+
+def _open_service(session: AsyncSession) -> GuardrailService:
+    """装配会话级护栏服务(清单/覆盖端点与判定共用同一配置存储)。"""
+    store = SqlGuardrailRepo(session)
+    return GuardrailService(store, store)
 
 
 # ── 规则清单(注册表 + 覆盖合并视图) ──
@@ -48,22 +57,21 @@ async def list_rules(
     _: Annotated[None, Depends(require_perm("system:guardrail:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> RuleListOut:
-    overrides = await SqlGuardrailRepo(session).list_overrides()
-    items: list[GuardrailRuleOut] = []
-    for rule in REGISTRY:
-        ov = overrides.get(rule.name)
-        items.append(
-            GuardrailRuleOut(
-                name=rule.name,
-                guardrail_type=rule.guardrail_type,
-                action=str((ov or {}).get("action") or rule.action),
-                description=rule.description,
-                enabled=bool((ov or {}).get("enabled", rule.enabled)),
-                threshold=(ov or {}).get("threshold", rule.threshold),
-                overridden=ov is not None,
-                maskable=rule.name in MASKERS,
-            )
+    service = _open_service(session)
+    views = await service.list_rules()
+    items = [
+        GuardrailRuleOut(
+            name=v.name,
+            guardrail_type=v.guardrail_type,
+            action=v.action,
+            description=v.description,
+            enabled=v.enabled,
+            threshold=v.threshold,
+            overridden=v.overridden,
+            maskable=v.maskable,
         )
+        for v in views
+    ]
     return RuleListOut(rules=items)
 
 
@@ -81,21 +89,19 @@ async def update_rule(
     _: Annotated[None, Depends(require_perm("system:guardrail:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
-    rule = next((r for r in REGISTRY if r.name == rule_name), None)
-    if rule is None:
+    service = _open_service(session)
+    try:
+        await service.update_rule(
+            rule_name=rule_name,
+            enabled=req.enabled,
+            action=req.action,
+            threshold=req.threshold,
+            updated_by=user.user_id,
+        )
+    except RuleNotFound:
         raise HTTPException(status_code=404, detail="RULE_NOT_FOUND") from None
-    # 覆盖合法性——threshold 仅 tool_intent 类;action=masked 仅有脱敏器规则
-    if req.threshold is not None and rule.guardrail_type != "tool_intent":
-        raise HTTPException(status_code=400, detail="THRESHOLD_NOT_APPLICABLE") from None
-    if req.action == "masked" and rule.name not in MASKERS:
-        raise HTTPException(status_code=400, detail="MASK_NOT_APPLICABLE") from None
-    await SqlGuardrailRepo(session).upsert_override(
-        rule_name=rule_name,
-        enabled=req.enabled,
-        action=req.action,
-        threshold=req.threshold,
-        updated_by=user.user_id,
-    )
+    except RuleNotApplicable as e:
+        raise HTTPException(status_code=400, detail=e.reason) from None
 
 
 # ── 审计分页 ──

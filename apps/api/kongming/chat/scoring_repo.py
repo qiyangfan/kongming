@@ -50,6 +50,7 @@ class SqlScoreRepo:
         return row is not None
 
     async def get_by_message(self, message_id: str) -> dict[str, Any] | None:
+        """按消息 id 读已落库评分行(无记录返回 None,供回显与管理面查档)。"""
         row = (
             (
                 await self._s.execute(

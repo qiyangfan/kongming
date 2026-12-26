@@ -50,13 +50,13 @@ async def _user(
 
 
 async def _row(s: AsyncSession, uid: str) -> tuple[dict[str, object], int] | None:
-    """直查 (prefs, manual_revision);行不存在 → None。列均 VARCHAR,子查询结果对齐。"""
+    """直查 (prefs, manual_revision);行不存在 → None。"""
     r = (
         await s.execute(
             text(
                 "SELECT prefs, manual_revision FROM public.user_prefs"
                 " WHERE user_id=:u"
-                " AND tenant_id=(SELECT id::varchar FROM public.sys_tenant"
+                " AND tenant_id=(SELECT id FROM public.sys_tenant"
                 "  WHERE tenant_key='default')"
             ),
             {"u": uid},

@@ -114,7 +114,7 @@ export function EditReportDialog({
       <Button variant="outline" size="sm" onClick={() => setOpen(true)} aria-label="编辑报告">
         <Pencil aria-hidden /> 编辑
       </Button>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>编辑报告(产生新版本)</DialogTitle>
           <DialogDescription>

@@ -49,19 +49,3 @@ ENTITLEMENT_KEYS: tuple[str, ...] = (
     "report.generation",
     "task.execution",
 )
-
-# 只读投影分节(锦官按节拉取;未知节 404)
-READONLY_SECTIONS: tuple[str, ...] = (
-    "summary",
-    "datasources",
-    "rag",
-    "semantic",
-    "tools",
-    "mcp",
-    "connectors",
-    "workflows",
-    "triggers",
-    "bots",
-    "guardrails",
-    "identity",
-)

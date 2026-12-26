@@ -145,7 +145,11 @@ class ControlSnapshot:
 
 @dataclass(frozen=True)
 class SnapshotView:
-    """快照读取视图:安全类来自最近有效快照,带观察时刻与 stale 标记。"""
+    """快照读取视图:安全类来自最近有效快照,带观察时刻与 stale 标记。
+
+    stale 仅为展示口径:读到过期快照时照常放行该快照内容,不拒绝请求;
+    是否告警由消费方(ControlStatus/管理台)按 stale 标记自行呈现。
+    """
 
     present: bool
     version: int = 0
@@ -209,13 +213,3 @@ class HealthStatus:
     database: bool
     redis: bool
     detail: str = ""
-
-
-@dataclass(frozen=True)
-class RegistrationState:
-    service_id: str
-    instance_id: str
-    version: str
-    capabilities: tuple[str, ...]
-    last_registered_at: datetime | None = None
-    last_heartbeat_at: datetime | None = None

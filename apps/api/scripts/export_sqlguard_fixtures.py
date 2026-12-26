@@ -1,5 +1,8 @@
 """将 SQL 防火墙与数据范围测试资产导出为确定性基线 JSON,供不同校验引擎
-逐例对拍。用例顺序和 JSON 格式固定,以便比较文件差异。"""
+逐例对拍。用例顺序和 JSON 格式固定,以便比较文件差异。
+
+用例清单单源在 kongming.sqlfw.case_corpus(与 test_sqlfw_firewall 共用),
+本脚本只负责现算期望并冻结;FW_BLOCK 带前缀对拍无意义,统一忽略前缀。"""
 
 import json
 import logging
@@ -13,113 +16,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from kongming.datascope import rewrite
 from kongming.datascope.models import FilterType, ScopeFilter
 from kongming.sqlfw import firewall
+from kongming.sqlfw.case_corpus import (
+    FW_BLOCK,
+    FW_PASS,
+    RESERVED_BLOCK,
+    RESERVED_PASS,
+    REWRITE_SQLS,
+    SCOPE_ALLOWED,
+    SCOPE_BLOCK,
+    SCOPE_PASS,
+    TWIN_ALLOWED,
+    TWIN_CASES,
+)
 
 DEFAULT_OUT = Path(__file__).resolve().parents[2] / (
     "packages/liannu/tests/fixtures/kongming_baseline.json"
 )
-
-# ── 用例源 1:sqlfw 防火墙三闸(与 tests/test_sqlfw_firewall.py 同源)──────
-
-FW_PASS = [
-    "SELECT * FROM customer",
-    "SELECT c.name, COUNT(r.id) FROM customer c "
-    "JOIN rental r ON c.id = r.customer_id GROUP BY c.name",
-    "SELECT 1",
-    "SELECT * FROM (SELECT * FROM customer) t",
-    "SELECT * FROM customer UNION SELECT * FROM customer",
-    "WITH top AS (SELECT id FROM film LIMIT 5) SELECT * FROM top",
-]
-
-FW_BLOCK = [
-    "DELETE FROM customer WHERE id = 1",
-    "UPDATE customer SET name = 'x'",
-    "INSERT INTO customer VALUES (1)",
-    "DROP TABLE customer",
-    "CREATE TABLE t (id int)",
-    "ALTER TABLE customer ADD COLUMN x int",
-    "TRUNCATE TABLE customer",
-    "GRANT SELECT ON customer TO public",
-    "SELECT 1; DROP TABLE customer",  # 多语句藏 DDL
-    "SELECT * INTO t2 FROM customer",
-    "WITH s AS (SELECT * FROM customer) SELECT * INTO t2 FROM s",
-    "WITH gone AS (DELETE FROM customer RETURNING *) SELECT * FROM gone",
-    "SELECT FROM WHERE",
-    "",
-    "SELECT * FROM goods WHERE name ILIKE '%连弩",  # TokenError 族
-    "SELECT 1;",  # 尾分号形态
-]
-
-SCOPE_ALLOWED = ["tenant_ita", "public"]
-SCOPE_PASS = [
-    "SELECT * FROM goods",
-    "SELECT * FROM public.goods",
-    "SELECT * FROM tenant_ita.goods",
-    "SELECT * FROM PUBLIC.goods",
-    "SELECT * FROM Tenant_Ita.goods",
-    'SELECT * FROM "tenant_ita".goods',
-    "WITH x AS (SELECT 1) SELECT * FROM x",
-    "SELECT * FROM generate_series(1, 5)",
-    "SELECT * FROM tenant_ita.goods g JOIN public.t t ON g.id = t.id",
-]
-SCOPE_BLOCK = [
-    "SELECT * FROM tenant_itb.goods",
-    "SELECT * FROM pg_catalog.pg_tables",
-    "SELECT * FROM information_schema.columns",
-    "SELECT * FROM other_db.tenant_ita.goods",
-    'SELECT * FROM "Tenant_Ita".goods',
-    "SELECT * FROM goods g JOIN tenant_itb.orders o ON g.id = o.id",
-    "SELECT * FROM (SELECT * FROM tenant_itb.goods) t",
-]
-TWIN_ALLOWED = ["tenant_Sakila", "public"]
-TWIN_CASES = [
-    'SELECT * FROM "tenant_Sakila".goods',
-    "SELECT * FROM tenant_sakila.goods",
-    "SELECT * FROM tenant_Sakila.goods",
-]
-
-RESERVED_BLOCK = [
-    "SELECT username, password_hash FROM sys_user",
-    "SELECT * FROM public.sys_user",
-    "SELECT * FROM SYS_USER",
-    "SELECT * FROM chat_message",
-    "SELECT * FROM user_identities",
-    "SELECT * FROM alembic_version",
-    "SELECT content FROM user_memory",
-    "SELECT * FROM public.user_memory",
-    "WITH m AS (SELECT content FROM public.user_memory) SELECT * FROM m",
-    "SELECT * FROM tenant_default.goods g JOIN user_memory u ON true",
-    "SELECT * FROM tenant_default.goods g JOIN sys_user u ON true",
-    "WITH sys_user AS (SELECT password_hash FROM public.sys_user) SELECT * FROM sys_user",
-    "WITH g AS (SELECT password_hash FROM public.sys_user) SELECT * FROM g",
-    "WITH sys_x AS (SELECT 1) SELECT * FROM sys_x",
-    "SELECT question, sql_text FROM rag.query_history",
-    "SELECT * FROM rag.table_descriptions",
-    'SELECT * FROM "rag".query_history',
-    "WITH g AS (SELECT * FROM rag.query_history) SELECT * FROM g",
-    "SELECT * FROM tenant_default.goods g JOIN rag.table_descriptions t ON true",
-]
-RESERVED_PASS = [
-    "SELECT id, name FROM goods",
-    "SELECT * FROM tenant_default.goods",
-    "WITH g AS (SELECT 1) SELECT * FROM g",
-    "WITH top5 AS (SELECT id FROM goods LIMIT 5) SELECT * FROM top5",
-    "SELECT * FROM generate_series(1, 3)",
-    "SELECT * FROM tenant_default.query_history",
-    "SELECT * FROM tenant_sakila.table_descriptions",
-]
-
-# ── 用例源 2:datascope 改写(与 tests/test_datascope.py 改写层同源)────────
-
-REWRITE_SQLS = [
-    "SELECT mark FROM customer",
-    "SELECT * FROM customer",
-    "SELECT * FROM customer c WHERE c.id > 1",
-    "SELECT c.name, COUNT(r.id) FROM customer c "
-    "JOIN rental r ON c.id = r.customer_id GROUP BY c.name",
-    "SELECT c.name FROM customer c WHERE c.id IN (SELECT customer_id FROM rental WHERE id > 10)",
-    "SELECT 1 UNION SELECT 2",  # 取不到主表:改写跳过形态
-    "SELECT 1;",
-]
 
 # 每条改写用例统一冻两种意图(USER_EQ / DEPT_IN),绑定值固定
 REWRITE_FILTERS: list[dict[str, Any]] = [
@@ -222,7 +134,7 @@ def build() -> dict[str, Any]:
         c = _builtin_case(sql, None, with_rewrite=False)
         c["id"] = f"fw_pass_{i:02d}"
         cases.append(c)
-    for i, sql in enumerate(FW_BLOCK):
+    for i, (sql, _reason) in enumerate(FW_BLOCK):  # 前缀仅测试消费,对拍忽略
         c = _builtin_case(sql, None, with_rewrite=False)
         c["id"] = f"fw_block_{i:02d}"
         cases.append(c)
@@ -230,7 +142,7 @@ def build() -> dict[str, Any]:
         c = _builtin_case(sql, SCOPE_ALLOWED, with_rewrite=False)
         c["id"] = f"scope_pass_{i:02d}"
         cases.append(c)
-    for i, sql in enumerate(SCOPE_BLOCK):
+    for i, (sql, _schema) in enumerate(SCOPE_BLOCK):
         c = _builtin_case(sql, SCOPE_ALLOWED, with_rewrite=False)
         c["id"] = f"scope_block_{i:02d}"
         cases.append(c)

@@ -92,7 +92,7 @@ def _get_service(session: AsyncSession) -> ReportService:
             summary: str,
             trace_id: str | None,
         ) -> None:
-            from kongming.chat.models import derive_artifacts
+            from kongming.chat.presentation import derive_artifacts
 
             async with get_sessionmaker()() as s:
                 card: dict[str, object] = {

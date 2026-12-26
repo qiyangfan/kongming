@@ -1,8 +1,10 @@
-"""audit 用例层(零框架):审计查询编排(行级可见性强制覆盖)。
+"""audit 查询用例层(零框架):审计查询编排(行级可见性强制覆盖)。
 
 行级可见性(audit spec):角色集含 data_scope=ALL → 不限;否则强制本人
 (显式注入 vis_user_id,筛选传值被覆盖——与 feedback 同一口径)。
 """
+
+from datetime import datetime
 
 from kongming.audit.ports import AuditRepo
 
@@ -28,8 +30,8 @@ class AuditService:
         user_id: str | None,
         tenant_id: str | None,
         verdict: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:
@@ -62,8 +64,8 @@ class AuditService:
         actor_id: str,
         action: str | None,
         user_id: str | None,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:

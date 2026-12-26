@@ -21,7 +21,7 @@ from kongming.sqlfw.liannu_policy import (
 )
 
 if TYPE_CHECKING:
-    from kongming.sqlfw.firewall import Verdict
+    from kongming.sqlfw.verdict import Verdict
 
 log = logging.getLogger(__name__)
 
@@ -219,7 +219,7 @@ def _verdict_tuple(v: Verdict) -> dict[str, object]:
 
 def _verdict_from_report(report: dict[str, Any]) -> Verdict:
     """把 Liannu 报告的三态映射为防火墙布尔判定。"""
-    from kongming.sqlfw.firewall import Verdict
+    from kongming.sqlfw.verdict import Verdict
 
     passed = report.get("verdict") == "PASS"
     reason = report.get("reason") or report.get("code")
@@ -230,6 +230,21 @@ def _verdict_from_report(report: dict[str, Any]) -> Verdict:
 
 def parse_guarded(sql: str) -> Guarded:
     return Guarded(sql)
+
+
+def check(sql: str) -> Verdict:
+    """整段 SQL 走解析与判定(原 firewall.check 语义;消费方已迁至本模块)。"""
+    return parse_guarded(sql).check()
+
+
+def check_schema_scope(sql: str, allowed_schemas: set[str]) -> Verdict:
+    """整段 SQL 判定并追加 schema 白名单闸(原 firewall.check_schema_scope 语义)。"""
+    return parse_guarded(sql).check_schema_scope(allowed_schemas)
+
+
+def check_reserved_tables(sql: str) -> Verdict:
+    """整段 SQL 判定并追加保留表闸(原 firewall.check_reserved_tables 语义)。"""
+    return parse_guarded(sql).check_reserved_tables()
 
 
 @dataclass(frozen=True)
@@ -294,6 +309,8 @@ class Guarded:
 
     def _preserve_reserved_aliases(self, verdict: Verdict) -> Verdict:
         """切主时继续拒绝被声明为 Kongming 保留名的 CTE 别名。"""
+        # TODO: 引擎判过保留对象后,此处补跑内置保留表检查兜 CTE 别名覆盖;
+        # 待引擎覆盖 CTE 别名判定后删除本兜底。
         if _mode == MODE_PRIMARY and verdict.passed:
             compatibility = self._builtin_reserved()
             if not compatibility.passed:
@@ -330,7 +347,7 @@ class Guarded:
 
     def _builtin_check(self) -> Verdict:
         from kongming.sqlfw import firewall
-        from kongming.sqlfw.firewall import Verdict
+        from kongming.sqlfw.verdict import Verdict
 
         bp = self._builtin()
         if bp.parse_error is not None:
@@ -339,7 +356,7 @@ class Guarded:
 
     def _builtin_scope(self, allowed: set[str]) -> Verdict:
         from kongming.sqlfw import firewall
-        from kongming.sqlfw.firewall import Verdict
+        from kongming.sqlfw.verdict import Verdict
 
         bp = self._builtin()
         if bp.parse_error is not None:
@@ -348,7 +365,7 @@ class Guarded:
 
     def _builtin_reserved(self) -> Verdict:
         from kongming.sqlfw import firewall
-        from kongming.sqlfw.firewall import Verdict
+        from kongming.sqlfw.verdict import Verdict
 
         bp = self._builtin()
         if bp.parse_error is not None:

@@ -10,7 +10,6 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.audit.context import client_ip_var
@@ -44,6 +43,7 @@ from kongming.chat.costgate import ChatRateLimited
 from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
 from kongming.db import get_session
 from kongming.toolcall.repository import user_has_all_scope
+from kongming.tz import ASIA_SHANGHAI
 
 log = logging.getLogger(__name__)
 
@@ -183,15 +183,9 @@ async def _check_renamed_published(
     """已上架 Bot 改名须过护栏(上架内容的「名」与 greeting 同风险面)。"""
     if "name" not in fields or row["published_at"] is None:
         return
-    from kongming.guardrail.repository import (
-        SqlGuardrailAuditWriter,
-        SqlGuardrailRepo,
-    )
-    from kongming.guardrail.service import GuardrailService
+    from kongming.guardrail.repository import open_guardrail_service
 
-    filtered = await GuardrailService(
-        SqlGuardrailRepo(session), SqlGuardrailAuditWriter()
-    ).evaluate_outputs(
+    filtered = await open_guardrail_service(session).evaluate_outputs(
         trace_id="",
         user_id=user_id,
         tenant_id=tenant_id,
@@ -332,12 +326,9 @@ async def delete_bot(
     )
     # 删除=创建者或 OWNER(全权)
     await _assert_creator_or_owner(session, user_id, row)
-    hit = (
-        await session.execute(
-            text("DELETE FROM public.sys_bot_definition WHERE id=:i RETURNING id"),
-            {"i": str(bot_id)},
-        )
-    ).scalar_one_or_none()
+    from kongming.bot.repository import SqlBotRepo
+
+    hit = await SqlBotRepo(session).delete_bot(bot_id=str(bot_id))
     if hit is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     await SqlOperLogRepo(session).add(user.user_id, "bot.delete", str(row["bot_key"]), {})
@@ -418,12 +409,7 @@ async def revoke_key(
     all_scope = await user_has_all_scope(session, user_id)
     repo = SqlBotRepo(session)
     # 归属:key 的 bot 属本人或超管
-    row = (
-        await session.execute(
-            text("SELECT bot_id FROM public.sys_api_key WHERE id=:i AND tenant_id=:t"),
-            {"i": str(key_id), "t": tid},
-        )
-    ).scalar_one_or_none()
+    row = await repo.find_key_tenant(key_id=str(key_id), tenant_id=tid)
     if row is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     bot = await _fetch_owned_bot(
@@ -531,21 +517,12 @@ async def _check_gateway_quota(key_info: dict[str, object]) -> tuple[bool, str, 
     limit = limits.bot_calls_daily or limits.calls_daily
     if limit <= 0:
         return True, "", ""
-    tz = dt.timezone(dt.timedelta(hours=8))  # 与 chat 配额同口径(Asia/Shanghai)
-    day_start = dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = dt.datetime.now(ASIA_SHANGHAI).replace(hour=0, minute=0, second=0, microsecond=0)
+    from kongming.bot.repository import SqlBotRepo
+
     async with _gsm()() as qs:
-        used = int(
-            (
-                await qs.execute(
-                    text(
-                        "SELECT count(*) FROM public.sys_llm_usage"
-                        " WHERE tenant_id = CAST(:t AS uuid)"
-                        "   AND bot_id = CAST(:b AS uuid)"
-                        "   AND created_at >= :d"
-                    ),
-                    {"t": tenant_id, "b": bot_id, "d": day_start},
-                )
-            ).scalar_one()
+        used = await SqlBotRepo(qs).count_bot_usage(
+            tenant_id=tenant_id, bot_id=bot_id, since=day_start
         )
         warn = f"BOT_DAILY_CALLS:{used}/{limit}" if used * 100 >= limit * 80 else ""
         if used < limit:

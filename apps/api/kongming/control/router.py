@@ -16,7 +16,7 @@ from kongming.auth.deps import CurrentUser, require_perm
 from kongming.config import get_settings
 from kongming.control.dependencies import get_control_runtime
 from kongming.control.models import ControlAuthError
-from kongming.control.projections import project
+from kongming.control.projections import PROJECTIONS, project
 from kongming.control.runtime import ControlRuntime
 from kongming.control.store import SqlCommandReceiptStore
 from kongming.db import get_session, get_sessionmaker, uuid7
@@ -289,18 +289,11 @@ async def read_projection(
     session: Annotated[AsyncSession, Depends(get_session)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, object]:
-    """X-01 服务只读投影信封；锦官按节展示并做二次脱敏。"""
+    """X-01 服务只读投影单信封:一次请求返回 PROJECTIONS 中全部可读节,
+    锦官按节展示并做二次脱敏。"""
     runtime = await _verify_reader(authorization)
     sections: dict[str, object] = {}
-    for section in (
-        "summary",
-        "datasources",
-        "rag",
-        "bots",
-        "guardrails",
-        "identity",
-        "tools",
-    ):
+    for section in PROJECTIONS:
         body = await project(section, session, runtime)
         if body is not None:
             sections[section] = body

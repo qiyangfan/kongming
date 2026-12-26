@@ -289,6 +289,61 @@ def iso_or_none(value: object) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else str(value)
 
 
+def to_collab_runs_out(runs: list[dict[str, Any]]) -> CollabRunsOut:
+    """协作运行行 → 清单响应投影(worker/turn 内嵌档同步转换)。"""
+
+    def _workers(r: dict[str, Any]) -> list[CollabWorkerOut]:
+        """运行行的 worker 账本 → 出口模型列表。"""
+        return [
+            CollabWorkerOut(
+                worker_no=int(str(w.get("worker_no") or 0)),
+                subgoal=str(w.get("subgoal") or ""),
+                bot_key=cast("str | None", w.get("bot_key")),
+                status=str(w.get("status") or ""),
+                conclusion=cast("dict[str, object] | None", w.get("conclusion")),
+                evidence=cast("dict[str, object] | None", w.get("evidence")),
+                usage=cast("dict[str, object] | None", w.get("usage")),
+                trace_id=cast("str | None", w.get("trace_id")),
+                updated_at=iso_or_none(w.get("updated_at")),
+            )
+            for w in cast("list[dict[str, Any]]", r.get("workers") or [])
+        ]
+
+    def _turns(r: dict[str, Any]) -> list[CollabTurnOut]:
+        """运行行的协作轮 → 出口模型列表。"""
+        return [
+            CollabTurnOut(
+                round_no=int(str(t.get("round_no") or 0)),
+                worker_no=int(str(t.get("worker_no") or 0)),
+                kind=str(t.get("kind") or ""),
+                content=cast("dict[str, object] | None", t.get("content")),
+                evidence=cast("dict[str, object] | None", t.get("evidence")),
+                usage=cast("dict[str, object] | None", t.get("usage")),
+                trace_id=cast("str | None", t.get("trace_id")),
+                created_at=iso_or_none(t.get("created_at")),
+            )
+            for t in cast("list[dict[str, Any]]", r.get("turns") or [])
+        ]
+
+    return CollabRunsOut(
+        items=[
+            CollabRunOut(
+                id=str(r["id"]),
+                step_id=str(r["step_id"]),
+                topology=cast("dict[str, object]", r.get("topology") or {}),
+                status=str(r.get("status") or ""),
+                verdict=cast("str | None", r.get("verdict")),
+                depth=int(str(r.get("depth") or 1)),
+                created_at=iso_or_none(r.get("created_at")),
+                updated_at=iso_or_none(r.get("updated_at")),
+                workers=_workers(r),
+                turns=_turns(r),
+            )
+            for r in runs
+        ]
+    )
+
+
 def to_task_item(r: dict[str, Any]) -> TaskItem:
     """任务行 → 列表项投影。"""
     created = r["created_at"]
@@ -342,3 +397,29 @@ def to_task_detail_out(detail: dict[str, Any]) -> TaskDetailOut:
             for c in cast("list[dict[str, object]]", detail.get("graph_confirms") or [])
         ],
     )
+
+
+_CONTEXT_PAYLOAD_LIMIT = 8 * 1024  # worker 续读载荷整体钳制(按需补救,不是整份下传)
+_CONTEXT_GOAL_KEEP = 6 * 1024  # 超限时目标全文保留字节(留 JSON 结构余量)
+
+
+def clamp_context_payload(goal: str, steps: list[dict[str, Any]]) -> dict[str, object]:
+    """worker 续读载荷组装与 8KB 钳制(纯函数;超限先裁步骤明细保留目标
+    全文,目标全文自身仍超限按字节截断并如实标注 truncated)。"""
+    import json
+
+    payload: dict[str, object] = {"goal": goal, "steps": steps}
+    encoded = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(encoded.encode()) > _CONTEXT_PAYLOAD_LIMIT:
+        # 目标全文自身也可能超限(创建口径≤4000 字,CJK 可至 ~12KB),按字节
+        # 截断保留指令头部,decode ignore 守住多字节字符边界
+        payload["steps"] = []
+        payload["truncated"] = True
+        if len(json.dumps(payload, ensure_ascii=False, default=str).encode()) > (
+            _CONTEXT_PAYLOAD_LIMIT
+        ):
+            payload["goal"] = goal.encode("utf-8")[:_CONTEXT_GOAL_KEEP].decode("utf-8", "ignore")
+        encoded = json.dumps(payload, ensure_ascii=False, default=str)
+    else:
+        payload["truncated"] = False
+    return payload

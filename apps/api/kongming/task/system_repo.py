@@ -5,17 +5,14 @@
 """
 
 import json
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.task import models as m
-
-
-def _dump(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+from kongming.task.serde import dump_json
+from kongming.task.service_common import now_iso
 
 
 class SqlTaskSystemRepo:
@@ -90,10 +87,10 @@ class SqlTaskSystemRepo:
                 " WHERE status IN ('RUNNING','PLANNING') RETURNING id"
             ),
             {
-                "ev": _dump(
+                "ev": dump_json(
                     [
                         {
-                            "at": datetime.now(UTC).isoformat(),
+                            "at": now_iso(),
                             "kind": "interrupted",
                             "reason": "进程重启,执行中断(显式恢复后继续)",
                         }

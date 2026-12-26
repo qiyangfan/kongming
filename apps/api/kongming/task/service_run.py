@@ -401,12 +401,3 @@ class TaskRunService:
             elapsed_ms=elapsed_ms,
         )
         return "continue"
-
-    async def _assert_all_steps_done(self, *, task_id: str) -> None:
-        """DONE 前置:全部步骤须 DONE(spec:SKIPPED/FAILED 也是未完成,
-        不得借终态口径全称完成)。"""
-        steps = await self._repo.get_steps(task_id=task_id)
-        open_steps = [s for s in steps if s["status"] != m.S_DONE]
-        if open_steps:
-            states = ",".join(sorted({str(s["status"]) for s in open_steps}))
-            raise TaskConflict(f"存在未完成步骤({states}),不可 DONE")

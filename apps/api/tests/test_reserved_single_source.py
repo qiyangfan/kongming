@@ -3,7 +3,7 @@
 import pytest
 
 from kongming.sqlfw import firewall, guard
-from kongming.sqlfw.firewall import check, check_reserved_tables
+from kongming.sqlfw.guard import check, check_reserved_tables
 
 # ============ 1.1 / 1.2 对象恒等(不是值相等) ============
 
@@ -17,6 +17,14 @@ def test_reserved_constants_are_policy_objects() -> None:
     assert firewall.RESERVED_SCHEMA_NAMES is liannu_policy.RESERVED_SCHEMA_NAMES
     assert firewall._READONLY_ROOTS is liannu_policy.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
     assert firewall._FORBIDDEN_FUNCS is liannu_policy.FORBIDDEN_FUNCS  # pyright: ignore[reportPrivateUsage]
+
+
+def test_toolcall_readonly_roots_are_policy_object() -> None:
+    """toolcall 的只读根清单必须直接引用 Liannu 策略对象,禁止复制值。"""
+    import kongming.toolcall.service as service
+    from kongming.sqlfw import liannu_policy
+
+    assert service._READONLY_ROOTS is liannu_policy.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
 
 
 def test_reserved_list_covers_skill_and_user_prefs() -> None:

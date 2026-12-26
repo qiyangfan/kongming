@@ -44,7 +44,8 @@ async def _biz() -> AsyncIterator[None]:  # pyright: ignore[reportUnusedFunction
 
 
 def test_derive_artifacts_full() -> None:
-    from kongming.chat.models import ChartSuggestion, derive_artifacts
+    from kongming.chat.models import ChartSuggestion
+    from kongming.chat.presentation import derive_artifacts
 
     out = derive_artifacts(
         sql="SELECT 1",
@@ -61,7 +62,8 @@ def test_derive_artifacts_full() -> None:
 
 
 def test_derive_artifacts_empty() -> None:
-    from kongming.chat.models import ChartSuggestion, derive_artifacts
+    from kongming.chat.models import ChartSuggestion
+    from kongming.chat.presentation import derive_artifacts
 
     out = derive_artifacts(
         sql="", chart=ChartSuggestion("none"), summary="", datasource_key="default"

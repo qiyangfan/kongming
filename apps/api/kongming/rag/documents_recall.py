@@ -6,10 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from kongming.rag.doc_links import normalize_link_key, normalize_match_text
-from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.models import rrf_fuse_ids
-from kongming.rag.ports import EmbeddingPort
+from kongming.rag.doc_links import LEADING_PRONOUN_RE, normalize_link_key, normalize_match_text
+from kongming.rag.models import merge_with_quota, rrf_fuse_ids
+from kongming.rag.ports import DocumentRepo, EmbeddingPort
 
 log = logging.getLogger(__name__)
 
@@ -92,13 +91,10 @@ def fuse_paths(
     return fused, id_to_parent, rrf_parent_ids(fused, id_to_parent, top_k=parent_top_k)
 
 
-_PRONOUN = re.compile(r"^(它|他|她|它们|他们|她们|这|那|该|此)")
-
-
 def pronoun_clause(subqueries: list[str]) -> str | None:
     """返回第一条以代词开头的后续子句;无则 None。"""
     for subquery in subqueries[1:]:
-        if _PRONOUN.match(subquery):
+        if LEADING_PRONOUN_RE.match(subquery):
             return subquery
     return None
 
@@ -127,7 +123,7 @@ def mentioned_unseen_titles(
 
 
 async def recall_simple_parent_ids(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     embedder: EmbeddingPort,
     *,
     tenant_id: str,
@@ -163,7 +159,7 @@ async def recall_simple_parent_ids(
 
 
 async def _mention_lookup(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     *,
     tenant_id: str,
     datasource_key: str,
@@ -179,7 +175,7 @@ async def _mention_lookup(
 
 
 async def _bridge_extras_for_title(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     embedder: EmbeddingPort,
     *,
     tenant_id: str,
@@ -227,7 +223,7 @@ def _linked_target(
 
 
 async def _link_bridge_extras(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     *,
     tenant_id: str,
     datasource_key: str,
@@ -256,7 +252,7 @@ async def _link_bridge_extras(
 
 
 async def bridge_document_links(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     *,
     tenant_id: str,
     datasource_key: str,
@@ -301,7 +297,7 @@ async def bridge_document_links(
 
 
 async def bridge_pronoun_mentions(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     embedder: EmbeddingPort,
     *,
     tenant_id: str,
@@ -356,7 +352,7 @@ async def bridge_pronoun_mentions(
 
 
 async def finalize_evidence_parents(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     embedder: EmbeddingPort,
     *,
     tenant_id: str,
@@ -435,7 +431,7 @@ def probe_paths(stage: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
 
 
 async def recall_vector_hits(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     embedder: EmbeddingPort,
     *,
     tenant_id: str,
@@ -472,13 +468,14 @@ def merge_expanded_parent_ids(parent_ids: list[str], extras: list[str], *, top_k
     """扩展父块替换尾部原有父块;原序与父块去重保持。"""
     if not extras:
         return parent_ids[:top_k]
-    # 至少保留主路首位:扩展块不能把主路 top-1 顶掉
-    keep = parent_ids[: max(top_k - len(extras), min(len(parent_ids), 1))]
-    merged: list[str] = []
-    for pid in [*keep, *extras]:
-        if pid not in merged:
-            merged.append(pid)
-    return merged[:top_k]
+    # 至少保留主路首位:扩展块不能把主路 top-1 顶掉;尾部不回填(替换语义)
+    return merge_with_quota(
+        parent_ids,
+        extras,
+        keep=max(top_k - len(extras), min(len(parent_ids), 1)),
+        keep_tail=False,
+        top_k=top_k,
+    )
 
 
 def merge_bridge_parent_ids(
@@ -495,14 +492,13 @@ def merge_bridge_parent_ids(
     if not bridge_ids:
         return parent_ids[:top_k]
     keep = max(min(keep_original, top_k - 1), 1)
-    bridge = list(dict.fromkeys(bridge_ids))[: max(top_k - keep, 0)]
-    merged: list[str] = list(parent_ids[:keep])
-    for pid in [*bridge, *parent_ids[keep:]]:
-        if pid not in merged:
-            merged.append(pid)
-        if len(merged) >= top_k:
-            break
-    return merged[:top_k]
+    return merge_with_quota(
+        parent_ids,
+        bridge_ids,
+        keep=keep,
+        extras_cap=max(top_k - keep, 0),
+        top_k=top_k,
+    )
 
 
 def _document_ids(parents: list[dict[str, Any]]) -> list[str]:
@@ -511,7 +507,7 @@ def _document_ids(parents: list[dict[str, Any]]) -> list[str]:
 
 
 async def expand_parent_ids_by_documents(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     *,
     tenant_id: str,
     datasource_key: str,

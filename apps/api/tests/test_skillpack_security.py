@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kongming.skillpack import models as m
-from kongming.sqlfw.firewall import check_reserved_tables
+from kongming.sqlfw.guard import check_reserved_tables
 
 
 class TestReservedSkillPrefix:

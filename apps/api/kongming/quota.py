@@ -31,8 +31,3 @@ def check_quota(*, used: int, limit: int, warn_pct: int, dimension: Dimension) -
     return QuotaVerdict(
         allowed=True, warn=warn, dimension=dimension if warn else "", used=used, limit=limit
     )
-
-
-def estimate_cost(*, tokens: int, calls: int, price_per_mtok: int, price_per_call: int) -> int:
-    """成本估算(整数厘):token/1000×单价 + 次数×单价(向下取整)。"""
-    return (tokens * price_per_mtok) // 1000 + calls * price_per_call

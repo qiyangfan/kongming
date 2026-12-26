@@ -26,7 +26,7 @@ def scalar_summary(
     if len(rows) != 1 or len(columns) != 1 or len(rows[0]) != 1:
         return None
     cell = rows[0][0]
-    if not isinstance(cell, (int, float)) or isinstance(cell, bool):
+    if not slots.is_scalar_number(cell):
         return None
     text = slots.scalar_answer(
         column=columns[0],

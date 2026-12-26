@@ -139,6 +139,36 @@ class ChatQueryOut(BaseModel):
     related_references: _RelatedReferences = Field(default_factory=list[SourceOut])
 
 
+def _metric_hits_out(items: list[dict[str, str | None]]) -> list[MetricHitOut]:
+    """指标命中条目 → 响应模型(两处守卫映射共用)。"""
+    return [
+        MetricHitOut(
+            metric_id=str(m.get("metric_id") or ""),
+            metric_name=str(m.get("metric_name") or ""),
+            sql_template=str(m.get("sql_template") or ""),
+            updated_at=(str(m["updated_at"]) if m.get("updated_at") is not None else None),
+        )
+        for m in items
+    ]
+
+
+def _artifacts_out(items: list[dict[str, object]]) -> list[ArtifactOut]:
+    """产物条目 → 响应模型(metadata 键型守卫与 to_chat_query_out 同款;运行时不变)。"""
+    return [
+        ArtifactOut(
+            type=str(a.get("type") or ""),
+            content=str(a.get("content") or ""),
+            metadata=(
+                # isinstance 守卫后 cast 收窄键型(mcp client 同款;运行时不变)
+                dict(cast("dict[str, object]", _meta))
+                if isinstance(_meta := a.get("metadata"), dict)
+                else {}
+            ),
+        )
+        for a in items
+    ]
+
+
 def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
     """问答终态 → 同步/流式 result 响应模型。"""
     return ChatQueryOut(
@@ -171,29 +201,9 @@ def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
             )
             for p in o.pending_tool_calls
         ],
-        artifacts=[
-            ArtifactOut(
-                type=str(a.get("type") or ""),
-                content=str(a.get("content") or ""),
-                metadata=(
-                    # isinstance 守卫后 cast 收窄键型(mcp client 同款;运行时不变)
-                    dict(cast("dict[str, object]", _meta))
-                    if isinstance(_meta := a.get("metadata"), dict)
-                    else {}
-                ),
-            )
-            for a in o.artifacts
-        ],
+        artifacts=_artifacts_out(o.artifacts),
         column_labels=o.column_labels,
-        metric_hits=[
-            MetricHitOut(
-                metric_id=str(m.get("metric_id") or ""),
-                metric_name=str(m.get("metric_name") or ""),
-                sql_template=str(m.get("sql_template") or ""),
-                updated_at=(str(m["updated_at"]) if m.get("updated_at") is not None else None),
-            )
-            for m in o.metric_hits
-        ],
+        metric_hits=_metric_hits_out(o.metric_hits),
         sources=_to_sources(o.sources),
         related_references=_to_sources(o.related_references),
     )
@@ -489,30 +499,10 @@ def to_session_message_out(m: SessionMessage) -> SessionMessageOut:
             error=r.error,
             error_detail=r.error_detail,
             column_labels=r.column_labels,
-            metric_hits=[
-                MetricHitOut(
-                    metric_id=str(m.get("metric_id") or ""),
-                    metric_name=str(m.get("metric_name") or ""),
-                    sql_template=str(m.get("sql_template") or ""),
-                    updated_at=(str(m["updated_at"]) if m.get("updated_at") is not None else None),
-                )
-                for m in r.metric_hits
-            ],
+            metric_hits=_metric_hits_out(r.metric_hits),
             sources=_to_sources(r.sources),
             related_references=_to_sources(r.related_references),
-            artifacts=[
-                ArtifactOut(
-                    type=str(a.get("type") or ""),
-                    content=str(a.get("content") or ""),
-                    metadata=(
-                        # isinstance 守卫后 cast 收窄键型(与 to_chat_query_out 同款;运行时不变)
-                        dict(cast("dict[str, object]", _meta))
-                        if isinstance(_meta := a.get("metadata"), dict)
-                        else {}
-                    ),
-                )
-                for a in r.artifacts
-            ],
+            artifacts=_artifacts_out(r.artifacts),
         )
     return SessionMessageOut(
         id=m.id,

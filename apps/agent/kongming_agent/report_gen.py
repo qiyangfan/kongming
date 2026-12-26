@@ -1,8 +1,6 @@
 """Agent 侧报告生成编排:取数经控制面安全执行端点;规划、章节撰写与组装
 受 LLM 调用数、token 与耗时预算约束,耗尽时保留未完成章节并如实标记。"""
 
-import contextvars
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -16,7 +14,8 @@ from kongming_agent.graph.state import (
     VERDICT_PASS,
 )
 from kongming_agent.llm import LlmError
-from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
+from kongming_agent.llm_json import json_object
+from kongming_agent.llm_usage import collect_usage
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -113,18 +112,10 @@ class _Leaf:
 
 
 def _extract_json(raw: str) -> dict[str, Any]:
-    """LLM 输出 → JSON 对象(剥代码围栏 + 首尾大括号截取;畸形抛 ValueError)。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text[:-3]
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    """LLM 输出 → JSON 对象(单源 llm_json.json_object;畸形抛 ValueError)。"""
+    obj = json_object(raw)
+    if obj is None:
         raise ValueError("plan 输出无 JSON 对象")
-    obj = json.loads(text[start : end + 1])
-    if not isinstance(obj, dict):
-        raise TypeError("plan 输出非对象")
     return cast("dict[str, Any]", obj)
 
 
@@ -255,19 +246,18 @@ class ReportOrchestrator:
     # ── 对外入口 ──
 
     async def run(self) -> dict[str, object]:
-        token: contextvars.Token[list[dict[str, object]] | None] = set_usage_collector(
-            self._collector
-        )
-        try:
-            return await self._run_inner()
-        except LlmError as e:
-            log.warning("报告生成 LLM 异常: %s", e)
-            return self._degraded_payload(str(e))
-        except (ValueError, KeyError) as e:
-            log.warning("报告生成编排畸形: %s", e)
-            return self._degraded_payload(f"生成编排异常: {e}")
-        finally:
-            reset_usage_collector(token)
+        """挂本实例收集器跑完整管线;LLM/编排异常降级为部分收口或错误载荷。"""
+        with collect_usage() as collector:
+            try:
+                payload = await self._run_inner()
+            except LlmError as e:
+                log.warning("报告生成 LLM 异常: %s", e)
+                payload = self._degraded_payload(str(e))
+            except (ValueError, KeyError) as e:
+                log.warning("报告生成编排畸形: %s", e)
+                payload = self._degraded_payload(f"生成编排异常: {e}")
+        self._collector = collector
+        return payload
 
     def _degraded_payload(self, message: str) -> dict[str, object]:
         """中途失败:规划已产出 → 部分收口(已取数章节保留,未撰写如实 PENDING);

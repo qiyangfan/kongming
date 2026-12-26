@@ -5,6 +5,8 @@ import unicodedata
 
 _LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)")
 _EXTENSION = re.compile(r"\.(?:md|markdown|pdf|docx?|txt|html?|rst)$")
+# 代词开头子句:多跳/链式问句的「承接指代」信号,召回与链接两处共用
+LEADING_PRONOUN_RE = re.compile(r"^(它|他|她|它们|他们|她们|这|那|该|此)")
 
 
 def normalize_link_key(value: str) -> str:

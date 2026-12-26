@@ -1,16 +1,7 @@
 /* 角色列表:键/名称/数据范围/SQL 范围/排序/权限点数与行操作;删除确认单独成件。 */
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { Badge } from "@kongming/ui/badge";
-import { Button } from "@kongming/ui/button";
 import { DataView } from "@kongming/ui/data-view";
 import type { RoleOut } from "@kongming/api-client/system-api";
 
@@ -108,26 +99,14 @@ interface DeleteRoleDialogProps {
 /** 删除角色确认:成功才关,失败保持开启展示上方错误(Radix Action 点击即关)。 */
 export function DeleteRoleDialog(props: DeleteRoleDialogProps) {
   return (
-    <AlertDialog open={props.deleting !== null} onOpenChange={(open) => !open && props.onClose()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除角色 {props.deleting?.role_key}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            仍有账号在使用的角色无法删除;删除后其权限配置一并清除。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {props.error && (
-          <p className="text-destructive text-sm" role="alert">
-            {props.error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <Button variant="destructive" onClick={props.onConfirm} disabled={props.pending}>
-            {props.pending ? "删除中…" : "删除"}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      open={props.deleting !== null}
+      onOpenChange={(open) => !open && props.onClose()}
+      title={<>删除角色 {props.deleting?.role_key}?</>}
+      description="仍有账号在使用的角色无法删除;删除后其权限配置一并清除。"
+      error={props.error}
+      pending={props.pending}
+      onConfirm={props.onConfirm}
+    />
   );
 }

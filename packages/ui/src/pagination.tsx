@@ -7,19 +7,27 @@ export function Pagination({
   pageCount,
   total,
   onPageChange,
+  size = "sm",
   className,
 }: {
   page: number;
   pageCount: number;
   total?: number | undefined;
   onPageChange: (page: number) => void;
+  /** xs：对话框内紧凑档。 */
+  size?: "sm" | "xs";
   className?: string;
 }) {
-  const navBtnClass = "h-11 px-5 md:h-8 md:px-3";
+  const navBtnClass =
+    size === "xs"
+      ? "h-6 px-3"
+      : /* sm 档按钮高度与 Button size="sm" 对齐 */
+        "h-11 px-5 md:h-8 md:px-3";
   return (
     <div
       className={cn(
         "flex items-center justify-between text-sm text-muted-foreground",
+        size === "xs" && "text-xs",
         className,
       )}
     >
@@ -29,7 +37,7 @@ export function Pagination({
       <div className="flex items-center gap-2">
         <Button
           variant="outline"
-          size="sm"
+          size={size}
           className={navBtnClass}
           disabled={page <= 1}
           onClick={() => onPageChange(page - 1)}
@@ -41,7 +49,7 @@ export function Pagination({
         </span>
         <Button
           variant="outline"
-          size="sm"
+          size={size}
           className={navBtnClass}
           disabled={page >= pageCount}
           onClick={() => onPageChange(page + 1)}

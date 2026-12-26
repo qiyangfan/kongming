@@ -150,6 +150,10 @@ class CallStateMachine:
         """墙钟检查:到时长上限返回 True(调用方触发 on_expiration)。"""
         return now_monotonic - self.session.started_at >= self._max_seconds
 
+    def remaining_seconds(self, now_monotonic: float) -> float:
+        """距通话时长上限的剩余秒数(给后台等待任务设超时,防止永等)。"""
+        return max(0.0, self._max_seconds - (now_monotonic - self.session.started_at))
+
     def on_expiration(self) -> list[Command]:
         """时长到上限:取消在途轮 + 下发结束通知。"""
         return self._end("max_duration")

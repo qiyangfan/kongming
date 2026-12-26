@@ -207,11 +207,12 @@ def get_mcp_breaker() -> McpBreaker | None:
     return _breaker_cache  # type: ignore[no-any-return]
 
 
-def build_mcp_caller(settings: Any) -> McpCaller:
+def build_mcp_caller(settings: Any, *, timeout_sec: int | None = None) -> McpCaller:
     """出站 caller 单点装配(四个组合根共用):HttpMcpCaller 按部署配置
-    构造,熔断总开关启用时包 BreakerMcpCaller(运行时拦截记账)。"""
+    构造,熔断总开关启用时包 BreakerMcpCaller(运行时拦截记账);
+    timeout_sec 供管理面探测注入短超时,缺省仍取部署配置(运行时出站不变)。"""
     from kongming.mcp.client import HttpMcpCaller
 
-    inner: McpCaller = HttpMcpCaller(timeout_sec=settings.mcp_outbound_timeout_sec)
+    inner: McpCaller = HttpMcpCaller(timeout_sec=timeout_sec or settings.mcp_outbound_timeout_sec)
     breaker = get_mcp_breaker()
     return inner if breaker is None else BreakerMcpCaller(inner, breaker)

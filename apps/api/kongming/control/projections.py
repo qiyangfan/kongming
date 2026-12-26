@@ -4,6 +4,7 @@
 不提供任何写入口,也不写库。
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -335,32 +336,41 @@ async def identity(s: AsyncSession) -> dict[str, object]:
     }
 
 
-PROJECTIONS = {
-    "summary": None,
-    "datasources": datasources,
-    "rag": rag,
-    "semantic": semantic,
-    "mcp": mcp_servers,
-    "connectors": connectors,
-    "workflows": workflows,
-    "triggers": triggers,
-    "bots": bots,
-    "guardrails": guardrails,
-    "identity": identity,
+# 各节投影统一签名 (session, runtime) -> 节内容;summary 用 overview,tools 免库连接,
+# 其余节只消费 session。X-01 单信封契约只暴露这里列出的节,新增节在 PROJECTIONS
+# 注册即自动进入 read-projection 信封。
+ProjectionFn = Callable[[AsyncSession, ControlRuntime], Awaitable[dict[str, object]]]
+
+
+async def _overview_section(s: AsyncSession, rt: ControlRuntime) -> dict[str, object]:
+    return await overview(s, rt)
+
+
+async def _tools_section(s: AsyncSession, rt: ControlRuntime) -> dict[str, object]:
+    return await tools()
+
+
+PROJECTIONS: dict[str, ProjectionFn] = {
+    "summary": _overview_section,
+    "datasources": lambda s, rt: datasources(s),
+    "rag": lambda s, rt: rag(s),
+    "semantic": lambda s, rt: semantic(s),
+    "mcp": lambda s, rt: mcp_servers(s),
+    "connectors": lambda s, rt: connectors(s),
+    "workflows": lambda s, rt: workflows(s),
+    "triggers": lambda s, rt: triggers(s),
+    "bots": lambda s, rt: bots(s),
+    "guardrails": lambda s, rt: guardrails(s),
+    "identity": lambda s, rt: identity(s),
+    "tools": _tools_section,
 }
 
 
 async def project(section: str, s: AsyncSession, rt: ControlRuntime) -> dict[str, object] | None:
-    if section not in PROJECTIONS:
-        return None
-    if section == "summary":
-        return await overview(s, rt)
-    if section == "tools":
-        return await tools()
-    fn = PROJECTIONS[section]
+    fn = PROJECTIONS.get(section)
     if fn is None:
         return None
-    return await fn(s)
+    return await fn(s, rt)
 
 
 async def _count(s: AsyncSession, source: str) -> int:

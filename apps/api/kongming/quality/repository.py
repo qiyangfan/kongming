@@ -10,6 +10,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming.datascope.repository import SqlDataScopeRepo
+
 _ROUNDS = (
     "(SELECT m.* FROM public.chat_message m WHERE m.role = 'ASSISTANT' AND m.status <> 'CANCELLED')"
 )
@@ -180,18 +182,8 @@ class SqlQualityRepo:
         size: int,
     ) -> tuple[int, list[dict[str, Any]]]:
         where, params = _scope(tenant_ids, start, end)
-        conds: list[str] = []
-        if status:
-            conds.append("m.status = :st")
-            params = {**params, "st": status}
-        if datasource_key:
-            conds.append("s.datasource_key = :dk")
-            params = {**params, "dk": datasource_key}
-        if fallback == "none":
-            conds.append("m.fallback_type IS NULL")
-        elif fallback in ("CHITCHAT", "CLARIFY"):
-            conds.append("m.fallback_type = :fb")
-            params = {**params, "fb": fallback}
+        conds, extra_params = _round_filters(status, datasource_key, fallback)
+        params = {**params, **extra_params}
         extra = f" AND {' AND '.join(conds)}" if conds else ""
         total = int(
             (
@@ -347,18 +339,8 @@ class SqlQualityRepo:
     ) -> list[dict[str, Any]]:
         """导出行集(page 同筛选,无分页,行数上限在服务层收口)。"""
         where, params = _scope(tenant_ids, start, end)
-        conds: list[str] = []
-        if status:
-            conds.append("m.status = :st")
-            params = {**params, "st": status}
-        if datasource_key:
-            conds.append("s.datasource_key = :dk")
-            params = {**params, "dk": datasource_key}
-        if fallback == "none":
-            conds.append("m.fallback_type IS NULL")
-        elif fallback in ("CHITCHAT", "CLARIFY"):
-            conds.append("m.fallback_type = :fb")
-            params = {**params, "fb": fallback}
+        conds, extra_params = _round_filters(status, datasource_key, fallback)
+        params = {**params, **extra_params}
         extra = f" AND {' AND '.join(conds)}" if conds else ""
         rows = (
             (
@@ -398,24 +380,28 @@ class SqlQualityRepo:
         return [str(r[0]) for r in rows]
 
     async def user_has_scope_all(self, *, user_id: str) -> bool:
-        """data_scope=ALL 判定(audit 域同款查询:角色经 sys_user_role 关联,
-        bool_or 覆盖多角色并集;多角色时任一 ALL 即全域可见)。
+        """单源判定,见 SqlDataScopeRepo.user_has_scope_all。"""
+        return await SqlDataScopeRepo(self._s).user_has_scope_all(user_id=user_id)
 
-        与 audit/feedback/toolcall 同一道启用闸:非启用角色的 ALL 不兑现——
-        本判定直接决定跨租户全量可见,漏闸等于留一条「禁用角色反而放宽观测面」的暗道。
-        """
-        row = (
-            await self._s.execute(
-                text(
-                    "SELECT bool_or(r.data_scope = 'ALL')"
-                    " FROM public.sys_role r"
-                    " JOIN public.sys_user_role ur ON ur.role_id = r.id"
-                    " WHERE ur.user_id = :u AND r.status = 'ACTIVE'"
-                ),
-                {"u": user_id},
-            )
-        ).scalar_one_or_none()
-        return bool(row)
+
+def _round_filters(
+    status: str | None, datasource_key: str | None, fallback: str | None
+) -> tuple[list[str], dict[str, object]]:
+    """轮次列表/导出共用的状态、数据源与兜底类型谓词(与 _scope 叠加使用)。"""
+    conds: list[str] = []
+    params: dict[str, object] = {}
+    if status:
+        conds.append("m.status = :st")
+        params["st"] = status
+    if datasource_key:
+        conds.append("s.datasource_key = :dk")
+        params["dk"] = datasource_key
+    if fallback == "none":
+        conds.append("m.fallback_type IS NULL")
+    elif fallback in ("CHITCHAT", "CLARIFY"):
+        conds.append("m.fallback_type = :fb")
+        params["fb"] = fallback
+    return conds, params
 
 
 def _tenant_filter(

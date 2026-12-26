@@ -27,15 +27,13 @@ from kongming.feedback.service import (
     SamplePromotionUnavailable,
     TenantForbidden,
 )
+from kongming.rag.adapters import TeamMembershipAdapter
+from kongming.rag.ports import EmbeddingError, EmbeddingPort, MemberTeamsReader
+from kongming.rag.repository import RagRepository
+from kongming.rag.service import RagService
 
 chat_router = APIRouter(prefix="/chat", tags=["chat"])
 router = APIRouter(prefix="/feedback", tags=["feedback"])
-
-# 以下类型在请求处理时用于注解和异常分支，需在运行时导入。
-from kongming.rag.adapters import TeamMembershipAdapter  # noqa: E402
-from kongming.rag.ports import EmbeddingError, EmbeddingPort, MemberTeamsReader  # noqa: E402
-from kongming.rag.repository import RagRepository  # noqa: E402
-from kongming.rag.service import RagService  # noqa: E402
 
 
 def get_feedback_service(

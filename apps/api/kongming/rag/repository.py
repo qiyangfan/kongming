@@ -23,6 +23,7 @@ from kongming.db import uuid7
 from kongming.internal.executor import get_or_create_engine
 from kongming.rag.catalog import allowed_schemas_for, introspect_all_on, vec_literal
 from kongming.rag.coverage_repository import RagCoverageRepository
+from kongming.rag.fulltext_predicates import and_predicate, or_predicate
 from kongming.rag.models import (
     AUTOMATED_SOURCE_TYPES,
     QUERY_HISTORY_CAP,
@@ -346,21 +347,7 @@ class RagEntryRepository:
         )
         if row is None:
             return None
-        return KnowledgeEntry(
-            id=str(row["id"]),
-            tenant_id=tenant_id,
-            datasource_key=str(row["datasource_key"]),
-            schema_name=str(row["schema_name"]),
-            table_name=str(row["table_name"]),
-            table_comment=row["table_comment"] or "",
-            columns_comment=dict(row["columns_comment"] or {}),
-            sample_queries=list(row["sample_queries"] or []),
-            source_type=str(row["source_type"]),
-            updated_at=row["updated_at"],
-            alias=str(row.get("alias") or ""),
-            team_id=row["team_id"],
-            team_name=row["team_name"],
-        )
+        return to_entry(row, tenant_id)
 
     async def set_entry_team(self, *, tenant_id: str, table_id: str, team_id: str | None) -> bool:
         """归属变更原位置 NULL⇄team_id(单一实例,内容与来源标记不动)。"""
@@ -494,8 +481,8 @@ class RagRecallRepository:
 
     @property
     def _ft_and_pred(self) -> str:
-        """AND 轮谓词:全词条匹配。"""
-        return f" AND tsv @@ plainto_tsquery('{self._ts}', :q)"
+        """AND 轮谓词:全词条匹配(单源见 fulltext_predicates)。"""
+        return " " + and_predicate(self._ts)
 
     @property
     def _ft_or_pred(self) -> str:
@@ -503,12 +490,7 @@ class RagRecallRepository:
         length >= 2,从谓词上排除单字虚词噪声源(『有』『部』
         类高频词条挤占 RRF 位次);词条逐个过 plainto_tsquery(对任意
         文本安全,内部转义),外部文本不进 to_tsquery 语法位。"""
-        return (
-            " AND EXISTS (SELECT 1 FROM"  # noqa: S608 # {self._ts} 为白名单校验后的配置名(标识符无法绑定参数)
-            f" unnest(tsvector_to_array(to_tsvector('{self._ts}', :q))) AS tok"
-            " WHERE length(tok) >= 2"
-            f"   AND tsv @@ plainto_tsquery('{self._ts}', tok))"
-        )
+        return " " + or_predicate(self._ts)
 
     async def _fulltext_rows(
         self,
@@ -634,31 +616,36 @@ class RagRecallRepository:
         """按 (schema, table) 集取条目内容(四维限定,防同名表跨 schema 串扰)。
 
         同款可见集合过滤——兜底关系扩展(semantic 层不识归属)引入的
-        键,团队条目 MUST NOT 经扩展路进入注入。"""
-        out: list[KnowledgeEntry] = []
-        for schema, table in keys:
-            rows = (
-                await self._s.execute(
-                    text(
-                        "SELECT id, datasource_key, schema_name, table_name, table_comment,"
-                        " columns_comment, sample_queries, source_type, updated_at,"
-                        " COALESCE(alias, '') AS alias"
-                        " FROM rag.table_descriptions"
-                        " WHERE tenant_id = :t AND datasource_key = :d"
-                        " AND schema_name = :s AND table_name = :n"
-                        " AND (team_id IS NULL OR team_id::text = ANY(CAST(:teams AS text[])))"
-                    ),
-                    {
-                        "t": tenant_id,
-                        "d": datasource_key,
-                        "s": schema,
-                        "n": table,
-                        "teams": list(visible_team_ids),
-                    },
-                )
-            ).all()
-            out.extend(to_entry(r, tenant_id) for r in rows)
-        return out
+        键,团队条目 MUST NOT 经扩展路进入注入。单条 SQL 元组 IN
+        (unnest 双数组),召回热路径不再逐键往返;结果按 keys 召回名次
+        排序(schema_hint 的表次序即名次序,首个命中必须排最前)。"""
+        if not keys:
+            return []
+        rows = (
+            await self._s.execute(
+                text(
+                    "SELECT id, datasource_key, schema_name, table_name, table_comment,"
+                    " columns_comment, sample_queries, source_type, updated_at,"
+                    " COALESCE(alias, '') AS alias"
+                    " FROM rag.table_descriptions"
+                    " WHERE tenant_id = :t AND datasource_key = :d"
+                    " AND (schema_name, table_name) IN ("
+                    " SELECT * FROM unnest(CAST(:schemas AS text[]), CAST(:tables AS text[])))"
+                    " AND (team_id IS NULL OR team_id::text = ANY(CAST(:teams AS text[])))"
+                ),
+                {
+                    "t": tenant_id,
+                    "d": datasource_key,
+                    "schemas": [s for s, _ in keys],
+                    "tables": [n for _, n in keys],
+                    "teams": list(visible_team_ids),
+                },
+            )
+        ).all()
+        # SQL 不保证按召回名次吐行,按 keys 序稳定排序(同键去重取先见者)
+        order = {k: i for i, k in enumerate(dict.fromkeys(keys))}
+        ranked = sorted(rows, key=lambda r: order.get((r.schema_name, r.table_name), len(order)))
+        return [to_entry(r, tenant_id) for r in ranked]
 
 
 class RagSampleRepository:

@@ -61,7 +61,7 @@ export function UsageTimelineDialog({
 }) {
   return (
     <Dialog open={traceId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Activity className="size-4" />

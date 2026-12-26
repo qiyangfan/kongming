@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from kongming_agent.graph.state import VERDICT_PASS
+from kongming_agent.llm_json import json_object, strip_fence
 from kongming_agent.task_context import TASK_CONTEXT_HINT
 
 log = logging.getLogger(__name__)
@@ -98,23 +99,6 @@ class CollabDepthExceeded(Exception):
     """协作嵌套超深(失控防护;worker 不得装配为子协作,除非显式提额)。"""
 
 
-def _json_object(raw: str) -> dict[str, object] | None:
-    """LLM 输出 → JSON 对象(剥围栏+首尾花括号;畸形返回 None)。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text[:-3]
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        obj = json.loads(text[start : end + 1])
-    except ValueError:
-        return None
-    return cast("dict[str, object]", obj) if isinstance(obj, dict) else None
-
-
 def _parse_flagged(review: dict[str, object]) -> dict[str, str]:
     """从 critic 审查结果提取可重做条目:子目标 → 反馈(截断 500 字)。"""
     issues = cast("list[object]", review.get("issues") or [])
@@ -131,13 +115,9 @@ def _parse_flagged(review: dict[str, object]) -> dict[str, str]:
 
 
 def _parse_topology(raw: str) -> list[dict[str, object]]:
-    """规划输出 → worker 子目标清单(剥围栏+首尾括号;畸形拒绝;空清单合法)。
-    不在此截断:派发上限与预算截断在 run 统一施加,未派发项如实披露。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text[:-3]
+    """规划输出 → worker 子目标清单(剥围栏(单源 llm_json)+首尾括号;畸形拒绝;
+    空清单合法)。不在此截断:派发上限与预算截断在 run 统一施加,未派发项如实披露。"""
+    text = strip_fence(raw)
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end <= start:
         raise ValueError("topology 输出无数组")
@@ -399,7 +379,7 @@ class CollabOrchestrator:
                 ),
                 temperature=0.2,
             )
-            arb = _json_object(verdict_raw) or {}
+            arb = json_object(verdict_raw) or {}
         except Exception as e:  # noqa: BLE001
             log.warning("分歧裁决 LLM 异常: %s", e)
             arb = {}
@@ -441,7 +421,7 @@ class CollabOrchestrator:
         except Exception as e:  # noqa: BLE001
             log.warning("critic 审查异常: %s", e)
             return None, "critic 审查异常(结论未经审查)"
-        review = _json_object(critic_raw)
+        review = json_object(critic_raw)
         if review is None:
             return None, "critic 审查输出畸形(结论未经有效审查)"
         return review, None

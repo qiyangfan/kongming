@@ -13,6 +13,7 @@ import httpx
 
 from kongming.connector.models import API_KEY_HEADER, ParamDecl, row_param_decls
 from kongming.mcp.models import sanitize_external_text
+from kongming.toolgateway.gateway import UNDELIVERED_EXCS, translate_httpx_error
 from kongming.toolgateway.models import (
     CONNECTOR_DOMAIN,
     FAILURE_PROTOCOL_PREFIX,
@@ -229,15 +230,7 @@ class HttpConnectorExecutor:
             # 注册期模板校验不触端口段,执行期在此收口为 policy 归因);
             # 其余编程性异常放行走分发兜底,不伪装成 policy
             raise HttpConnectorError(f"{_POLICY_PREFIX} 目标地址被拒绝({e})") from e
-        # 未完整取得响应族(拒连在 macOS anyio 后端以 ReadError 浮现,按语义归纳)
-        undelivered = (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.RemoteProtocolError,
-            httpx.ReadError,
-            httpx.WriteError,
-            httpx.CloseError,
-        )
+        # 顺序铁律:未送达族(含 ConnectTimeout)必须先于读超时捕获
         try:
             transport = self._test_transport or PinnedTransport(pinned)
             async with (
@@ -257,28 +250,63 @@ class HttpConnectorExecutor:
                 ) as resp,
             ):
                 return await _read_connector_response(resp)
-        # 顺序铁律:未送达族(含 ConnectTimeout)必须先于读超时捕获
         except HttpConnectorError:
             raise  # 执行器自收敛(重定向)原样上浮,保前缀分类
-        except undelivered as e:
+        except UNDELIVERED_EXCS as e:
+            # 未完整取得响应族(含连接超时;拒连在 macOS anyio 后端以
+            # ReadError 浮现,按语义归纳),重试至多一次
             raise HttpConnectorError(
-                f"{_UNDELIVERED_PREFIX} 连接器端点拒连({type(e).__name__})"
+                translate_httpx_error(
+                    e,
+                    label_undelivered="连接器端点拒连",
+                    label_timeout="连接器读超时",
+                    label_http_status="端点 HTTP",
+                    label_decoding="响应解码失败",
+                )
             ) from e
         except httpx.TimeoutException as e:
             # 读超时=请求已送达、响应未按期 → 响应类不重试
-            raise HttpConnectorError(f"{_PROTOCOL_PREFIX} 连接器读超时({type(e).__name__})") from e
+            raise HttpConnectorError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="连接器端点拒连",
+                    label_timeout="连接器读超时",
+                    label_http_status="端点 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except httpx.HTTPStatusError as e:
             raise HttpConnectorError(
-                f"{_PROTOCOL_PREFIX} 端点 HTTP {e.response.status_code}"
+                translate_httpx_error(
+                    e,
+                    label_undelivered="连接器端点拒连",
+                    label_timeout="连接器读超时",
+                    label_http_status="端点 HTTP",
+                    label_decoding="响应解码失败",
+                )
             ) from e
         except httpx.DecodingError as e:
             # 解码失败继承 RequestError(非 TransportError),不被下方分支
             # 覆盖;单列收口为协议前缀,供调用方与审计识别
-            raise HttpConnectorError(f"{_PROTOCOL_PREFIX} 响应解码失败({type(e).__name__})") from e
+            raise HttpConnectorError(
+                translate_httpx_error(
+                    e,
+                    label_undelivered="连接器端点拒连",
+                    label_timeout="连接器读超时",
+                    label_http_status="端点 HTTP",
+                    label_decoding="响应解码失败",
+                )
+            ) from e
         except httpx.TransportError as e:
             # 传输层未枚举残族(防 httpx 分层演进逃逸;同款兜底)
             raise HttpConnectorError(
-                f"{_UNDELIVERED_PREFIX} 连接器端点拒连({type(e).__name__})"
+                translate_httpx_error(
+                    e,
+                    label_undelivered="连接器端点拒连",
+                    label_timeout="连接器读超时",
+                    label_http_status="端点 HTTP",
+                    label_decoding="响应解码失败",
+                )
             ) from e
 
 

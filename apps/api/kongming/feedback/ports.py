@@ -4,6 +4,7 @@ FeedbackRepo 镜像 FeedbackRepository 公开方法 + commit/rollback;
 service 仅持本端口,不触碰 session(与 chat 域同一反转范式)。
 """
 
+from datetime import datetime
 from typing import Protocol
 
 from kongming.feedback.models import OverviewData
@@ -47,7 +48,7 @@ class FeedbackRepo(Protocol):
         ...
 
     async def recent_user_question_before(
-        self, *, session_id: str, message_created_at: object
+        self, *, session_id: str, message_created_at: datetime
     ) -> str | None:
         """查找同一会话中创建时间早于目标消息的最近一条 user 问句。"""
         ...
@@ -81,8 +82,8 @@ class FeedbackRepo(Protocol):
         datasource_key: str | None,
         feedback_status: str | None,
         only_corrected: bool,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 
 from kongming.adminauth.provider import AdminKeycloakProvider
+from kongming.auth.cookies import clear_cookie, set_oidc_state_cookie, set_refresh_session_cookie
 from kongming.auth.deps import CurrentUser
 from kongming.auth.login_limit import LoginRateLimiter
 from kongming.auth.models import MeInfo, RequiredRoleMissing, TokenPair
@@ -46,29 +47,17 @@ def _encode_states(states: list[str]) -> str:
 
 
 def _set_state_cookie(response: Response, value: str) -> None:
-    s = get_settings()
-    response.set_cookie(
-        STATE_COOKIE,
-        value,
-        max_age=s.auth_state_ttl_sec,
-        httponly=True,
-        secure=s.auth_cookie_secure,
-        samesite="lax",
-        path="/",
-    )
+    set_oidc_state_cookie(response, cookie_name=STATE_COOKIE, value=value)
 
 
 def _set_refresh_cookie(response: Response, refresh: str) -> None:
     s = get_settings()
-    response.set_cookie(
-        s.admin_cookie_name,
-        refresh,
-        max_age=s.admin_session_ttl_sec,
-        httponly=True,
-        # 管理台会话生产恒 Secure(不依赖部署是否记得打开 auth_cookie_secure)
-        secure=s.auth_cookie_secure or s.environment == "prod",
-        samesite="lax",
-        path="/",
+    set_refresh_session_cookie(
+        response,
+        cookie_name=s.admin_cookie_name,
+        value=refresh,
+        max_age_sec=s.admin_session_ttl_sec,
+        force_secure_in_prod=True,
     )
 
 
@@ -182,7 +171,7 @@ async def admin_callback(
     if remaining:
         _set_state_cookie(response, _encode_states(remaining))
     else:
-        response.delete_cookie(STATE_COOKIE, path="/")
+        clear_cookie(response, cookie_name=STATE_COOKIE)
     _set_refresh_cookie(response, pair.refresh_token)
     return _pair_out(pair)
 
@@ -210,7 +199,7 @@ async def admin_logout(
     svc: Service,
 ) -> Response:
     await svc.logout(request.cookies.get(get_settings().admin_cookie_name) or "")
-    response.delete_cookie(get_settings().admin_cookie_name, path="/")
+    clear_cookie(response, cookie_name=get_settings().admin_cookie_name)
     response.status_code = 204
     return response
 
@@ -220,7 +209,7 @@ async def admin_logout_sso(
     request: Request, response: Response, svc: Service
 ) -> dict[str, str | None]:
     target = await svc.logout_sso(request.cookies.get(get_settings().admin_cookie_name) or "")
-    response.delete_cookie(get_settings().admin_cookie_name, path="/")
+    clear_cookie(response, cookie_name=get_settings().admin_cookie_name)
     return {"redirect_url": target}
 
 

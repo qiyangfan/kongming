@@ -305,7 +305,7 @@ def test_context_window_entry_and_default() -> None:
 
 async def test_generate_emits_trace_on_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     """预算触发时:被裁段落与裁切量随 trace 事件下发(可观测,不静默降质)。"""
-    from kongming_agent.graph import nodes as nodes_mod
+    from kongming_agent.graph.nodes import sqlgen as nodes_mod
 
     events: list[tuple[str, dict[str, object]]] = []
 
@@ -340,7 +340,7 @@ async def test_generate_emits_trace_on_cut(monkeypatch: pytest.MonkeyPatch) -> N
 
 async def test_generate_no_trace_when_under_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """预算内不触发收敛:零 trace 事件(正常轮次零噪音)。"""
-    from kongming_agent.graph import nodes as nodes_mod
+    from kongming_agent.graph.nodes import sqlgen as nodes_mod
 
     events: list[tuple[str, dict[str, object]]] = []
 

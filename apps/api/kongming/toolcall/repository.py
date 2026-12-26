@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming.datascope.repository import SqlDataScopeRepo
 from kongming.db import get_sessionmaker, uuid7
 from kongming.tenant import TenantNotFound as _BaseTenantNotFound
 from kongming.tenant import resolve_active_tenant_id
@@ -368,18 +369,6 @@ async def upsert_domain_state(
 
 
 async def user_has_all_scope(session: AsyncSession, user_id: str) -> bool:
-    """行级可见性判定(与 feedback 同口径):角色集含 data_scope=ALL 即 True。
-
-    未启用角色的 data_scope 不兑现——与 datascope.user_role_scopes 同闸。
-    """
-    val = (
-        await session.execute(
-            text(
-                "SELECT bool_or(r.data_scope = 'ALL') FROM public.sys_role r"
-                " JOIN public.sys_user_role ur ON ur.role_id = r.id"
-                " WHERE ur.user_id = :u AND r.status = 'ACTIVE'"
-            ),
-            {"u": user_id},
-        )
-    ).scalar_one()
-    return bool(val)
+    """单源判定,见 SqlDataScopeRepo.user_has_scope_all(保持模块函数形状,
+    guardrail/bot/toolcall 三处调用面不动)。"""
+    return await SqlDataScopeRepo(session).user_has_scope_all(user_id=user_id)

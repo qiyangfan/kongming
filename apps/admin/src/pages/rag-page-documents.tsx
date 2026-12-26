@@ -137,7 +137,7 @@ export function DocumentsSection({ datasource }: { datasource: string }) {
                 <CircleHelp className="size-3.5" aria-hidden />
               </Button>
             </TooltipTrigger>
-            <TooltipContent className="max-w-72">
+            <TooltipContent>
               存放政策、流程、规范等资料,支持 Markdown / TXT / PDF / Word。上传后用户问到相关内容,AI
               直接按文档回答并标注出处,不查数据库。
             </TooltipContent>

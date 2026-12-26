@@ -66,7 +66,6 @@ class ConnectionFkIntrospector:
         self._conn = conn
         self._schemas = schemas
 
-    async def fetch_fk_pairs(self, *, schemas: list[str]) -> list[dict[str, Any]]:
-        # 端口参数保留语义,但绑定 schema 集优先:调用方不得越出数据域
-        del schemas
+    async def fetch_fk_pairs(self) -> list[dict[str, Any]]:
+        # 扫描范围绑定构造时注入的 schema 集:调用方不得越出数据域
         return await fetch_fk_pairs(self._conn, schemas=self._schemas)

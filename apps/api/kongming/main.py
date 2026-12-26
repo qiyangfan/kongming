@@ -8,6 +8,7 @@
 
 import asyncio
 import contextlib
+import hmac
 import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -37,6 +38,7 @@ from kongming.auth.seed import seed_all
 from kongming.bot.router import public_router as bot_public_router
 from kongming.bot.router import router as bot_router
 from kongming.chat.dependencies import install_turn_canceler
+from kongming.chat.http_api import register_chat_error_handlers
 from kongming.chat.internal_router import router as chat_internal_router
 from kongming.chat.router import router as chat_router
 from kongming.column_policy.router import router as column_policy_router
@@ -195,28 +197,21 @@ async def _task_watchdog_loop() -> None:
             continue
 
 
-def _warn_websearch_misconfiguration() -> None:
-    """websearch 配置组合残缺时的 dev 告警降级（prod 由
-    config.fail_closed_checks 拒启）。"""
-    misconfig = get_settings().websearch_misconfiguration()
-    if misconfig:
-        log.warning("websearch:%s", misconfig)
+# 三个 misconfiguration 检查器返回值类型不一(str|None 与 list[str]),统一按
+# 非空即告警处理;lambda 包一层抹平返回类型供循环调用
+_MISCONFIGURATION_CHECKS: tuple[tuple[str, Callable[[], object]], ...] = (
+    ("websearch", lambda: get_settings().websearch_misconfiguration()),
+    ("rerank", lambda: get_settings().rerank_misconfiguration()),
+    ("doc_entity", lambda: get_settings().doc_entity_misconfiguration()),
+)
 
 
-def _warn_rerank_misconfiguration() -> None:
-    """精排配置组合残缺时的 dev 告警降级（prod 由
-    config.fail_closed_checks 拒启）。"""
-    misconfig = get_settings().rerank_misconfiguration()
-    if misconfig:
-        log.warning("rerank:%s", misconfig)
-
-
-def _warn_doc_entity_misconfiguration() -> None:
-    """实体抽取配置组合残缺时的 dev 告警降级（prod 由
-    config.fail_closed_checks 拒启）。"""
-    misconfig = get_settings().doc_entity_misconfiguration()
-    if misconfig:
-        log.warning("doc_entity:%s", misconfig)
+def _warn_misconfigurations() -> None:
+    """各功能配置组合残缺时的 dev 告警降级（prod 由 config.fail_closed_checks 拒启）。"""
+    for name, check in _MISCONFIGURATION_CHECKS:
+        misconfig = check()
+        if misconfig:
+            log.warning("%s:%s", name, misconfig)
 
 
 def _self_check_and_configure_sqlguard() -> None:
@@ -403,9 +398,7 @@ async def _startup(session: AsyncSession) -> None:
     await _mark_stale_reports_failed()
     await _recover_doc_imports()
     await _recover_entity_jobs()
-    _warn_websearch_misconfiguration()  # 开发环境告警；生产环境配置检查会拒绝启动。
-    _warn_rerank_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
-    _warn_doc_entity_misconfiguration()  # 与 WebSearch 使用相同的环境规则。
+    _warn_misconfigurations()
     tool_registry.activate(
         tool_registry.build_registry(
             websearch_provider=get_settings().websearch_provider,
@@ -427,9 +420,12 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     _self_check_and_configure_sqlguard()
     async with get_sessionmaker()() as session:
         await _startup(session)
-    archive_task = asyncio.create_task(_daily_archive_loop())
-    attach_task = asyncio.create_task(_attachment_cleanup_loop())
-    doc_import_cleanup_task = asyncio.create_task(_doc_import_cleanup_loop())
+    # 全部后台循环任务统一注册,启停共用一份清单(收割防 pending 残留)
+    loops: list[asyncio.Task[None]] = [
+        asyncio.create_task(_daily_archive_loop()),
+        asyncio.create_task(_attachment_cleanup_loop()),
+        asyncio.create_task(_doc_import_cleanup_loop()),
+    ]
     doc_import_workers = (
         [
             asyncio.create_task(_doc_import_worker())
@@ -438,6 +434,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         if get_settings().doc_import_enabled
         else []
     )
+    loops.extend(doc_import_workers)
     # 实体抽取转后台:上传/导入只登记作业,worker 逐份补齐;未配置抽取不建循环
     from kongming.rag.entity_extract import build_doc_entity_extractor
 
@@ -450,10 +447,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         if build_doc_entity_extractor() is not None
         else []
     )
+    loops.extend(entity_workers)
     # 看门狗开关关闭则不创建循环(停用即回到既有收口链行为)
-    watchdog_task = (
-        asyncio.create_task(_task_watchdog_loop()) if get_settings().watchdog_enabled else None
-    )
+    if get_settings().watchdog_enabled:
+        loops.append(asyncio.create_task(_task_watchdog_loop()))
     start_trigger_scheduler()  # cron 调度循环(30s tick,单进程形态)
     control_runtime = get_control_runtime()
     control_runtime.start()  # 控制面缺席不阻塞:仅启动后台循环
@@ -482,24 +479,10 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     finally:
         with contextlib.suppress(BaseException):
             await mcp_sm_cm.__aexit__(None, None, None)
-        archive_task.cancel()
-        attach_task.cancel()
-        doc_import_cleanup_task.cancel()
-        for worker in doc_import_workers:
-            worker.cancel()
-        for worker in entity_workers:
-            worker.cancel()
-        if watchdog_task is not None:
-            watchdog_task.cancel()
-        # 收割防 pending 残留
-        await asyncio.gather(
-            archive_task,
-            attach_task,
-            doc_import_cleanup_task,
-            *doc_import_workers,
-            *entity_workers,
-            return_exceptions=True,
-        )
+        for task in loops:
+            task.cancel()
+        # 收割防 pending 残留(看门狗在内,统一清单不再两处维护)
+        await asyncio.gather(*loops, return_exceptions=True)
         await stop_trigger_scheduler()
         await control_runtime.stop()
         await dispose_read_engines()
@@ -592,14 +575,26 @@ register_auth_error_handlers(app)
 register_adminauth_error_handlers(app)
 register_system_error_handlers(app)
 register_datasource_error_handlers(app)
+register_chat_error_handlers(app)
 register_task_error_handlers(app)
 register_report_error_handlers(app)
 register_rag_error_handlers(app)
 
 
 @app.get("/healthz", tags=["ops"])
-async def healthz() -> dict[str, str]:
-    return {"status": "ok", "app": get_settings().app_name}
+async def healthz() -> dict[str, str | int]:
+    """存活探针:附加 SQL 审计与护栏审计写入健康度(队列积压/累计丢弃)。"""
+    from kongming.audit.writer import SqlAuditWriter
+    from kongming.guardrail.repository import SqlGuardrailAuditWriter as _GW
+
+    payload: dict[str, str | int] = {
+        "status": "ok",
+        "app": get_settings().app_name,
+    }
+    # 只保留数字字段并入响应(丢弃时间戳类键,探针响应保持稳定形态)
+    for stats in (SqlAuditWriter.stats(), _GW.stats()):
+        payload.update({k: v for k, v in stats.items() if isinstance(v, int)})
+    return payload
 
 
 # /mcp 入站挂载(根级 Mount(""):Starlette 前缀挂载不匹配
@@ -648,6 +643,6 @@ async def guard_internal_channel(
     if request.url.path.startswith("/internal"):
         token = request.headers.get("X-Internal-Token", "")
         expected = get_settings().internal_token
-        if not expected or token != expected:
+        if not expected or not hmac.compare_digest(token, expected):
             return JSONResponse(status_code=403, content={"detail": "internal channel closed"})
     return await call_next(request)

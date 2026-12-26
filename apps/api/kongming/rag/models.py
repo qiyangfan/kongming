@@ -7,7 +7,7 @@ MANUAL_EDIT < FEEDBACK_REFINED——自动来源(扫描/润色)不覆盖更高�
 
 import hashlib
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -90,10 +90,14 @@ class IntrospectedTable:
 
 @dataclass(frozen=True)
 class RagContext:
-    """召回编排产物(内部端点响应体)。schema_hint 空=表说明零命中。"""
+    """召回编排产物(内部端点响应体)。schema_hint 空=表说明零命中。
+
+    recalled_keys=结构化召回键(含关系扩展;语义层注入面直用,
+    不从 schema_hint 文本反解析)。"""
 
     schema_hint: str
     history_sql: str
+    recalled_keys: tuple[tuple[str, str], ...] = ()
 
 
 def can_automated_overwrite(existing: str, incoming: str) -> bool:
@@ -193,6 +197,39 @@ def rrf_fuse_ids(ranked_lists: list[list[str]], *, k: float = RRF_K, top: int = 
             scores[hit_id] = scores.get(hit_id, 0.0) + 1.0 / (k + rank)
     ordered = sorted(scores.items(), key=lambda kv: -kv[1])
     return [key for key, _ in ordered[:top]]
+
+
+def merge_with_quota(
+    original: Sequence[str],
+    extras: Sequence[str],
+    *,
+    keep: int,
+    extras_cap: int | None = None,
+    keep_tail: bool = True,
+    top_k: int,
+) -> list[str]:
+    """父块序「保额合并」骨架单源:原序保留 keep 名 → extras 去重按额
+    补入 →(keep_tail 时)原序尾部回填 → 去重截 top_k。
+
+    五个保额合并变体(扩展/桥接/多跳/链接/邻居提升)的公共骨架;
+    各变体的名额策略(keep 公式、extras 截断额、尾部是否回填)由调用方
+    以参数表达,保持逐一字等价。extras 为空时原序截断返回。"""
+
+    if not extras:
+        return list(original)[:top_k]
+    kept = list(dict.fromkeys(extras))
+    if extras_cap is not None:
+        kept = kept[:extras_cap]
+    merged: list[str] = []
+    candidates = [*original[:keep], *kept]
+    if keep_tail:
+        candidates = [*candidates, *original[keep:]]
+    for pid in candidates:
+        if pid not in merged:
+            merged.append(pid)
+        if len(merged) >= top_k:
+            break
+    return merged[:top_k]
 
 
 def build_schema_hint(entries: list[KnowledgeEntry]) -> str:

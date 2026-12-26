@@ -265,7 +265,7 @@ export function ConnectorFormDialog(props: ConnectorFormDialogProps) {
         if (!o) onClose();
       }}
     >
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent size="scroll" className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{form?.id ? "编辑连接器" : "注册连接器"}</DialogTitle>
         </DialogHeader>

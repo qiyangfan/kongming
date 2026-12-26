@@ -155,29 +155,12 @@ class SqlReportRepo:
                 {"v": version, "i": report_id},
             )
 
-    async def claim_next_version(
-        self, *, report_id: str, tenant_id: str, user_id: str, expected_version: int
-    ) -> int | None:
-        """原子申领下一版本号(刷新路径):带期望版本的 CAS,被并发编辑
-        推进则申领失败返回 None(无 CAS 时旧内容可覆盖最新版本)。"""
-        row = (
-            await self._s.execute(
-                text(
-                    "UPDATE public.report SET version = version + 1, updated_at = now()"
-                    " WHERE id = CAST(:i AS uuid) AND tenant_id = CAST(:t AS uuid)"
-                    "   AND user_id = CAST(:u AS uuid)"
-                    "   AND status IN ('READY','PARTIAL') AND version = :ev"
-                    " RETURNING version"
-                ),
-                {"i": report_id, "t": tenant_id, "u": user_id, "ev": expected_version},
-            )
-        ).scalar_one_or_none()
-        return int(row) if row is not None else None
-
     async def cas_version(
         self, *, report_id: str, tenant_id: str, user_id: str, expected_version: int
     ) -> int | None:
-        """乐观锁(编辑路径):当前版本=expected 且状态可编辑才推进 expected+1。"""
+        """原子申领下一版本号:当前版本=expected 且状态可编辑(READY/PARTIAL)
+        才推进 expected+1,否则返回 None。编辑与刷新路径共用同一 CAS——
+        被并发写推进即失败,旧内容不可覆盖最新版本。"""
         row = (
             await self._s.execute(
                 text(

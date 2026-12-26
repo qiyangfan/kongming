@@ -39,7 +39,7 @@ export function PrimitivesDialog({
         if (!o) onClose();
       }}
     >
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>原语清单「{server?.name}」</DialogTitle>
         </DialogHeader>

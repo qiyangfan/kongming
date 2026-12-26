@@ -128,14 +128,14 @@ async def test_doc_evidence_skips_data_and_attachment(monkeypatch) -> None:  # t
         assert out["doc_retake_done"] is True
 
 
-def test_schema_hit_payload_uses_merged_plan() -> None:
-    from kongming_agent.graph.nodes import _schema_hit_payload
+def testschema_hit_payload_uses_merged_plan() -> None:
+    from kongming_agent.graph.nodes import schema_hit_payload
 
     merged = {"clauses": [{"text": "原问"}, {"text": "子问"}]}
     ctx = RagContext(schema_hint="t(a int)", doc_plan={"clauses": [{"text": "原问"}]})
-    assert _schema_hit_payload(ctx, [], merged)["doc_plan"] is merged
+    assert schema_hit_payload(ctx, [], merged)["doc_plan"] is merged
     # 旧控制面无计划时保持无键,不向下游写 None
-    assert "doc_plan" not in _schema_hit_payload(RagContext(schema_hint="t(a int)"), [], None)
+    assert "doc_plan" not in schema_hit_payload(RagContext(schema_hint="t(a int)"), [], None)
 
 
 async def test_doc_answer_retake_summary_not_streamed(

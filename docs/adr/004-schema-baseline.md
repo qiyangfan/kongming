@@ -44,3 +44,11 @@
 | 状态   | SMALLINT + 注释                         | VARCHAR + CHECK                                      |
 | 审计列 | create_by/update_by/… 8 列模板          | created_at/updated_at(操作者在审计日志表,不在业务表) |
 | 软删   | del_flag SMALLINT                       | `deleted_at TIMESTAMPTZ NULL`(仅 identity 域)        |
+
+## 豁免记录
+
+- **report 域软删豁免(已决)**:`public.report`/`public.report_version` 携带
+  `deleted_at` 且 status 含 `DELETED`(0037 起,删除走
+  `status='DELETED' + deleted_at=now()`),越出「软删仅 identity 域」的约定。
+  保留理由:报告有审计保留诉求,硬删会丢失版本历史;豁免仅限 report 域,
+  不构成其他域新增软删列的先例。

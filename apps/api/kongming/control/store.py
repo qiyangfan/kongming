@@ -19,6 +19,15 @@ from kongming.control.models import (
 )
 from kongming.control.payload import parse_sections, serialize_sections
 
+# 用量事件重试超过该次数后不再补发(pending 不再取出),等待缓冲淘汰;
+# 否则单条毒事件按 occurred_at ASC 永久占据队首,饿死后续事件投递
+_MAX_DELIVERY_ATTEMPTS = 10
+
+
+def _jsonb_value(value: object) -> object:
+    """JSONB 列经驱动可能返回 str 或已解析 JSON,统一解析,结构校验由调用方决定。"""
+    return json.loads(value) if isinstance(value, str) else value
+
 
 class SqlSnapshotStore:
     def __init__(self, maker: async_sessionmaker[AsyncSession]) -> None:
@@ -41,9 +50,7 @@ class SqlSnapshotStore:
             )
         if row is None:
             return None
-        sections_raw = row["sections"]
-        if isinstance(sections_raw, str):
-            sections_raw = json.loads(sections_raw)
+        sections_raw = _jsonb_value(row["sections"])
         if not isinstance(sections_raw, dict):
             raise TypeError("控制快照 sections 损坏")
         sections: SnapshotSections = parse_sections(cast("dict[str, object]", sections_raw))
@@ -105,9 +112,7 @@ class SqlCommandReceiptStore:
             )
         if row is None or row["status"] == "EXECUTING":
             return None
-        result = row["result"]
-        if isinstance(result, str):
-            result = json.loads(result)
+        result = _jsonb_value(row["result"])
         return CommandOutcome(
             status=row["status"],
             result=cast("dict[str, object]", result or {}),
@@ -206,9 +211,7 @@ class SqlCommandReceiptStore:
             )
         out: list[dict[str, object]] = []
         for r in rows:
-            result = r["result"]
-            if isinstance(result, str):
-                result = json.loads(result)
+            result = _jsonb_value(r["result"])
             out.append(
                 {
                     "idempotency_key": r["idempotency_key"],
@@ -256,9 +259,10 @@ class SqlUsageOutbox:
                         text(
                             "SELECT payload FROM control.usage_outbox"
                             " WHERE delivered_at IS NULL AND next_attempt_at <= now()"
+                            " AND attempts < :max_attempts"
                             " ORDER BY occurred_at ASC LIMIT :limit"
                         ),
-                        {"limit": limit},
+                        {"limit": limit, "max_attempts": _MAX_DELIVERY_ATTEMPTS},
                     )
                 )
                 .mappings()
@@ -266,9 +270,7 @@ class SqlUsageOutbox:
             )
         out: list[ProductEvent] = []
         for row in rows:
-            payload = row["payload"]
-            if isinstance(payload, str):
-                payload = json.loads(payload)
+            payload = _jsonb_value(row["payload"])
             if isinstance(payload, dict):
                 out.append(_event_from_payload(cast("dict[str, object]", payload)))
         return out
@@ -420,10 +422,13 @@ class SqlRegistrationStore:
         self, *, service_id: str, instance_id: str, error: str | None
     ) -> None:
         async with self._maker() as s:
+            # 失败路径也刷新 last_attempt_at:否则心跳恒失败的实例在 prune_stale 的
+            # COALESCE 里永远取注册时刻,被当作失联误删
             await s.execute(
                 text(
                     "UPDATE control.registration SET last_heartbeat_at ="
                     " CASE WHEN :ok THEN now() ELSE last_heartbeat_at END,"
+                    " last_attempt_at = now(),"
                     " last_error = :err"
                     " WHERE service_id = :sid AND instance_id = :iid"
                 ),

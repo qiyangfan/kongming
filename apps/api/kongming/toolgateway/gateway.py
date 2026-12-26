@@ -23,6 +23,40 @@ from kongming.toolgateway.models import (
 
 log = logging.getLogger(__name__)
 
+# 未完整取得响应族单源:拒连在 macOS anyio 后端以 ReadError 浮现,按语义
+# 归纳;三处出站点(gateway 送达判定/connector/websearch 执行器)共引,
+# 漏改一份即重试分类错向。ConnectTimeout 属连接超时=未送达,
+# 判定顺序必须先于读超时(TimeoutException)。
+UNDELIVERED_EXCS: tuple[type[Exception], ...] = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.CloseError,
+)
+
+
+def translate_httpx_error(
+    exc: Exception,
+    *,
+    label_undelivered: str,
+    label_timeout: str,
+    label_http_status: str,
+    label_decoding: str,
+) -> str:
+    """httpx 出站异常 → 带前缀收敛文案:各执行器 except 链只保序,消息构造单源;残族按未送达兜底。"""
+    if isinstance(exc, UNDELIVERED_EXCS):
+        return f"{FAILURE_UNDELIVERED_PREFIX} {label_undelivered}({type(exc).__name__})"
+    if isinstance(exc, httpx.TimeoutException):
+        return f"{FAILURE_PROTOCOL_PREFIX} {label_timeout}({type(exc).__name__})"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{FAILURE_PROTOCOL_PREFIX} {label_http_status} {exc.response.status_code}"
+    if isinstance(exc, httpx.DecodingError):
+        return f"{FAILURE_PROTOCOL_PREFIX} {label_decoding}({type(exc).__name__})"
+    return f"{FAILURE_UNDELIVERED_PREFIX} {label_undelivered}({type(exc).__name__})"
+
+
 # 域执行器签名:单次出站(url/payload/timeout 由切面给定);返回已解析响应体
 Executor = Callable[..., Awaitable[object]]
 
@@ -240,17 +274,7 @@ def _was_delivered(exc: Exception) -> bool:
         return False
     if text.startswith(FAILURE_PROTOCOL_PREFIX):
         return True
-    if isinstance(
-        exc,
-        (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,  # 连接超时=未送达(先于 TimeoutException 判定)
-            httpx.RemoteProtocolError,
-            httpx.ReadError,
-            httpx.WriteError,
-            httpx.CloseError,
-        ),
-    ):
+    if isinstance(exc, UNDELIVERED_EXCS):
         return False
     # 读超时/已取得响应(含报文畸形)均视为已送达
     return isinstance(exc, (httpx.TimeoutException, httpx.HTTPStatusError, ValueError, TypeError))

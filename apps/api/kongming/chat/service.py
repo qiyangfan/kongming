@@ -204,6 +204,7 @@ class _Engine:
                 finalizer=finalizer,
                 repo=ports.repo,
                 implicit_memory_task=options.get("implicit_memory_task"),
+                scoring_task=ports.scoring_task,
                 turns=ports.turns,
                 federation=ports.federation,
                 voice_binding=ports.voice_binding,
@@ -245,6 +246,9 @@ class ChatService:
         """问答前段(同步/流式共用唯一实现):租户→数据源预检→会话→history→
         trace_id;USER 消息落库也在此(流式路径须在 SSE 响应开始前完成)。
         streaming=True 时与 USER 行同事务插轮状态行(同步路径不建行)。"""
+        # 入参 history 防御性截断统一收口在此(路由层直传,不再各自切片);
+        # 与 HISTORY_FILL_LIMIT(后端补全上限)同值不同语义,勿混用
+        history = history[-HISTORY_FILL_LIMIT:]
         tenant_id, resolved_key = await resolve_tenant(self._ports.repo, user_id, tenant_key)
         await self._check_cost(tenant_id=tenant_id, user_id=user_id)
         await self._require_ds_usable(datasource_key, tenant_id)
@@ -348,7 +352,6 @@ class ChatService:
                 status="SUCCESS",
                 attachments=attachments,
             )
-            turn_open = False
             if streaming and self._ports.turn_store is not None:
                 trace_id, turn_open = await self._open_turn(
                     trace_id=trace_id, session_id=turn.sid, user_id=turn.user_id
@@ -435,7 +438,6 @@ class ChatService:
         trace_id: str = "",
         user_id: str = "",
         attachments: list[dict[str, object]] | None = None,
-        is_react: bool = False,
         stage_trace: list[dict[str, object]] | None = None,
     ) -> ChatOutcome:
         """同步路径终态(委托 ReplyFinalizer;单轮终态唯一实现在 finalize)。"""
@@ -451,7 +453,6 @@ class ChatService:
             trace_id=trace_id,
             user_id=user_id,
             attachments=attachments,
-            is_react=is_react,
             stage_trace=stage_trace,
         )
 
@@ -680,9 +681,20 @@ class ChatService:
             history_writer=self._ports.history_writer,
             trace_id=p.trace_id,
             attachments=p.attachments,
-            is_react=react_tools is not None,
             user_id=ask.user_id,
         )
+        # 答案异步评分(spec:成功 persist recipe 轮;ReAct 轮与不落库轮排除;
+        # 任务内再守卫 role/status/证据,评分完全图外)
+        if (
+            ask.persist
+            and outcome.success
+            and outcome.message_id is not None
+            and react_tools is None
+            and self._ports.scoring_task is not None
+        ):
+            spawn_background(
+                self._ports.scoring_task(message_id=outcome.message_id, agent=self._ports.agent)
+            )
         # 同步路径经 outcome 携带版本快照给 router 的后台任务
         return dataclasses.replace(
             outcome, pref_revision=pref_revision, trace_id=p.trace_id, tenant_key=p.resolved_key
@@ -902,12 +914,11 @@ class ChatService:
                     return settled
         return await canceller.cancel(user_id=user_id, trace_id=trace_id)
 
-    async def rerun_artifact(
-        self, *, user_id: str, tenant_key: str | None, message_id: str, sql: str
-    ) -> ChatOutcome:
-        """SQL 卡再执行:归属校验(会话快照数据源)+ 六层防御(复用
-        internal 执行)+ 结果落新 assistant 消息(不覆盖原 artifact);
-        输出经护栏(_finalize_reply 同源)。"""
+    async def _locate_executable_target(
+        self, *, user_id: str, tenant_key: str | None, message_id: str
+    ) -> tuple[str, str, dict[str, object]]:
+        """rerun/explain 共用前奏:租户解析→落库目标定位(归属校验)→数据源
+        预检;返回 (tenant_id, resolved_key, target),无目标即 MessageNotFound。"""
         tenant_id, resolved_key = await resolve_tenant(self._ports.repo, user_id, tenant_key)
         target = await self._ports.repo.find_explain_target(
             message_id=message_id, user_id=user_id, tenant_id=tenant_id
@@ -916,6 +927,18 @@ class ChatService:
             raise MessageNotFound(message_id)
         ds_key = str(target["datasource_key"])
         await self._require_ds_usable(ds_key, tenant_id)
+        return tenant_id, resolved_key, target
+
+    async def rerun_artifact(
+        self, *, user_id: str, tenant_key: str | None, message_id: str, sql: str
+    ) -> ChatOutcome:
+        """SQL 卡再执行:归属校验(会话快照数据源)+ 六层防御(复用
+        internal 执行)+ 结果落新 assistant 消息(不覆盖原 artifact);
+        输出经护栏(_finalize_reply 同源)。"""
+        tenant_id, resolved_key, target = await self._locate_executable_target(
+            user_id=user_id, tenant_key=tenant_key, message_id=message_id
+        )
+        ds_key = str(target["datasource_key"])
         # ExecuteRunner 端口由组合根绑定 internal.service.execute(与 EXPLAIN 同范式);
         # rerun 全程不用 explainer,不做无谓检查
         if self._ports.runner is None:  # 组合根未接线(部署缺陷)——友好降级
@@ -963,12 +986,9 @@ class ChatService:
         """message_id 引用形态:客户端不可提交裸 SQL;被分析 SQL 恒为落库消息
         的 agent 产出,数据源取会话落库快照(非切换器实时值);完整防线在
         ExplainRunner 实现侧(与 /internal/sql/execute 同源私有段)。"""
-        tenant_id, resolved_key = await resolve_tenant(self._ports.repo, user_id, tenant_key)
-        target = await self._ports.repo.find_explain_target(
-            message_id=message_id, user_id=user_id, tenant_id=tenant_id
+        tenant_id, resolved_key, target = await self._locate_executable_target(
+            user_id=user_id, tenant_key=tenant_key, message_id=message_id
         )
-        if target is None:
-            raise MessageNotFound(message_id)
         sql_raw = target.get("sql_text")
         sql_text = str(sql_raw) if sql_raw is not None else ""
         if not sql_text.strip():

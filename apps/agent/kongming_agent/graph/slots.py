@@ -14,9 +14,17 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import TypeGuard
 
 from kongming_agent import numeric
 from kongming_agent.graph.streams import emit_event
+
+
+def is_scalar_number(v: object) -> TypeGuard[float]:
+    """DB 单元格是否为可参与数值运算的标量(True/False 是布尔,不算数值;
+    int 是 float 的 duck 兼容形态,收窄统一到 float)。"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
 
 # 槽位 token:{{键}}(键内不含空白与花括号);未成对/空键会残留为畸形
 _SLOT_TOKEN = re.compile(r"\{\{([^{}\s]+)\}\}")
@@ -104,9 +112,7 @@ def _extreme(
 ) -> Extreme | None:
     """在列 idx 上取最大/最小值(并列取首行);标签优先取问句关注的文本列。"""
     candidates = ((r, row[idx]) for r, row in enumerate(rows) if idx < len(row))
-    nums = [
-        (r, v) for r, v in candidates if isinstance(v, (int, float)) and not isinstance(v, bool)
-    ]
+    nums = [(r, v) for r, v in candidates if is_scalar_number(v)]
     if not nums:
         return None
     target = max(v for _, v in nums) if want_max else min(v for _, v in nums)

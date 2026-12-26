@@ -4,7 +4,7 @@
 from typing import Any, cast
 
 from kongming.rag.documents_recall import bridge_pronoun_mentions
-from kongming.rag.documents_service import _recall_stage
+from kongming.rag.documents_retrieval import _recall_stage
 
 _QUESTION = "Service 如何更新端点?它引用哪些 Pod?"
 _SUBQUERIES = ["Service 如何更新端点", "它引用哪些 Pod"]

@@ -12,23 +12,20 @@ from dataclasses import dataclass
 from kongming.chat.agent_client import AgentReply
 from kongming.chat.domain_errors import blocked_friendly
 from kongming.chat.inflight import TURN_CANCELLED, TURN_COMPLETED, TURN_FAILED
-from kongming.chat.models import (
-    Artifact,
-    ChartCandidate,
-    ChartSuggestion,
-    MessageMeta,
-    derive_artifacts,
-    humanize_stats,
-    relabel_column_mentions,
-    resolve_column_labels,
-    suggest_charts,
-)
+from kongming.chat.models import Artifact, ChartCandidate, ChartSuggestion, MessageMeta
 from kongming.chat.ports import (
     ChatRepo,
     ChatStoreError,
     GuardrailPort,
     PendingToolReader,
     TurnStateStore,
+)
+from kongming.chat.presentation import (
+    derive_artifacts,
+    humanize_stats,
+    relabel_column_mentions,
+    resolve_column_labels,
+    suggest_charts,
 )
 from kongming.chat.results import ChatOutcome
 from kongming.control.events import report_product_event
@@ -265,6 +262,17 @@ def _dumps_result_json(
     )
 
 
+def dumps_bare_terminal(error_text: str | None) -> str:
+    """裸终态行的 result_json(FAILED/CANCELLED 无结果档共用):artifacts 显式
+    空数组——summary 列存了终态文案,缺档会让回显重算出 document 卡,与响应
+    不同源;冻结空档保三路径(SSE 契约)一致。error 文案随档,仅失败行携带
+    (取消行的说明在 summary 列,档内无 error 键)。"""
+    payload: dict[str, object] = {"artifacts": []}
+    if error_text is not None:
+        payload["error"] = error_text
+    return json.dumps(payload, ensure_ascii=False)
+
+
 async def persist_unavailable(
     repo: ChatRepo,
     *,
@@ -283,13 +291,7 @@ async def persist_unavailable(
             mid = await repo.insert_message(
                 session_id=sid,
                 role="ASSISTANT",
-                result_json=json.dumps(
-                    # artifacts 显式空数组:summary 列存了友好文案,
-                    # 缺档会让回显重算出 document 卡,与同步响应
-                    # ChatOutcome.artifacts=[] 不同源;冻结空档保三路径一致
-                    {"error": AGENT_UNAVAILABLE_TEXT, "artifacts": []},
-                    ensure_ascii=False,
-                ),
+                result_json=dumps_bare_terminal(AGENT_UNAVAILABLE_TEXT),
                 summary=AGENT_UNAVAILABLE_TEXT,
                 status="FAILED",  # 消息行状态(消息族),非轮终态
                 attachments=attachments,  # 与成功路径回显对称
@@ -397,9 +399,7 @@ async def persist_cancelled(
         mid = await repo.insert_message(
             session_id=sid,
             role="ASSISTANT",
-            # artifacts 显式空数组:summary 列存了取消说明,
-            # 缺档会让回显重算出文档卡(与 FAILED 行同款处理)
-            result_json=json.dumps({"artifacts": []}, ensure_ascii=False),
+            result_json=dumps_bare_terminal(None),  # 取消说明在 summary 列
             summary=TURN_CANCELLED_TEXT,
             status="CANCELLED",
             attachments=attachments,
@@ -457,7 +457,6 @@ class ReplyFinalizer:
         trace_id: str = "",  # pending_tool_calls 聚合键(缺省空=不聚合)
         user_id: str = "",  # 输出护栏审计主体
         attachments: list[dict[str, object]] | None = None,
-        is_react: bool = False,  # ReAct 链路轮不评分(spec 评分范围)
         stage_trace: list[dict[str, object]] | None = None,  # 节点轨迹(流式轮;同步轮 None)
         turns: TurnStateStore | None = None,  # 轮状态收敛(同步路径 None)
     ) -> ChatOutcome:

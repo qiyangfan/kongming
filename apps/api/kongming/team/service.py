@@ -11,16 +11,13 @@ from typing import Any, Protocol
 from kongming.team.models import (
     ROLES,
     TEAM_KEY_RE,
+    TeamForbiddenError,
     TeamNotFound,
     TeamValidationError,
 )
 from kongming.team.ports import TeamRepo
 
 log = logging.getLogger(__name__)
-
-
-class TeamForbiddenError(Exception):
-    """403(成员但角色不足/末位 OWNER/目标团队非 OWNER)。"""
 
 
 class TeamOperLogger(Protocol):

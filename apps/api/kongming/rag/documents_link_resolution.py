@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from kongming.rag.doc_links import normalize_link_key
 from kongming.rag.documents_linker import (
@@ -15,59 +15,15 @@ from kongming.rag.documents_linker import (
     merge_link_parent_ids,
     select_links,
 )
-from kongming.rag.ports import EmbeddingPort
+from kongming.rag.ports import DocumentLinkRepo, EmbeddingPort
 
 log = logging.getLogger(__name__)
 
 _PROFILE_TOP_K = 3
 
 
-class DocumentLinkRepository(Protocol):
-    """实体链接用例所需的文档仓储操作。"""
-
-    async def fetch_parents(self, *, tenant_id: str, parent_ids: list[str]) -> list[dict[str, Any]]:
-        """读取当前命中的父块及其文档归属。"""
-        ...
-
-    async def profile_aliases(self, *, tenant_id: str, datasource_key: str) -> list[dict[str, Any]]:
-        """读取当前数据源的文档画像别名。"""
-        ...
-
-    async def profile_candidates(
-        self,
-        *,
-        tenant_id: str,
-        datasource_key: str,
-        vector: list[float],
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        """按向量读取画像候选。"""
-        ...
-
-    async def parents_for_documents(
-        self, *, tenant_id: str, document_ids: list[str]
-    ) -> list[dict[str, Any]]:
-        """批量读取目标文档的父块。"""
-        ...
-
-    async def recall_parents_vector_in_documents(
-        self,
-        *,
-        tenant_id: str,
-        datasource_key: str,
-        document_ids: list[str],
-        vector: list[float],
-        per_doc: int = 1,
-        limit: int = 20,
-    ) -> list[dict[str, Any]]:
-        """在指定文档集合中按向量补充父块。"""
-        ...
-
-    async def links_for_documents(
-        self, *, tenant_id: str, datasource_key: str, document_ids: list[str]
-    ) -> list[dict[str, Any]]:
-        """读取指定文档的入库链接。"""
-        ...
+# DocumentLinkRepository 单源在 ports(DocumentLinkRepo);此处别名保持既有命名
+DocumentLinkRepository = DocumentLinkRepo
 
 
 @dataclass(frozen=True)

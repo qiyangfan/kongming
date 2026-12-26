@@ -10,8 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.rag.chunker import chunk_document, index_text
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 
 DOC = (
     "# 营业与押金\n\n本店营业时间为每日 09:00 至 21:00。\n\n"

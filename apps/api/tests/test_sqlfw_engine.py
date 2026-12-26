@@ -10,7 +10,7 @@ from typing import cast
 import pytest
 import sqlglot
 
-from kongming.sqlfw import firewall, guard
+from kongming.sqlfw import guard
 
 GOOD = "SELECT * FROM customer"
 BAD = "DELETE FROM customer WHERE id = 1"
@@ -90,7 +90,7 @@ def _reset_guard() -> Generator[None]:  # pyright: ignore[reportUnusedFunction]
 def test_shadow_builtin_authoritative_on_mismatch() -> None:
     """引擎误判 BAD 为 PASS:影子模式不得改变判定,不一致须完整记录。"""
     guard.configure("shadow", engine=_FakeEngine(verdicts={"check": _FakeVerdict(True)}))
-    v = firewall.check(BAD)
+    v = guard.check(BAD)
     assert not v.passed, "影子模式引擎误判不得生效"
     assert v.reason is not None and v.reason.startswith("BLOCKED_ROOT")
 
@@ -120,7 +120,7 @@ def test_lazy_engine_persists_after_startup_self_check() -> None:
     assert guard.effective_mode() == "shadow"
     # stats 为进程级累计计数,断言用增量
     before = guard.snapshot_stats()
-    assert firewall.check(GOOD).passed
+    assert guard.check(GOOD).passed
     stats = guard.snapshot_stats()
     assert stats["shadow_total"] >= before["shadow_total"] + 1, (
         "启动自检后影子对拍应仍计数(惰性加载须持久)"
@@ -132,14 +132,14 @@ def test_lazy_engine_persists_after_startup_self_check() -> None:
 def test_shadow_engine_block_does_not_affect_pass() -> None:
     """引擎误拦 GOOD:影子模式判定不受影响。"""
     guard.configure("shadow", engine=_FakeEngine(verdicts={"check": _FakeVerdict(False, "X")}))
-    assert firewall.check(GOOD).passed
+    assert guard.check(GOOD).passed
 
 
 def test_shadow_zero_mismatch_when_agree() -> None:
     """引擎未注入(builtin 路径即真实实现)时影子无不一致;计数口径不漂。"""
     guard.configure("shadow", engine=None)  # 引擎不可用:影子退化为纯内置,不告警不计数
     before = guard.snapshot_stats()
-    assert firewall.check(GOOD).passed
+    assert guard.check(GOOD).passed
     # 计数器为进程级累计,断言用增量
     assert guard.snapshot_stats()["fallback_total"] == before["fallback_total"]
 
@@ -150,7 +150,7 @@ def test_shadow_zero_mismatch_when_agree() -> None:
 def test_primary_engine_verdict_authoritative() -> None:
     guard.configure("primary", engine=_FakeEngine(verdicts={"check": _FakeVerdict(False, "ENG")}))
     before = guard.snapshot_stats()
-    v = firewall.check(GOOD)
+    v = guard.check(GOOD)
     assert not v.passed and v.reason == "ENG"
     # 计数器为进程级累计,断言用增量
     assert guard.snapshot_stats()["fallback_total"] == before["fallback_total"]
@@ -162,7 +162,7 @@ def test_primary_engine_exception_request_level_fallback(
     """引擎运行期异常:请求级回落内置,判定语义不变,ENGINE_FALLBACK 留痕计数。"""
     guard.configure("primary", engine=_FakeEngine(boom=True))
     with caplog.at_level(logging.WARNING, logger="kongming.sqlfw.guard"):
-        v = firewall.check(GOOD)
+        v = guard.check(GOOD)
     assert v.passed, "降级后判定应与内置路径一致(不失败)"
     stats = guard.snapshot_stats()
     assert stats["fallback_total"] >= 1
@@ -180,7 +180,7 @@ def test_primary_engine_parse_boom_falls_back(
 
     guard.configure("primary", engine=_ParseBoom())
     with caplog.at_level(logging.WARNING, logger="kongming.sqlfw.guard"):
-        v = firewall.check(BAD)
+        v = guard.check(BAD)
     assert not v.passed
     assert v.reason is not None and v.reason.startswith("BLOCKED_ROOT")
     assert guard.snapshot_stats()["fallback_total"] >= 1
@@ -246,7 +246,7 @@ def test_real_engine_guard_rejections() -> None:
 def test_deep_nested_controlled_error_in_primary() -> None:
     """超限深嵌套:受控 DEPTH_EXCEEDED 拒绝,而非 RecursionError 栈溢出。"""
     guard.configure("primary", engine=None)  # 真实引擎(liannu 已安装时)
-    v = firewall.check(DEEP)
+    v = guard.check(DEEP)
     assert not v.passed
     assert v.reason is not None and v.reason.startswith("DEPTH_EXCEEDED")
 

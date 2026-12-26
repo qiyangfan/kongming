@@ -69,7 +69,7 @@ export function RagUploadSection(props: RagUploadSectionProps) {
               <CircleHelp className="size-3.5" aria-hidden />
             </Button>
           </TooltipTrigger>
-          <TooltipContent className="max-w-72">
+          <TooltipContent>
             {
               "教 AI 认识数据表——字段含义、业务别名、示例问题。可上传文档补充,或用「重建索引」自动扫描生成。"
             }
@@ -147,7 +147,7 @@ export function RagUploadSection(props: RagUploadSectionProps) {
                   <CircleHelp className="size-3.5" aria-hidden />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent className="max-w-72">
+              <TooltipContent>
                 支持 Markdown / TXT / PDF / Word 文档,文本类不超过 1MB,PDF 和 Word 不超过 10MB。
               </TooltipContent>
             </Tooltip>

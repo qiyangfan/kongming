@@ -145,6 +145,55 @@ class TaskGraphService:
         )
         return {"confirm_id": confirm_id, "status": to_status, "step_id": step_id}
 
+    async def put_checkpoint(
+        self,
+        *,
+        tenant_id: str,
+        thread_id: str,
+        checkpoint_ns: str,
+        kind: str,
+        checkpoint_id: str | None,
+        task_id: str,
+        step_id: str,
+        payload_type: str,
+        payload: bytes,
+    ) -> None:
+        """检查点写入(路由透传;归属校验由调用方先做)。"""
+        await self._graph.put_checkpoint(
+            tenant_id=tenant_id,
+            thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns,
+            kind=kind,
+            checkpoint_id=checkpoint_id,
+            task_id=task_id,
+            step_id=step_id,
+            payload_type=payload_type,
+            payload=payload,
+        )
+
+    async def latest_checkpoint(
+        self, *, tenant_id: str, thread_id: str, checkpoint_ns: str
+    ) -> dict[str, Any] | None:
+        """线程最新检查点读取(路由透传;无则 None)。"""
+        return await self._graph.latest_checkpoint(
+            tenant_id=tenant_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns
+        )
+
+    async def checkpoint_writes(
+        self, *, tenant_id: str, thread_id: str, checkpoint_ns: str, checkpoint_id: str
+    ) -> list[dict[str, Any]]:
+        """线程检查点暂写清单读取(路由透传)。"""
+        return await self._graph.checkpoint_writes(
+            tenant_id=tenant_id,
+            thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns,
+            checkpoint_id=checkpoint_id,
+        )
+
+    async def delete_thread(self, *, tenant_id: str, thread_id: str) -> int:
+        """线程检查点与暂写清理(路由透传;返回删除行数)。"""
+        return await self._graph.delete_thread(tenant_id=tenant_id, thread_id=thread_id)
+
     async def _move_to_running(
         self, *, task: dict[str, Any], task_id: str, tenant_id: str, user_id: str, approve: bool
     ) -> None:

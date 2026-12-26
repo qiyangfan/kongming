@@ -111,7 +111,7 @@ export function TimelineDialog({
   const events: TimelineEvent[] = timeline.data?.events ?? [];
   return (
     <Dialog open={traceId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[70vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent size="scroll" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>轮次时间线</DialogTitle>
           <DialogDescription>
@@ -185,7 +185,7 @@ export function ContextDialog({
   const items: QualityContextItemOut[] = ctx.data?.items ?? [];
   return (
     <Dialog open={messageId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[70vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>同会话轮次</DialogTitle>
           <DialogDescription>
@@ -249,7 +249,7 @@ export function StageTraceDialog({
   const nodes = (events ?? []).filter((e) => "node" in e);
   return (
     <Dialog open={messageId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[70vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent size="scroll" className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>执行轨迹</DialogTitle>
           <DialogDescription>该轮各节点的执行序列与相对耗时(ms)。</DialogDescription>
@@ -329,7 +329,7 @@ export function ScoreDetailDialog({
   const excluded = dec.excluded_claims ?? [];
   return (
     <Dialog open={messageId !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[70vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>答案评分详情</DialogTitle>
           <DialogDescription>

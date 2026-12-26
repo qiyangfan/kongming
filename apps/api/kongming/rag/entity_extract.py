@@ -229,7 +229,7 @@ class DocEntityExtractor:
     """openai 兼容 chat 实体抽取器(凭证仅进程内,repr 不回显)。
 
     失败在执行器内收敛为 EntityExtractError(三类 reason);降级决策与
-    落库编排由消费方(documents_service)承担。transport 仅测试注入。"""
+    落库编排由消费方(documents_ingest)承担。transport 仅测试注入。"""
 
     def __init__(
         self,

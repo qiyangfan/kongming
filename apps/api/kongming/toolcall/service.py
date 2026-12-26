@@ -15,10 +15,10 @@ from typing import Any, cast
 
 import jsonschema
 import sqlglot
-from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from kongming.sqlfw.firewall import check as sql_check
+from kongming.sqlfw.guard import check as sql_check
+from kongming.sqlfw.liannu_policy import READONLY_ROOTS as _READONLY_ROOTS
 from kongming.toolcall.models import (
     ConfirmNotFound,
     ConnectorError,
@@ -72,7 +72,7 @@ class SandboxUnavailableError(Exception):
 # 注释形态(-- /* */ 前缀的合法 SELECT)不再误拒;语法畸形放行给下游
 # (防火墙/执行路由给出整洁错误,LLM 自纠)。
 # run_python_code 的 data_sql(可选参数)同规——映射表驱动,参数名按工具取。
-_READONLY_ROOTS = (exp.Select, exp.Union, exp.Subquery)
+# 根类型元组与 sqlfw 引擎单源(见 tests/test_reserved_single_source.py 恒等断言)。
 
 _SQL_PARAM_BY_TOOL: dict[str, str] = {
     "validate_sql": "sql",
@@ -203,6 +203,15 @@ class _Resolved:
 
     tool: ToolDef
     domain: str | None
+
+
+@dataclass(frozen=True)
+class _ConfirmDispatchOutcome:
+    """确认流共享骨架(复校→配额→分发)的产出:chat 与任务通道各自映射为终态。"""
+
+    kind: str  # recheck / quota / error / executed
+    result: dict[str, object] | None = None
+    reason: str | None = None
 
 
 def _tool_domain(tool_name: str, connector_hit: bool | None) -> str | None:
@@ -678,48 +687,67 @@ class ToolCallService:
         )
         if ended is not None:
             return ended
-        # confirm 复校(spec「六层全量再过一遍」的人工确认适用子集):
-        # L1 用户-租户绑定复校(挂起后解绑租户则拒)+ L2 权限点复校 +
-        # L4 参数复校;L5 限流不适用(人工低频动作),L3 随 L1,L6 即本路径本身
-        resolved, recheck = await self._recheck(row, user_id=user_id)
-        if recheck is not None:
+        # 复校→配额→分发走共享骨架;本侧只保留会话回执与响应收口
+        outcome = await self._recheck_quota_dispatch(
+            row, user_id=user_id, confirm_id=confirm_id, prefix="confirm"
+        )
+        if outcome.kind == "recheck":
+            # 复校拒绝说明(spec「六层全量再过一遍」的人工确认适用子集)
             return await self._reject_confirm(
-                row, tool_name=row.tool_name, session_id=session_id, reason=recheck
+                row, tool_name=row.tool_name, session_id=session_id, reason=outcome.reason or ""
             )
-        resolved = cast("_Resolved", resolved)  # 复校无拒绝即有解析结果
-        # 确认型工具的域配额在真实出站点判定(执行=确认重放,PENDING
-        # 期不消费;提前判定会让 require_confirm 工具整段绕过域配额)。
-        # 超限不落终态:确认保留,窗口重置后可再次确认(幂等收口仍按
-        # PENDING 复核)。
-        if await self._quota_exceeded(
-            tenant_id=row.tenant_id, user_id=user_id, domain=resolved.domain
-        ):
+        if outcome.kind == "quota":
+            # 超限不落终态:确认保留,窗口重置后可再次确认(幂等收口仍按
+            # PENDING 复核)
             await self._ports.reply.append_reply(
                 session_id=session_id,
                 content=f"操作「{row.tool_name}」暂时无法执行:域配额超限,请稍后再次确认。",
             )
             await self._ports.repo.commit()
             return ConfirmOutcome(status="error", reason="RATE_LIMITED: 域配额超限")
-        try:
-            result = await self._dispatch_confirmed(
-                resolved.tool, row, user_id=user_id, prefix="confirm"
-            )
-        except Exception as e:  # noqa: BLE001
-            log.warning("确认执行异常 confirm=%s: %s", confirm_id, e)
-            await self._ports.repo.mark_status(row.id, "ERROR", clear_reason=True)
+        if outcome.kind == "error":
             await self._ports.reply.append_reply(
                 session_id=session_id,
                 content=f"操作「{row.tool_name}」执行失败:内部错误,请稍后重试。",
             )
             await self._ports.repo.commit()
-            return ConfirmOutcome(status="error", reason=str(e)[:200])
-        await self._mark_executed(row)
+            return ConfirmOutcome(status="error", reason=outcome.reason)
         await self._ports.reply.append_reply(
             session_id=session_id,
             content=f"已执行「{row.tool_name}」:{announce_summary(row.tool_name, row.args)}",
         )
         await self._ports.repo.commit()
-        return ConfirmOutcome(status="executed", result=result)
+        return ConfirmOutcome(status="executed", result=outcome.result)
+
+    async def _recheck_quota_dispatch(
+        self, row: Any, *, user_id: str, confirm_id: str, prefix: str
+    ) -> _ConfirmDispatchOutcome:
+        """确认流共享骨架:复校(绑定/权限/参数)→域配额→分发单源执行,
+        chat 与任务通道共用此序;两侧只保留各自的终态收口(回执/响应),
+        复校序变更只改这一处。"""
+        # 确认复校(spec「六层全量再过一遍」的人工确认适用子集):
+        # L1 用户-租户绑定复校(挂起后解绑租户则拒)+ L2 权限点复校 +
+        # L4 参数复校;L5 限流不适用(人工低频动作),L3 随 L1,L6 即本路径本身
+        resolved, recheck = await self._recheck(row, user_id=user_id)
+        if recheck is not None:
+            return _ConfirmDispatchOutcome(kind="recheck", reason=recheck)
+        resolved = cast("_Resolved", resolved)  # 复校无拒绝即有解析结果
+        # 确认型工具的域配额在真实出站点判定(执行=确认重放,PENDING
+        # 期不消费;提前判定会让 require_confirm 工具整段绕过域配额)
+        if await self._quota_exceeded(
+            tenant_id=row.tenant_id, user_id=user_id, domain=resolved.domain
+        ):
+            return _ConfirmDispatchOutcome(kind="quota")
+        try:
+            result = await self._dispatch_confirmed(
+                resolved.tool, row, user_id=user_id, prefix=prefix
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("确认执行异常 confirm=%s: %s", confirm_id, e)
+            await self._ports.repo.mark_status(row.id, "ERROR", clear_reason=True)
+            return _ConfirmDispatchOutcome(kind="error", reason=str(e)[:200])
+        await self._mark_executed(row)
+        return _ConfirmDispatchOutcome(kind="executed", result=result)
 
     async def _end_without_execution(
         self, row: Any, *, user_id: str, decision: str, session_id: str
@@ -803,35 +831,27 @@ class ToolCallService:
     async def _run_task_confirmed(
         self, row: Any, *, user_id: str, confirm_id: str, started: float
     ) -> ToolOutcome:
-        """任务通道确认后段:复校(绑定/权限/参数)→域配额→分发。"""
-        # 确认复校(与 confirm 同序:绑定/权限/参数;限流不适用人工动作)
-        resolved, recheck = await self._recheck(row, user_id=user_id)
-        if recheck is not None:
+        """任务通道确认后段:复校(绑定/权限/参数)→域配额→分发,
+        序走共享骨架 _recheck_quota_dispatch;本侧只保留 ToolOutcome 收口。"""
+        outcome = await self._recheck_quota_dispatch(
+            row, user_id=user_id, confirm_id=confirm_id, prefix="task-confirm"
+        )
+        if outcome.kind == "recheck":
             await self._ports.repo.mark_status(row.id, "REJECTED", clear_reason=True)
             reason = (
                 "TOOL_PERMISSION_DENIED: 权限已变更"
-                if recheck == "TOOL_PERMISSION_DENIED"
-                else recheck
+                if outcome.reason == "TOOL_PERMISSION_DENIED"
+                else outcome.reason
             )
             return ToolOutcome(status="REJECTED", reason=reason)
-        resolved = cast("_Resolved", resolved)  # 复校无拒绝即有解析结果
         # 超限不落终态:确认保留,窗口重置后可再恢复(幂等收口按 PENDING 复核)
-        if await self._quota_exceeded(
-            tenant_id=row.tenant_id, user_id=user_id, domain=resolved.domain
-        ):
+        if outcome.kind == "quota":
             return ToolOutcome(status="ERROR", reason="RATE_LIMITED: 域配额超限,请稍后重试")
-        try:
-            result = await self._dispatch_confirmed(
-                resolved.tool, row, user_id=user_id, prefix="task-confirm"
-            )
-        except Exception as e:  # noqa: BLE001
-            log.warning("任务确认执行异常 confirm=%s: %s", confirm_id, e)
-            await self._ports.repo.mark_status(row.id, "ERROR", clear_reason=True)
-            return ToolOutcome(status="ERROR", reason=str(e)[:200])
-        await self._mark_executed(row)
+        if outcome.kind == "error":
+            return ToolOutcome(status="ERROR", reason=outcome.reason)
         return ToolOutcome(
             status="EXECUTED",
-            result=result,
+            result=outcome.result,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
 

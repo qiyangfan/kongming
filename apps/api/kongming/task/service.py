@@ -146,7 +146,7 @@ class TaskService:
     ) -> str:
         """编排终态回写(白名单内收口):同态幂等;DONE 前置全部步骤终态校验;
         派发代际失配拒绝(终态归属在位派发)。"""
-        from kongming.task.service_common import now_iso
+        from kongming.task.service_common import assert_all_steps_done, now_iso
 
         task = await self._repo.get_task_system(task_id=task_id, tenant_id=tenant_id)
         if task is None:
@@ -167,11 +167,7 @@ class TaskService:
             await self._repo.commit()
             raise TaskInvalidTransition(f"非法状态迁移: {e}") from e
         if status == m.T_DONE:
-            steps = await self._repo.get_steps(task_id=task_id)
-            open_steps = [s for s in steps if s["status"] != m.S_DONE]
-            if open_steps:
-                states = ",".join(sorted({str(s["status"]) for s in open_steps}))
-                raise TaskConflict(f"存在未完成步骤({states}),不可 DONE")
+            await assert_all_steps_done(self._repo, task_id=task_id)
         ok = await self._repo.transition_task_system(
             task_id=task_id,
             tenant_id=tenant_id,
@@ -232,6 +228,81 @@ class TaskService:
             confirm_id=confirm_id,
             approve=approve,
         )
+
+    async def put_checkpoint(
+        self,
+        *,
+        tenant_id: str,
+        thread_id: str,
+        checkpoint_ns: str,
+        kind: str,
+        checkpoint_id: str | None,
+        task_id: str,
+        step_id: str,
+        payload_type: str,
+        payload: bytes,
+    ) -> None:
+        """检查点写入(内部回调路由透传;归属校验由路由先做)。"""
+        if self._graph is None:
+            raise TaskConflict("图内确认能力未启用")
+        await self._graph.put_checkpoint(
+            tenant_id=tenant_id,
+            thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns,
+            kind=kind,
+            checkpoint_id=checkpoint_id,
+            task_id=task_id,
+            step_id=step_id,
+            payload_type=payload_type,
+            payload=payload,
+        )
+
+    async def latest_checkpoint(
+        self, *, tenant_id: str, thread_id: str, checkpoint_ns: str
+    ) -> dict[str, Any] | None:
+        """线程最新检查点读取(内部回调路由透传;无则 None)。"""
+        if self._graph is None:
+            raise TaskConflict("图内确认能力未启用")
+        return await self._graph.latest_checkpoint(
+            tenant_id=tenant_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns
+        )
+
+    async def checkpoint_writes(
+        self, *, tenant_id: str, thread_id: str, checkpoint_ns: str, checkpoint_id: str
+    ) -> list[dict[str, Any]]:
+        """线程检查点暂写清单读取(内部回调路由透传)。"""
+        if self._graph is None:
+            raise TaskConflict("图内确认能力未启用")
+        return await self._graph.checkpoint_writes(
+            tenant_id=tenant_id,
+            thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns,
+            checkpoint_id=checkpoint_id,
+        )
+
+    async def delete_thread(self, *, tenant_id: str, thread_id: str) -> int:
+        """线程检查点与暂写清理(内部回调路由透传;返回删除行数)。"""
+        if self._graph is None:
+            raise TaskConflict("图内确认能力未启用")
+        return await self._graph.delete_thread(tenant_id=tenant_id, thread_id=thread_id)
+
+    async def thread_steps_for_internal(
+        self, *, task_id: str, tenant_id: str
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """内部回调的任务系统行+步骤清单(归属校验:任务不存在/跨租户
+        同形 None,路由翻 404)。"""
+        task = await self._repo.get_task_system(task_id=task_id, tenant_id=tenant_id)
+        if task is None:
+            raise TaskNotFound
+        steps = await self._repo.get_steps(task_id=task_id)
+        return task, steps
+
+    async def list_task_steps(self, *, task_id: str, tenant_id: str) -> list[dict[str, Any]]:
+        """归属校验通过后的步骤清单(内部 /steps 回调;同形 404 语义同上)。"""
+        task = await self._repo.get_task_system(task_id=task_id, tenant_id=tenant_id)
+        if task is None:
+            raise TaskNotFound
+        return await self._repo.get_steps(task_id=task_id)
 
     # ── 协作拓扑配置面与协作账本(查询挂 task:* 权限体系)──
 

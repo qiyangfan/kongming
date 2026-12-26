@@ -111,7 +111,7 @@ function ComposerTools({
               运筹模式
             </Label>
           </TooltipTrigger>
-          <TooltipContent className="max-w-72">
+          <TooltipContent>
             AI 将自主规划步骤、调用工具求解,适合复杂问题;日常提问无需开启。
           </TooltipContent>
         </Tooltip>

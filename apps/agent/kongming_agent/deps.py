@@ -53,8 +53,9 @@ def _fingerprint(s: Settings) -> tuple[str, ...]:
 
 
 def reset_llm_cache() -> None:
-    """清空缓存(测试复位用;不关连接——旧实例由调用方按需 aclose)。"""
+    """清空缓存(测试复位用;持久连接由旧实例随 GC 回收,测试不打真实网络)。"""
     _llm_cache.clear()
+    _api_cache.clear()
 
 
 def get_llm() -> LlmClient:
@@ -81,7 +82,8 @@ def get_llm() -> LlmClient:
         other_loop = _llm_cache[k][1]()
         if other_loop is None or other_loop.is_closed():
             del _llm_cache[k]
-    client = LlmClient(settings, usage_reporter=ApiClient(settings).report_usage)
+    # 用量上报复用共享 ApiClient 的持久连接池,不另建一次性实例
+    client = LlmClient(settings, usage_reporter=get_api().report_usage)
     _llm_cache[key] = (client, weakref.ref(loop))
 
     async def _close_stale() -> None:
@@ -95,5 +97,51 @@ def get_llm() -> LlmClient:
     return client
 
 
+# key=(api 设置指纹, id(loop));value=(client, loop weakref)——
+# 复用 _llm_cache 同款结构;ApiClient 无状态方法线程安全,恒 async 上下文
+_api_cache: dict[
+    tuple[tuple[str, ...], int],
+    tuple[ApiClient, "weakref.ref[asyncio.AbstractEventLoop]"],
+] = {}
+
+
+def _api_fingerprint(s: Settings) -> tuple[str, ...]:
+    """影响 ApiClient 出站行为的设置子集(基址/超时/令牌)。"""
+    return (s.api_base_url, str(s.api_timeout_sec), s.internal_token or "")
+
+
 def get_api() -> ApiClient:
-    return ApiClient(Settings())
+    """进程内共享 ApiClient:同 loop 命中缓存,避免每次调用新建
+    httpx 连接池(每次请求都重新握手,TLS 场景开销尤其大)。"""
+    settings = Settings()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # 同步上下文(理论不可达):退化为不缓存
+        return ApiClient(settings)
+    loop_id = id(loop)
+    key = (_api_fingerprint(settings), loop_id)
+    cached = _api_cache.get(key)
+    # 命中必须校验 loop weakref(id 可能被死 loop 复用,同 _llm_cache 口径)
+    if cached is not None and cached[1]() is loop:
+        return cached[0]
+    stale_same_loop: list[ApiClient] = []
+    for k in [k for k in _api_cache if k != key]:
+        if k[1] == loop_id:
+            stale_same_loop.append(_api_cache.pop(k)[0])
+            continue
+        other_loop = _api_cache[k][1]()
+        if other_loop is None or other_loop.is_closed():
+            del _api_cache[k]
+    client = ApiClient(settings)
+    _api_cache[key] = (client, weakref.ref(loop))
+
+    async def _close_stale() -> None:
+        for c in stale_same_loop:
+            await c.aclose()
+
+    if stale_same_loop:
+        t = loop.create_task(_close_stale())  # 强引用防 GC
+        _CLOSE_TASKS.add(t)
+        t.add_done_callback(_CLOSE_TASKS.discard)  # 完成即摘(同 _llm_cache)
+    return client

@@ -12,7 +12,7 @@ import uuid as _uuid
 from typing import Any, Protocol, cast
 
 from kongming.store.ports import StoreRepo
-from kongming.store.snapshot import build_snapshot, snapshots_equal
+from kongming.store.snapshot import GREETING_MAX, build_snapshot, snapshots_equal
 
 
 class StoreValidationError(Exception):
@@ -118,8 +118,8 @@ class StoreService:
         row = await self._bot_reader.get_bot(bot_id=bot_id, tenant_id=tenant_id)
         if row is None:
             raise StoreNotFound(bot_id)
-        if len(greeting) > 500:
-            raise StoreValidationError("greeting 超 500 字符")
+        if len(greeting) > GREETING_MAX:
+            raise StoreValidationError(f"greeting 超 {GREETING_MAX} 字符")
         # 快照定型(审核对象=快照,先建后审;定义草稿不进快照)
         raw_tools = row.get("tools")
         snapshot = build_snapshot(
@@ -151,6 +151,7 @@ class StoreService:
             await self._repo.point_current(
                 bot_id=bot_id, version_id=str(current["id"]), user_id=user_id
             )
+            await self._repo.commit()
             return {"idempotent": True, "version_no": int(current["version_no"])}
         # 新版本:Bot 内 version_no 递增(单句原子 MAX+1);并发上架撞号时
         # 直接重试(重执即取新 MAX,取代原先「读 MAX+1→裸 INSERT」两步
@@ -170,6 +171,7 @@ class StoreService:
         vid, version_no = landed
         await self._repo.point_current(bot_id=bot_id, version_id=vid, user_id=user_id)
         await self._repo.evict_overflow_versions(bot_id=bot_id, cap=self._version_cap)
+        await self._repo.commit()
         return {"idempotent": False, "version_no": version_no}
 
     async def _audit_snapshot_texts(
@@ -271,6 +273,7 @@ class StoreService:
             # 下架态回滚仅恢复指针、不改变下架状态(spec;不得复活货架标记)
             restore_shelf=False,
         )
+        await self._repo.commit()
         return {"version_no": version_no, "switched": True}
 
     # ── 发现 ──

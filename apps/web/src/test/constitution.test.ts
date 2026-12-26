@@ -7,10 +7,6 @@ import { describe, expect, it } from "vitest";
 // components/ui、图标不用 emoji。样式层(index.css)是 token 单源,不在扫描范围。
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 
-// 第三方身份提供商品牌图标必须保留官方色,不能换成本主题 token;
-// 只豁免这一个文件,其余场景新增硬编码色值即失败。
-const HEX_ALLOWED = new Set([path.join("pages", "Login.tsx")]);
-
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const RAW_CONTROL = /<(?:button|input|select|textarea)[\s/>]/g;
 const NATIVE_DIALOG = /window\.(?:confirm|alert)\s*\(/g;
@@ -70,7 +66,7 @@ function rawControlViolations(files: string[]): string[] {
 
 describe("前端宪法", () => {
   it("生产源码不硬编码十六进制色值", () => {
-    const files = productionFiles(SRC).filter((f) => !HEX_ALLOWED.has(path.relative(SRC, f)));
+    const files = productionFiles(SRC);
     expect(scan(files, HEX)).toEqual([]);
   });
 

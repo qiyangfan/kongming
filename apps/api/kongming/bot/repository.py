@@ -245,3 +245,36 @@ class SqlBotRepo:
             text("UPDATE public.sys_api_key SET last_used_at=now() WHERE id=:i"),
             {"i": key_id},
         )
+
+    async def delete_bot(self, *, bot_id: str) -> str | None:
+        """删除 Bot 行并返回其 id;行不存在返回 None(调用方映射 404)。"""
+        hit = (
+            await self._s.execute(
+                text("DELETE FROM public.sys_bot_definition WHERE id=:i RETURNING id"),
+                {"i": bot_id},
+            )
+        ).scalar_one_or_none()
+        return None if hit is None else str(hit)
+
+    async def find_key_tenant(self, *, key_id: str, tenant_id: str) -> str | None:
+        """按租户收口查 api-key 所属 Bot;无匹配行返回 None(调用方映射 404)。"""
+        row = (
+            await self._s.execute(
+                text("SELECT bot_id FROM public.sys_api_key WHERE id=:i AND tenant_id=:t"),
+                {"i": key_id, "t": tenant_id},
+            )
+        ).scalar_one_or_none()
+        return None if row is None else str(row)
+
+    async def count_bot_usage(self, *, tenant_id: str, bot_id: str, since: Any) -> int:
+        """统计指定 Bot 自 since 起的 LLM 调用条数(网关日配额计数)。"""
+        row = await self._s.execute(
+            text(
+                "SELECT count(*) FROM public.sys_llm_usage"
+                " WHERE tenant_id = CAST(:t AS uuid)"
+                "   AND bot_id = CAST(:b AS uuid)"
+                "   AND created_at >= :d"
+            ),
+            {"t": tenant_id, "b": bot_id, "d": since},
+        )
+        return int(row.scalar_one())

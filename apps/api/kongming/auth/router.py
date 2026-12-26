@@ -12,6 +12,7 @@ from fastapi import APIRouter, Cookie, FastAPI, Request, Response
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
+from kongming.auth.cookies import clear_cookie, set_oidc_state_cookie, set_refresh_session_cookie
 from kongming.auth.deps import CurrentUser, Service
 from kongming.auth.login_limit import LoginRateLimiter
 from kongming.auth.models import (
@@ -59,17 +60,7 @@ def _encode_states(states: list[str]) -> str:
 
 def _set_state_cookie(response: Response, value: str) -> None:
     """写 state cookie(属性单源;start 与 callback 共用)。"""
-    s = get_settings()
-    response.set_cookie(
-        STATE_COOKIE,
-        value,
-        max_age=s.auth_state_ttl_sec,
-        httponly=True,
-        secure=s.auth_cookie_secure,
-        samesite="lax",
-        # 前端统一经 /api 前缀调用(dev 由 Vite 代理重写),cookie 须同时覆盖 /auth 与 /api/auth。
-        path="/",
-    )
+    set_oidc_state_cookie(response, cookie_name=STATE_COOKIE, value=value)
 
 
 class CallbackRequest(BaseModel):
@@ -135,20 +126,16 @@ def _me_out(info: MeInfo) -> MeOut:
 
 def _set_refresh_cookie(response: Response, refresh: str) -> None:
     s = get_settings()
-    response.set_cookie(
-        REFRESH_COOKIE,
-        refresh,
-        max_age=s.refresh_token_ttl_sec,
-        httponly=True,
-        secure=s.auth_cookie_secure,
-        samesite="lax",
-        # 同上:前端以 /api/auth/refresh 调用,路径必须覆盖 /api 前缀。
-        path="/",
+    set_refresh_session_cookie(
+        response,
+        cookie_name=REFRESH_COOKIE,
+        value=refresh,
+        max_age_sec=s.refresh_token_ttl_sec,
     )
 
 
 def _clear_refresh_cookie(response: Response) -> None:
-    response.delete_cookie(REFRESH_COOKIE, path="/")
+    clear_cookie(response, cookie_name=REFRESH_COOKIE)
 
 
 @router.post("/refresh", response_model=TokenPairOut)

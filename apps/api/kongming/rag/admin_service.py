@@ -29,6 +29,7 @@ from kongming.rag.models import (
     entry_write_access,
 )
 from kongming.rag.ports import (
+    EMBED_BATCH_LIMIT,
     CoverageRepo,
     EmbeddingError,
     EmbeddingPort,
@@ -43,7 +44,6 @@ from kongming.rag.service import caller_team_ids, require_usable_datasource, res
 log = logging.getLogger(__name__)
 
 _DESCRIBE_CONCURRENCY = 4  # 逐表润色并发上限(防 LLM 端打爆)
-_EMBED_BATCH = 64  # embed 单批上限(agent 端点契约)
 
 
 @dataclass(frozen=True)
@@ -132,8 +132,8 @@ class RagAdminService:
         """批量向量化(分批≤64);失败返回全 None(无向量落库,全文路仍可用)。"""
         out: list[list[float] | None] = [None] * len(texts)
         try:
-            for start in range(0, len(texts), _EMBED_BATCH):
-                batch = texts[start : start + _EMBED_BATCH]
+            for start in range(0, len(texts), EMBED_BATCH_LIMIT):
+                batch = texts[start : start + EMBED_BATCH_LIMIT]
                 vectors = await self._embedder.embed(batch)
                 for i, v in enumerate(vectors):
                     out[start + i] = v

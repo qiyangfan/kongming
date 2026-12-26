@@ -25,6 +25,7 @@ class FakeAgent:
         # 标题改写:缺省 None=降级(保持截断标题);赋值字符串即模拟改写成功
         self.title_reply: str | None = None
         self.title_calls: list[str] = []
+        self.score_calls: list[str] = []
 
     async def query(self, **kw: object) -> AgentReply:
         self.calls.append(kw)
@@ -37,7 +38,8 @@ class FakeAgent:
         return self.title_reply
 
     async def score_answer(self, *, material: str, trace_id: str, tenant_key: str) -> None:
-        return None  # 评审降级契约(评分链路细节由 test_scoring_task 承载)
+        self.score_calls.append(material)
+        return  # 评审降级契约(评分链路细节由 test_scoring_task 承载)
 
 
 @pytest.fixture
@@ -337,7 +339,8 @@ async def test_persist_false_no_rows(
     fake_agent: dict[str, FakeAgent],
 ) -> None:
     _, token = await _user_with_chat_perm(session, make_user)
-    _install(fake_agent, FakeAgent(_pass_reply()))
+    agent = FakeAgent(_pass_reply())
+    _install(fake_agent, agent)
     r = await client.post(
         "/chat/query",
         json={"question": "有多少商品", "persist": False},
@@ -351,6 +354,52 @@ async def test_persist_false_no_rows(
     assert (
         await session.execute(text("SELECT count(*) FROM public.chat_message"))
     ).scalar_one() == 0
+
+
+async def test_scoring_triggered_on_success_persist_turn(
+    client: AsyncClient,
+    session: AsyncSession,
+    make_user: MakeUser,
+    fake_agent: dict[str, FakeAgent],
+) -> None:
+    """成功 persist 轮恰好触发一次异步评分(spec「答案异步评分」)。"""
+    import asyncio
+
+    _, token = await _user_with_chat_perm(session, make_user)
+    agent = FakeAgent(_pass_reply())
+    _install(fake_agent, agent)
+    r = await client.post("/chat/query", json={"question": "有多少商品"}, headers=_auth(token))
+    assert r.status_code == 200
+    assert r.json()["success"] is True
+    # 后台评分任务与请求同循环:泵事件循环至任务执行(守卫轮需要 DB 读)
+    for _ in range(50):
+        if agent.score_calls:
+            break
+        await asyncio.sleep(0)
+    assert len(agent.score_calls) == 1  # 恰一次(spec:每轮恰好一条评分记录)
+
+
+async def test_scoring_not_triggered_without_persist(
+    client: AsyncClient,
+    session: AsyncSession,
+    make_user: MakeUser,
+    fake_agent: dict[str, FakeAgent],
+) -> None:
+    """persist=false 临时对话不评分(spec「非目标轮次不评分」)。"""
+    import asyncio
+
+    _, token = await _user_with_chat_perm(session, make_user)
+    agent = FakeAgent(_pass_reply())
+    _install(fake_agent, agent)
+    r = await client.post(
+        "/chat/query",
+        json={"question": "有多少商品", "persist": False},
+        headers=_auth(token),
+    )
+    assert r.status_code == 200
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert agent.score_calls == []
 
 
 async def test_session_of_other_user_404(
@@ -587,7 +636,7 @@ def test_chart_candidates_rules() -> None:
     """图表候选:列角色画像→形状→有序候选(chat spec「图表可视化」)。"""
     import datetime as dt
 
-    from kongming.chat.models import suggest_charts
+    from kongming.chat.presentation import suggest_charts
 
     # 首列日期 → line 唯一候选
     c = suggest_charts(
@@ -647,7 +696,7 @@ def test_chart_candidates_rules() -> None:
 
 def test_chart_candidates_identifier_dims() -> None:
     """标识列/期间列恒为维度(碎刻度根除),两维分组→分组柱状图。"""
-    from kongming.chat.models import suggest_charts
+    from kongming.chat.presentation import suggest_charts
 
     sql = (
         "SELECT i.store_id, c.name, COUNT(*) AS count FROM inventory i"
@@ -696,7 +745,7 @@ def test_chart_candidates_multi_measure_scatter() -> None:
     """双度量散点与多度量系列(y 列表);列序解耦语义保留。"""
     from decimal import Decimal
 
-    from kongming.chat.models import suggest_charts
+    from kongming.chat.presentation import suggest_charts
 
     # 双度量无维 → scatter(x/y=前两度量)
     c = suggest_charts(["price", "rental"], [[9.9, 2], [4.5, 3]], "SELECT price, rental FROM t")
@@ -722,7 +771,7 @@ def test_chart_candidates_multi_measure_scatter() -> None:
 
 def test_humanize_stats() -> None:
     """统计键用户可读化(标签单源;歧义 fail-open;幂等)。"""
-    from kongming.chat.models import humanize_stats
+    from kongming.chat.presentation import humanize_stats
 
     stats: dict[str, object] = {
         "rows": 3,
@@ -750,7 +799,7 @@ def test_humanize_stats() -> None:
 def test_chart_candidates_dim_priority() -> None:
     """类目维在场时比较类图型(bar)优先于散点;散点仅服务双度量无维形态
     (列序解耦后的收紧:标识/名称列在任意位置都不进度量池)。"""
-    from kongming.chat.models import suggest_charts
+    from kongming.chat.presentation import suggest_charts
 
     # [名称, 片长, 租金] → bar 多度量系列(类目比较优先),散点不再截胡
     c = suggest_charts(

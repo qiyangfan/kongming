@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from kongming.rag.bm25 import bm25_score, idf
 from kongming.rag.documents_repo import SqlDocumentRepo
+from kongming.rag.documents_repo_query import DocumentQueryRepo
 
 
 def _group_rows_by_doc(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -32,8 +33,8 @@ def _group_rows_by_doc(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return docs
 
 
-class Bm25DocumentRepo(SqlDocumentRepo):
-    """关键词排序改为 BM25 的文档仓储;其余读写行为与基类一致。"""
+class _Bm25QueryRepo(DocumentQueryRepo):
+    """查询组件的 BM25 变体:只换全文召回排序,其余读路径与基类一致。"""
 
     async def _children_fulltext_rows(
         self,
@@ -192,3 +193,12 @@ class Bm25DocumentRepo(SqlDocumentRepo):
             float(row["avg_dl"] or 0.0),
             {str(r["term"]): int(r["df"]) for r in df_rows},
         )
+
+
+class Bm25DocumentRepo(SqlDocumentRepo):
+    """关键词排序改为 BM25 的文档仓储;其余读写行为与基类一致。"""
+
+    def __init__(self, s: Any, ts_config: str = "simple") -> None:
+        super().__init__(s, ts_config)
+        # 检索路径换成 BM25 查询组件;写路径等其余组件与基类共享
+        self._query = _Bm25QueryRepo(s, ts_config)

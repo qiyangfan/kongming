@@ -277,7 +277,7 @@ async def delete_datasource(
         ds_id=str(ds_id),
         ctx_evictor=ContextCache(get_redis()).evict,
         # 语义层级联(与删除同事务;组合根绑定请求会话)
-        semantic_cleaner=_SemanticCleanerAdapter().bind(session),
+        semantic_cleaner=_SemanticCleanerAdapter(session),
         # 建议缓存级联失效(与删除同事务,不留孤儿行)
         suggestion_evictor=_SuggestionEvictor(session),
         column_policy_cleaner=_ColumnPolicyCleaner(session),
@@ -287,18 +287,12 @@ async def delete_datasource(
 class _SemanticCleanerAdapter:
     """组合根:级联清理走请求会话(与删除同事务)。"""
 
-    def __init__(self) -> None:
-        self._session: AsyncSession | None = None
-
-    def bind(self, session: AsyncSession) -> "_SemanticCleanerAdapter":
+    def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        return self
 
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:
         from kongming.semantic.repository import SqlSemanticRepo
 
-        if self._session is None:  # bind 未调用=组合根缺陷,fail-fast
-            raise RuntimeError("SemanticCleanerAdapter 未绑定会话")
         await SqlSemanticRepo(self._session).delete_by_datasource(
             tenant_id=tenant_id, datasource_key=datasource_key
         )

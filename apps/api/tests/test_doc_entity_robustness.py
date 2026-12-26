@@ -7,9 +7,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kongming.rag import documents_repo
+from kongming.rag import documents_repo_constants
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 from kongming.rag.entity_extract import EntityExtractError, normalize_entity_name
 from kongming.rag.entity_jobs import process_next_entity_job
 from tests.doc_helpers import FakeEmbedder
@@ -87,7 +87,7 @@ async def test_seed_entities_not_squeezed_empty_by_junk(session: AsyncSession) -
             role="OPERATOR",
         )
     repo = SqlDocumentRepo(session)
-    names = await repo._fetch_seed_entities(  # pyright: ignore[reportPrivateUsage]
+    names = await repo._entities._fetch_seed_entities(  # pyright: ignore[reportPrivateUsage]
         tenant_id=tenant_id,
         datasource_key="default",
         chunk_ids=[chunk_id],
@@ -145,7 +145,7 @@ async def test_retry_backoff_blocks_immediate_reclaim(
     # 缺省退避:立刻再领不到
     assert await process_next_entity_job(extractor) is False
     # 退避基数置 0 后可立即领取
-    monkeypatch.setattr(documents_repo, "_ENTITY_RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(documents_repo_constants, "ENTITY_RETRY_BACKOFF_SECONDS", 0)
     assert await process_next_entity_job(extractor) is True
     assert int((await _job_row(session, doc_id))["attempts"]) == 2
 
@@ -289,7 +289,7 @@ async def test_seed_entities_bridge_in_small_corpus(session: AsyncSession) -> No
             role="OPERATOR",
         )
     repo = SqlDocumentRepo(session)
-    names = await repo._fetch_seed_entities(  # pyright: ignore[reportPrivateUsage]
+    names = await repo._entities._fetch_seed_entities(  # pyright: ignore[reportPrivateUsage]
         tenant_id=tenant_id,
         datasource_key="default",
         chunk_ids=[await _first_child_id(session, seed_doc)],
@@ -324,7 +324,7 @@ async def test_title_bridge_respects_df_cap(session: AsyncSession) -> None:
 
 def test_promote_neighbor_parents_keeps_promoted_for_small_top_k() -> None:
     """top_k ≤ keep_original 时提升项仍须入列(原实现会把它们整批截掉)。"""
-    from kongming.rag.documents_service import _promote_neighbor_parents
+    from kongming.rag.documents_retrieval import _promote_neighbor_parents
 
     parents = [f"p{i}" for i in range(10)]
     neighbors = [{"parent_id": "n1", "source_ref": "other.md §1"}]

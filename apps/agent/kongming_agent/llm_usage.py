@@ -11,8 +11,9 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable, Coroutine
-from typing import Any, Literal
+from collections.abc import Callable, Coroutine, Generator
+from contextlib import contextmanager
+from typing import Any, Literal, cast
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,25 @@ def set_usage_collector(
 
 def reset_usage_collector(token: contextvars.Token[list[dict[str, object]] | None]) -> None:
     USAGE_COLLECTOR.reset(token)
+
+
+@contextmanager
+def collect_usage() -> Generator[list[dict[str, object]]]:
+    """开辟一段用量收集上下文:with 期间产生的用量记录落入 yielded 清单。"""
+    collector: list[dict[str, object]] = []
+    token = set_usage_collector(collector)
+    try:
+        yield collector
+    finally:
+        reset_usage_collector(token)
+
+
+def usage_of(collector: list[dict[str, object]]) -> dict[str, object]:
+    """汇总收集清单 → 用量小计(llm_calls 条数 + total_tokens 求和)。"""
+    return {
+        "llm_calls": len(collector),
+        "total_tokens": sum(int(cast("int", r.get("total_tokens") or 0)) for r in collector),
+    }
 
 
 def report_usage(

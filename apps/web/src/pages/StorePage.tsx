@@ -6,6 +6,7 @@ import { Loader2, Search } from "lucide-react";
 
 import { Button } from "@kongming/ui/button";
 import { Input } from "@kongming/ui/input";
+import { PageHeader } from "@kongming/ui/page-header";
 import { ToggleGroup, ToggleGroupItem } from "@kongming/ui/toggle-group";
 import { EmptyState } from "@kongming/ui/empty-state";
 import { ErrorAlert } from "@kongming/ui/error-alert";
@@ -89,52 +90,54 @@ function ShelfControls({
   onSearch: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-lg font-semibold">助手商店</h1>
-      <div className="flex flex-wrap items-center gap-2">
-        <form
-          className="flex items-center gap-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSearch();
-          }}
-        >
-          <Input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索助手…"
-            className="w-56"
-            aria-label="搜索商店"
-          />
-          <Button variant="outline" size="icon" type="submit" aria-label="搜索">
-            <Search aria-hidden />
-          </Button>
-        </form>
-        <ToggleGroup
-          type="single"
-          value={tab}
-          onValueChange={(v) => v && setTab(v as ShelfTab)}
-          variant="outline"
-          size="sm"
-          aria-label="货架范围"
-        >
-          <ToggleGroupItem value="all">全部</ToggleGroupItem>
-          <ToggleGroupItem value="fav">我的收藏</ToggleGroupItem>
-        </ToggleGroup>
-        <ToggleGroup
-          type="single"
-          value={sort}
-          onValueChange={(v) => v && setSort(v)}
-          variant="outline"
-          size="sm"
-          aria-label="排序"
-        >
-          <ToggleGroupItem value="hot">热门</ToggleGroupItem>
-          <ToggleGroupItem value="new">最新</ToggleGroupItem>
-          <ToggleGroupItem value="rating">评分</ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-    </div>
+    <PageHeader
+      title="助手商店"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onSearch();
+            }}
+          >
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜索助手…"
+              className="w-56"
+              aria-label="搜索商店"
+            />
+            <Button variant="outline" size="icon" type="submit" aria-label="搜索">
+              <Search aria-hidden />
+            </Button>
+          </form>
+          <ToggleGroup
+            type="single"
+            value={tab}
+            onValueChange={(v) => v && setTab(v as ShelfTab)}
+            variant="outline"
+            size="sm"
+            aria-label="货架范围"
+          >
+            <ToggleGroupItem value="all">全部</ToggleGroupItem>
+            <ToggleGroupItem value="fav">我的收藏</ToggleGroupItem>
+          </ToggleGroup>
+          <ToggleGroup
+            type="single"
+            value={sort}
+            onValueChange={(v) => v && setSort(v)}
+            variant="outline"
+            size="sm"
+            aria-label="排序"
+          >
+            <ToggleGroupItem value="hot">热门</ToggleGroupItem>
+            <ToggleGroupItem value="new">最新</ToggleGroupItem>
+            <ToggleGroupItem value="rating">评分</ToggleGroupItem>
+          </ToggleGroup>
+        </div>
+      }
+    />
   );
 }
 

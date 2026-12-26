@@ -271,6 +271,22 @@ class SqlTeamRepo:
         )
         return res.rowcount > 0
 
+    async def get_resource_creator(
+        self, *, resource_type: str, resource_id: str, tenant_id: str
+    ) -> str | None:
+        """按资源类型反查创建者(带租户过滤,跨租户同形 None);bot/workflow 两表。"""
+        table = self._RESOURCE_TABLES[resource_type]
+        creator = (
+            await self._s.execute(
+                text(
+                    f"SELECT created_by FROM {table}"  # noqa: S608  # 常量表名映射
+                    " WHERE id=CAST(:i AS uuid) AND tenant_id=CAST(:t AS uuid)"
+                ),
+                {"i": resource_id, "t": tenant_id},
+            )
+        ).scalar_one_or_none()
+        return None if creator is None else str(creator)
+
     async def clear_team_on_resources(self, *, team_id: str) -> None:
         """团队删除时资源回个人(team_id 置 NULL,不丢资源);
         团队记忆同回个人(与资源口径一致)。"""

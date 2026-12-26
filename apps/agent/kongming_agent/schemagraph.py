@@ -317,6 +317,19 @@ def canonical_path(
     return paths[0] if len(paths) == 1 else None
 
 
+def mentioned_in_question(question: str, table: object) -> bool:
+    """问句是否直接点名表名或表说明(归属规则据此放行合法维度)。
+
+    放在 schemagraph 单源:sqlquery/sqlprecheck/sqlsemantic 都要用,且本模块
+    不依赖它们,顶层互引不会成环。"""
+    text = question.lower()
+    for attr in ("table_name", "comment"):
+        value = str(getattr(table, attr, "") or "").strip().lower()
+        if len(value) >= 2 and value in text:
+            return True
+    return False
+
+
 __all__ = [
     "ROLE_AMOUNT",
     "ROLE_DIMENSION",
@@ -331,6 +344,7 @@ __all__ = [
     "format_prompt_hint",
     "graph_for_prompt",
     "has_reciprocal_edge",
+    "mentioned_in_question",
     "path_tables",
     "paths_between",
     "schema_hint_keys",

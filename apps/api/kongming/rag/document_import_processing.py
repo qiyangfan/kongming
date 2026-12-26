@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import httpx
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.config import get_settings
@@ -29,15 +28,16 @@ from kongming.rag.document_imports import (
     apply_import_result,
 )
 from kongming.rag.documents_factory import build_document_repo
+from kongming.rag.documents_ingest import DocumentConflict
 from kongming.rag.models import UnsupportedFileType
 from kongming.rag.page_chunks import build_page_chunks
 from kongming.rag.page_routing import route_page
+from kongming.rag.ports import EMBED_BATCH_LIMIT
 from kongming.redis_client import get_redis
 
 log = logging.getLogger(__name__)
 
 _PAGE_DPI = 150
-_EMBED_BATCH = 64
 
 # 进程内正在处理的作业 id:停滞回收据此排除,避免误杀长时间无进展更新的正常作业
 _live_job_ids: set[str] = set()
@@ -314,8 +314,8 @@ async def _embed_children(
     vectors: list[list[float] | None] = []
     embedder = get_agent_rag_client(get_redis())
     try:
-        for start in range(0, len(child_texts), _EMBED_BATCH):
-            vectors.extend(await embedder.embed(child_texts[start : start + _EMBED_BATCH]))
+        for start in range(0, len(child_texts), EMBED_BATCH_LIMIT):
+            vectors.extend(await embedder.embed(child_texts[start : start + EMBED_BATCH_LIMIT]))
     except Exception as e:
         raise ImportProcessingError("EMBEDDING_FAILED", "embedding 失败") from e
     if len(vectors) != len(child_texts) or any(not v for v in vectors):
@@ -563,7 +563,7 @@ async def _process_claimed_body(  # pylint: disable=too-many-locals  # 作业终
             ts_config=settings.rag_fulltext_ts_config,
         )
         if document_id:
-            from kongming.rag.documents_service import build_document_profile_from_repo
+            from kongming.rag.documents_ingest import build_document_profile_from_repo
 
             await build_document_profile_from_repo(
                 build_document_repo(session),
@@ -578,7 +578,7 @@ async def _process_claimed_body(  # pylint: disable=too-many-locals  # 作业终
     except ImportProcessingError as e:
         await session.rollback()
         await repo.mark_failed(job_id=job_id, error_code=e.code, error_message=e.message)
-    except IntegrityError:
+    except DocumentConflict:
         # 同名文档并发冲突(与同步上传 409 同语义):给可识别错误码,便于管理台提示重试
         await session.rollback()
         await repo.mark_failed(

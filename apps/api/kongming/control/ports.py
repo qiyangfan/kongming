@@ -13,7 +13,6 @@ from kongming.control.models import (
     HealthStatus,
     ProductEvent,
     SnapshotSections,
-    SnapshotView,
 )
 
 
@@ -167,17 +166,3 @@ class AuditPort(Protocol):
     async def log(
         self, *, actor: str | None, action: str, target: str, detail: dict[str, object]
     ) -> None: ...
-
-
-class IdentityCache(Protocol):
-    """运行期身份解析(租户/成员/粗角色)所需的本地缓存写入口。"""
-
-    async def apply_snapshot(self, sections: SnapshotSections) -> None: ...
-
-
-class SnapshotReader(Protocol):
-    async def view(self) -> SnapshotView: ...
-
-
-class EntitlementReader(Protocol):
-    async def for_tenant(self, tenant_key: str) -> object | None: ...

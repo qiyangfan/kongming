@@ -3,9 +3,8 @@
 import json
 from typing import cast
 
-from kongming.chat.models import (
-    ChartCandidate,
-    ChartSuggestion,
+from kongming.chat.models import ChartCandidate, ChartSuggestion
+from kongming.chat.presentation import (
     derive_artifacts,
     humanize_stats,
     suggest_charts,

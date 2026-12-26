@@ -1,4 +1,11 @@
-"""从执行目标库只读生成 Liannu 目录，并按租户和数据源缓存。"""
+"""从执行目标库只读生成 Liannu 目录，并按租户和数据源缓存。
+
+模块定位说明:本模块是 column_policy 域内的基础设施编排层——持有
+AsyncEngine/AsyncSession 并直接构造 SqlColumnPolicyRepo,属领域分层
+(router→service→models→repository)之外的例外位。测试通过
+monkeypatch catalog.SqlColumnPolicyRepo / catalog.fetch_fk_pairs
+注入替身,这两个名字必须保留在本模块命名空间。
+"""
 
 import asyncio
 import time

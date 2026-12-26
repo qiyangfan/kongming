@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.audit.repository import AuditRepository
-from kongming.auth.deps import require_perm
+from kongming.auth.deps import CurrentUser, require_perm
+from kongming.datascope.repository import SqlDataScopeRepo
 from kongming.db import get_session, uuid7
 from kongming.llmusage.events import enqueue_direct_llm_events
 from kongming.llmusage.repository import SqlLlmUsageRepo
@@ -24,6 +25,15 @@ internal_router = APIRouter(prefix="/internal", tags=["internal"])
 router = APIRouter(prefix="/system/llm-usage", tags=["llm-usage"])
 
 MAX_RECORDS_PER_CALL = 64  # 单请求记录上限(防离谱请求体)
+
+
+async def _visible_tenant_ids(session: AsyncSession, user_id: str) -> list[str] | None:
+    """管理面可见租户集:ALL 权限=None(不过滤);其余=绑定 ACTIVE 租户集
+    (观测面越权可见性等同数据越权,quality/audit 同款口径)。"""
+    repo = SqlLlmUsageRepo(session)
+    if await SqlDataScopeRepo(session).user_has_scope_all(user_id=user_id):
+        return None
+    return await repo.list_bound_tenant_ids(user_id=user_id)
 
 
 class UsageRecordIn(BaseModel):
@@ -105,6 +115,7 @@ class UsageSummaryOut(BaseModel):
 
 @router.get("/summary", response_model=UsageSummaryOut)
 async def usage_summary(
+    user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:llm-usage:view"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     start: Annotated[datetime | None, Query()] = None,
@@ -112,7 +123,12 @@ async def usage_summary(
     # 协议过滤(过滤型,不新增分组键;空=不过滤,计数与现状逐字一致)
     protocol: Annotated[str | None, Query(max_length=16)] = None,
 ) -> UsageSummaryOut:
-    rows = await SqlLlmUsageRepo(session).summary(start=start, end=end, protocol=protocol)
+    rows = await SqlLlmUsageRepo(session).summary(
+        start=start,
+        end=end,
+        protocol=protocol,
+        tenant_ids=await _visible_tenant_ids(session, user.user_id),
+    )
     return UsageSummaryOut(
         items=[
             UsageSummaryItem(
@@ -192,6 +208,7 @@ class UsagePageOut(BaseModel):
 
 @router.get("/page", response_model=UsagePageOut)
 async def usage_page(
+    user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:llm-usage:view"))],
     session: Annotated[AsyncSession, Depends(get_session)],
     page: Annotated[int, Query(ge=1)] = 1,
@@ -214,6 +231,7 @@ async def usage_page(
         trace_id=trace_id,
         tenant_id=str(tenant_id) if tenant_id is not None else None,
         protocol=protocol,
+        tenant_ids=await _visible_tenant_ids(session, user.user_id),
     )
     return UsagePageOut(
         total=total,

@@ -3,6 +3,7 @@
 # pyright: reportPrivateUsage=false
 
 from kongming.rag.doc_links import normalize_match_text
+from kongming.rag.documents_ingest import _order_bridge_rows
 from kongming.rag.documents_multihop import (
     merge_multihop_parent_ids,
     split_compound_queries,
@@ -13,10 +14,9 @@ from kongming.rag.documents_recall import (
     merge_expanded_parent_ids,
     pronoun_clause,
 )
-from kongming.rag.documents_service import (
-    _is_multihop_question,
+from kongming.rag.documents_retrieval import (
     _locator_overlap_score,
-    _order_bridge_rows,
+    is_multihop_question,
 )
 
 
@@ -102,9 +102,9 @@ def test_mentioned_unseen_titles_is_case_insensitive() -> None:
 
 
 def test_english_multihop_cues_trigger_graph() -> None:
-    assert _is_multihop_question("Which other companies' 8-K filings name that entity?")
-    assert _is_multihop_question("Does article A say X while article B says Y?")
-    assert not _is_multihop_question("What is the weather today?")
+    assert is_multihop_question("Which other companies' 8-K filings name that entity?")
+    assert is_multihop_question("Does article A say X while article B says Y?")
+    assert not is_multihop_question("What is the weather today?")
 
 
 def test_merge_bridge_parents_reserves_slots() -> None:
@@ -128,7 +128,7 @@ def test_split_compound_queries_ignores_corner_quote_cues() -> None:
 
 def test_english_multihop_cue_inside_quote_does_not_trigger() -> None:
     question = '文档写道:"A is stable while B needs extra setup". 它是什么?'
-    assert not _is_multihop_question(question)
+    assert not is_multihop_question(question)
 
 
 def test_order_bridge_rows_prefers_earliest_evidence() -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.db import get_session
+from kongming.skillpack.ports import MetricRegistry, SkillPackRepo
 from kongming.skillpack.repository import SqlSkillPackRepo
 from kongming.skillpack.service import (
     MetricConflictError,
@@ -26,23 +27,11 @@ SKILL_MANAGE = Depends(require_perm("system:skill:manage"))
 def _service(session: AsyncSession) -> SkillPackService:
     from kongming.semantic.repository import SqlSemanticRepo
 
-    sem = SqlSemanticRepo(session)
-
-    async def _names(*, tenant_id: str, datasource_key: str) -> list[dict[str, Any]]:
-        # 完整行交给冲突判定(同名同定义=幂等重启用,不得自冲突)
-        return await sem.list_metrics(tenant_id=tenant_id, datasource_key=datasource_key)
-
-    async def _upsert(*, tenant_id: str, datasource_key: str, metric: dict[str, Any]) -> str:
-        return await sem.upsert_metric(
-            tenant_id=tenant_id, datasource_key=datasource_key, metric=metric
-        )
-
-    return SkillPackService(
-        SqlSkillPackRepo(session),
-        list_metric_names=_names,
-        upsert_metric=_upsert,
-        oper=SqlOperLogRepo(session),
-    )
+    repo = cast("SkillPackRepo", SqlSkillPackRepo(session))
+    # SqlSemanticRepo 结构上满足 MetricRegistry 端口
+    # (list_metrics/upsert_metric 签名一致;service 不 import semantic)。
+    registry = cast("MetricRegistry", SqlSemanticRepo(session))
+    return SkillPackService(repo, registry=registry, oper=SqlOperLogRepo(session))
 
 
 class PackCreateIn(BaseModel):

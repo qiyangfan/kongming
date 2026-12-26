@@ -1,11 +1,10 @@
 """悬空轮单条收尾:已有应答则回填引用,否则落 FAILED 应答并回写(design D4)。"""
 
-import json
 import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kongming.chat.finalize import AGENT_UNAVAILABLE_TEXT
+from kongming.chat.finalize import AGENT_UNAVAILABLE_TEXT, dumps_bare_terminal
 from kongming.chat.models import MessageMeta
 from kongming.chat.replay import ReplayStore
 from kongming.chat.repository import ChatRepository, SqlTurnStateStore
@@ -34,9 +33,7 @@ async def settle_claimed_turn(
             mid = await repo.insert_message(
                 session_id=session_id,
                 role="ASSISTANT",
-                result_json=json.dumps(
-                    {"error": AGENT_UNAVAILABLE_TEXT, "artifacts": []}, ensure_ascii=False
-                ),
+                result_json=dumps_bare_terminal(AGENT_UNAVAILABLE_TEXT),
                 summary=AGENT_UNAVAILABLE_TEXT,
                 status="FAILED",  # 消息行状态(消息族),非轮终态
                 meta=MessageMeta(trace_id=trace_id, stage_trace=[]),
@@ -49,5 +46,8 @@ async def settle_claimed_turn(
     except Exception:
         log.warning("悬空聊天轮收尾失败 trace_id=%s", trace_id, exc_info=True)
         await session.rollback()
-    if replay is not None:
-        await replay.delete(trace_id)
+    try:
+        if replay is not None:
+            await replay.delete(trace_id)
+    except Exception:  # 重看缓存清理失败不影响收尾主流程(缓存过期自然失效)
+        log.warning("悬空轮重看缓存清理失败 trace_id=%s", trace_id, exc_info=True)

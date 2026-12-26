@@ -170,7 +170,8 @@ export default function ChartViewImpl({
         option={option}
         notMerge
         lazyUpdate
-        style={{ height: 260, width: "100%" }}
+        className="w-full"
+        style={{ height: 260 }}
         opts={{ renderer: "canvas" }}
       />
     </div>

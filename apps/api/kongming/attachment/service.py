@@ -3,12 +3,13 @@
 import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming import tenant
 from kongming.attachment.models import MAX_BYTES, sniff_mime
 from kongming.attachment.repository import SqlAttachmentRepo
-from kongming.auth.repository import SqlOperLogRepo
 from kongming.chat.repository import ChatRepository
 
 _CHUNK = 256 * 1024
@@ -28,6 +29,14 @@ class AttachmentTypeInvalid(Exception):
 
 class TenantForbidden(Exception):
     """当前用户没有可用租户(含 X-Tenant-Id 未绑定),调用方映射 403。"""
+
+
+class OperLogSink(Protocol):
+    """审计写入的最小接口,与 SqlOperLogRepo.add 同签名,用例不直接依赖其实现。"""
+
+    async def add(
+        self, user_id: str | None, action: str, target: str | None, detail: dict[str, object]
+    ) -> None: ...
 
 
 class AttachmentNotFound(Exception):
@@ -56,17 +65,16 @@ async def _read_limited(read: Callable[[int], Awaitable[bytes]]) -> bytes:
 
 
 async def _resolve_tenant(session: AsyncSession, *, user_id: str, tenant_key: str | None) -> str:
-    """租户解析与 chat 同构(读 X-Tenant-Id):回退默认租户会让非默认租户下的
+    """租户解析走领域单源 kongming.tenant(读 X-Tenant-Id):回退默认租户会让非默认租户下的
     上传绑定错租户,「上传→引用」随后 404。"""
-    repo = ChatRepository(session)
     if tenant_key is not None:
-        bound = await repo.find_bound_tenant(user_id=user_id, tenant_key=tenant_key)
-        tenant = (bound, tenant_key) if bound is not None else None
+        bound = await tenant.bound_tenant_id(session, user_id=user_id, tenant_key=tenant_key)
+        pair = (bound, tenant_key) if bound is not None else None
     else:
-        tenant = await repo.find_default_tenant(user_id=user_id)
-    if tenant is None:
+        pair = await tenant.default_tenant(session, user_id=user_id)
+    if pair is None:
         raise TenantForbidden
-    return str(tenant[0])
+    return str(pair[0])
 
 
 async def upload_attachment(
@@ -76,6 +84,7 @@ async def upload_attachment(
     filename: str | None,
     user_id: str,
     tenant_key: str | None,
+    oper: OperLogSink | None = None,
 ) -> RegisteredAttachment:
     """读入并校验上传体(magic 复核,Content-Type 可伪造),落库+落盘并写审计。"""
     data = await _read_limited(read)
@@ -85,7 +94,7 @@ async def upload_attachment(
     if mime is None:
         raise AttachmentTypeInvalid
     tenant_id = await _resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
-    name = (filename or "image")[:256]
+    name = filename or "image"
     repo = SqlAttachmentRepo(session)
     att_id = await repo.insert(
         tenant_id=tenant_id,
@@ -95,12 +104,13 @@ async def upload_attachment(
         size_bytes=len(data),
     )
     await repo.write_file(att_id, mime, data)
-    await SqlOperLogRepo(session).add(
-        user_id,
-        "attachment.upload",
-        att_id,
-        {"filename": name, "mime": mime, "size": len(data)},
-    )
+    if oper is not None:
+        await oper.add(
+            user_id,
+            "attachment.upload",
+            att_id,
+            {"filename": name, "mime": mime, "size": len(data)},
+        )
     try:
         await session.commit()
     except Exception:

@@ -12,7 +12,7 @@ def register_report_error_handlers(app: "FastAPI") -> None:
     """report 域用例异常→HTTP 的全局映射(端点不再各写 try/except 样板)。
 
     口径与既有端点逐字一致:ReportNotFound→404 NOT_FOUND;ReportConflict→409;
-    ValueError(编辑载荷校验)→422。"""
+    InvalidSectionPayload(编辑载荷校验)→422。"""
     from fastapi import Request
     from fastapi.responses import JSONResponse
 
@@ -24,7 +24,8 @@ def register_report_error_handlers(app: "FastAPI") -> None:
     async def _on_conflict(_: Request, e: svc.ReportConflict) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(e)})
 
-    @app.exception_handler(ValueError)
-    async def _on_value_error(_: Request, e: ValueError) -> JSONResponse:
-        # save_edit 载荷校验(章节不存在/字段越界/空编辑)沿用旧端点口径:422 str(e)
+    @app.exception_handler(svc.InvalidSectionPayload)
+    async def _on_invalid_section_payload(_: Request, e: svc.InvalidSectionPayload) -> JSONResponse:
+        # save_edit 载荷校验(章节不存在/字段越界/空编辑)沿用旧端点口径:422 str(e);
+        # 不再挂裸 ValueError——服务端内部错误不再被吞成 422
         return JSONResponse(status_code=422, content={"detail": str(e)})

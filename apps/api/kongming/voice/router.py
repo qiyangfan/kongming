@@ -24,6 +24,7 @@ from fastapi import (
 from pydantic import BaseModel
 
 from kongming.auth.deps import CurrentUser, require_perm
+from kongming.background import spawn_background
 from kongming.chat.dependencies import (
     get_tickets_store,
     get_turn_canceler,
@@ -410,7 +411,7 @@ async def _cancel_turn(user_id: str, trace_id: str) -> None:
 
 def _spawn_turn_cancel(user_id: str, trace_id: str) -> None:
     """后台取消被顶替的旧轮(通道收口仍同步等待取消完成)。"""
-    task = asyncio.create_task(_cancel_turn(user_id, trace_id))
+    task = spawn_background(_cancel_turn(user_id, trace_id))
 
     def _on_done(t: "asyncio.Task[None]") -> None:
         if t.exception() is not None:
@@ -437,7 +438,10 @@ def _spawn_terminal_waiter(
             else:
                 if machine.pending_token == token:
                     machine.attach_inflight(trace_id=trace_id)
-                outcome = await registry.wait_terminal(token=token)
+                # 终态等待以通话剩余时长为上限:问答侧长时间无终态时按失败收口,
+                # 不与墙钟收口(_expire_if_due)争抢同一轮回填
+                timeout_sec = machine.remaining_seconds(time.monotonic())
+                outcome = await registry.wait_terminal(token=token, timeout_sec=timeout_sec)
                 if outcome is None:
                     outcome = {"verdict": "FAILED"}
             for command in machine.on_turn_terminal_for(
@@ -452,7 +456,7 @@ def _spawn_terminal_waiter(
             # 终态已回填或通道已断,关联字段不再需要;及时释放结果行内存
             registry.drop(token=token)
 
-    task = asyncio.create_task(_wait())
+    task = spawn_background(_wait())
 
     def _on_wait_done(t: "asyncio.Task[None]") -> None:
         if t.exception() is not None:

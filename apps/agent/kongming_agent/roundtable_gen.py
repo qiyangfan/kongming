@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from kongming_agent.graph.state import VERDICT_PASS
+from kongming_agent.llm_json import json_object
 from kongming_agent.task_context import TASK_CONTEXT_HINT
 
 log = logging.getLogger(__name__)
@@ -440,20 +441,8 @@ class RoundtableOrchestrator:
 
 
 def _json_object(raw: str) -> dict[str, object] | None:
-    """LLM 输出 → JSON 对象(剥围栏+首尾花括号;畸形返回 None)。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1]
-        if text.endswith("```"):
-            text = text[:-3]
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        obj = json.loads(text[start : end + 1])
-    except ValueError:
-        return None
-    return cast("dict[str, object]", obj) if isinstance(obj, dict) else None
+    """LLM 输出 → JSON 对象(单源 llm_json.json_object 别名;畸形返回 None)。"""
+    return json_object(raw)
 
 
 async def run_roundtable(

@@ -1,16 +1,6 @@
 /* 触发器页的辅助弹窗:webhook 创建结果展示与删除确认。 */
 
-import { Loader2 } from "lucide-react";
-
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { Button } from "@kongming/ui/button";
 import {
   Dialog,
@@ -75,33 +65,16 @@ export function TriggerDeleteDialog({
   onConfirm: () => void;
 }) {
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={target !== null}
       onOpenChange={(o) => {
-        if (pending) return;
         if (!o) onClose();
       }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除触发器「{target?.name}」?</AlertDialogTitle>
-          <AlertDialogDescription>
-            删除后不再触发,webhook 地址随之失效(历史记录保留)。此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>再想想</AlertDialogCancel>
-          <Button variant="destructive" disabled={pending} onClick={onConfirm}>
-            {pending && <Loader2 className="animate-spin" aria-hidden />}
-            确认删除
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title={<>删除触发器「{target?.name}」?</>}
+      description="删除后不再触发,webhook 地址随之失效(历史记录保留)。此操作不可恢复。"
+      error={error}
+      pending={pending}
+      onConfirm={onConfirm}
+    />
   );
 }

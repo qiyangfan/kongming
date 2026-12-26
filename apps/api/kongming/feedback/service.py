@@ -2,6 +2,8 @@
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import cast
 
 from kongming.feedback.models import (
     VALID_HANDLE_STATUS,
@@ -10,7 +12,7 @@ from kongming.feedback.models import (
     merge_text,
 )
 from kongming.feedback.ports import FeedbackRepo, FeedbackSampleGate
-from kongming.sqlfw.firewall import check, check_reserved_tables, check_schema_scope
+from kongming.sqlfw.guard import check, check_reserved_tables, check_schema_scope
 
 log = logging.getLogger(__name__)
 
@@ -208,7 +210,8 @@ class FeedbackService:
         if self._sample_gate is None:
             return
         question = await self._repo.recent_user_question_before(
-            session_id=str(msg["session_id"]), message_created_at=msg["created_at"]
+            session_id=str(msg["session_id"]),
+            message_created_at=cast("datetime", msg["created_at"]),
         )
         if not question:
             log.warning("ADOPTED 但无同会话 user 问句,跳过样本晋升 message=%s", msg["id"])
@@ -282,8 +285,8 @@ class FeedbackService:
         datasource_key: str | None,
         feedback_status: str | None,
         only_corrected: bool,
-        start_time: object | None,
-        end_time: object | None,
+        start_time: datetime | None,
+        end_time: datetime | None,
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, object]]]:

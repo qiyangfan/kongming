@@ -256,11 +256,13 @@ class DatasourceService:
         actor_id: str,
         ds_id: str,
         ctx_evictor: RagCtxEvictor | None = None,
-        semantic_cleaner: "SemanticCleaner | None" = None,
-        suggestion_evictor: SuggestionCacheEvictor | None = None,
+        semantic_cleaner: SemanticCleaner,
+        suggestion_evictor: SuggestionCacheEvictor,
         column_policy_cleaner: ColumnPolicyCleaner,
     ) -> None:
-        """在同一事务中删除数据源与列策略，并在提交后清除相关缓存。"""
+        """在同一事务中删除数据源、列策略、语义层级联并失效建议缓存,
+        提交后再清除连接池与 rag 检索缓存;级联端口均为必填(组合根绑定
+        请求会话,缺失属装配缺陷由类型拒绝)。"""
         current = await self._repo.get(ds_id)
         if current is None:
             raise DatasourceNotFound("数据源不存在")
@@ -270,13 +272,11 @@ class DatasourceService:
             tenant_id=current.tenant_id, datasource_key=current.datasource_key
         )
         # 语义层级联清理(关系+指标,同事务;spec「数据源删除级联」)
-        if semantic_cleaner is not None:
-            await semantic_cleaner.delete_by_datasource(
-                tenant_id=current.tenant_id, datasource_key=current.datasource_key
-            )
+        await semantic_cleaner.delete_by_datasource(
+            tenant_id=current.tenant_id, datasource_key=current.datasource_key
+        )
         # 建议缓存级联失效(同事务,不留孤儿行)
-        if suggestion_evictor is not None:
-            await suggestion_evictor.evict_by_datasource(current.datasource_key)
+        await suggestion_evictor.evict_by_datasource(current.datasource_key)
         await self._repo.log_oper(
             actor_id, "datasource.delete", current.datasource_key, {"datasource_id": ds_id}
         )

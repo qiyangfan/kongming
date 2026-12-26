@@ -13,6 +13,7 @@ import {
 } from "@kongming/ui/dialog";
 import { EmptyState } from "@kongming/ui/empty-state";
 import { ErrorAlert } from "@kongming/ui/error-alert";
+import { Pagination } from "@kongming/ui/pagination";
 import { StatusBadge } from "@kongming/ui/status-badge";
 import { formatDateTime, formatDuration } from "@kongming/api-client/datetime";
 import {
@@ -117,47 +118,16 @@ export function RunHistoryDialog({
           })()}
         </div>
         {total > pageSize && (
-          <HistoryPager page={page} total={total} pageSize={pageSize} onPageChange={onPageChange} />
+          <Pagination
+            size="xs"
+            className="pt-2"
+            page={page}
+            pageCount={Math.ceil(total / pageSize)}
+            onPageChange={onPageChange}
+          />
         )}
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** 历史分页条(上一页/页码/下一页)。 */
-function HistoryPager({
-  page,
-  total,
-  pageSize,
-  onPageChange,
-}: {
-  page: number;
-  total: number;
-  pageSize: number;
-  onPageChange: (page: number) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2">
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={page <= 1}
-        onClick={() => onPageChange(page - 1)}
-      >
-        上一页
-      </Button>
-      <span className="text-xs text-muted-foreground">
-        第 {page} / {Math.ceil(total / pageSize)} 页
-      </span>
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={page * pageSize >= total}
-        onClick={() => onPageChange(page + 1)}
-      >
-        下一页
-      </Button>
-    </div>
   );
 }
 
@@ -178,7 +148,7 @@ export function RunDetailDialog({
         if (!o) onClose();
       }}
     >
-      <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent size="scroll" className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>运行详情</DialogTitle>
           <DialogDescription

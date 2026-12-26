@@ -17,12 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
 from kongming.config import RERANK_PROVIDERS, Settings, get_settings
-from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import (
+from kongming.rag.documents_ingest import (
     derive_citation_key,
+    upload_document,
+)
+from kongming.rag.documents_repo import SqlDocumentRepo
+from kongming.rag.documents_retrieval import (
     rank_parents_by_score,
     retrieve_docs,
-    upload_document,
 )
 from kongming.rag.ports import EmbeddingError
 from kongming.rag.rerank import (

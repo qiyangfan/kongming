@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.auth.seed import seed_all
 from kongming.config import Settings, get_settings
 from kongming.rag.chunker import chunk_document
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 from kongming.rag.entity_extract import (
     DocEntityExtractor,
     EntityExtractError,

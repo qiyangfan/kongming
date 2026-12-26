@@ -16,8 +16,8 @@ from kongming.config import get_settings
 from kongming.db import get_sessionmaker
 from kongming.rag import document_import_processing as proc
 from kongming.rag.document_imports import DocumentImportRepo, DocumentImportStorage
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 from tests.doc_helpers import FakeEmbedder, tid_default
 
 

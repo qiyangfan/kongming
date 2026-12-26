@@ -30,6 +30,25 @@ class SqlDataScopeRepo:
         )
         return [str(x) for x in rows]
 
+    async def user_has_scope_all(self, *, user_id: str) -> bool:
+        """角色集含 data_scope=ALL 即 True(无角色 None→False,降级收紧)。
+
+        feedback/quality/audit/toolcall 四域共用的行级可见性判定单源;
+        未启用角色的 data_scope 不兑现——与 user_role_scopes 同一道 ACTIVE 闸:
+        停用角色即失去 ALL,不得留作可见面放宽的暗道。
+        """
+        v = (
+            await self._s.execute(
+                text(
+                    "SELECT bool_or(r.data_scope = 'ALL') FROM public.sys_role r"
+                    " JOIN public.sys_user_role ur ON ur.role_id = r.id"
+                    " WHERE ur.user_id = :u AND r.status = 'ACTIVE'"
+                ),
+                {"u": user_id},
+            )
+        ).scalar_one_or_none()
+        return bool(v)
+
     async def user_dept_id(self, user_id: str) -> tuple[bool, str | None]:
         """(用户存在且未软删, dept_id);dept_id=None 即未绑定部门。"""
         row = (

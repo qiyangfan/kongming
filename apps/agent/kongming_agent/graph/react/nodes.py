@@ -403,12 +403,7 @@ async def tool_resolve(state: ReactState) -> dict[str, object]:
 def _numeric_cells(execution: object) -> list[float]:
     if not isinstance(execution, ExecutionResult):
         return []
-    return [
-        float(cell)
-        for row in execution.rows
-        for cell in row
-        if isinstance(cell, (int, float)) and not isinstance(cell, bool)
-    ]
+    return [float(cell) for row in execution.rows for cell in row if slots.is_scalar_number(cell)]
 
 
 def _todo_id_of(call: LlmToolCall) -> str | None:
@@ -678,7 +673,7 @@ def _contract_summary(
         and len(execution.rows[0]) == 1
     ):
         cell = execution.rows[0][0]
-        if isinstance(cell, (int, float)) and not isinstance(cell, bool):
+        if slots.is_scalar_number(cell):
             summary = slots.scalar_answer(
                 column=execution.columns[0],
                 value=cell,

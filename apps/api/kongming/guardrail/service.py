@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass, field
 
 from kongming.guardrail.models import (
+    MASKERS,
     GuardrailHit,
     RuleConfig,
     evaluate_text,
@@ -27,6 +28,36 @@ class InputVerdict:
     blocked: bool
     processed: list[str]  # 与输入 texts 同序(脱敏后)
     hits: list[GuardrailHit] = field(default_factory=list[GuardrailHit])
+
+
+@dataclass(frozen=True)
+class RuleView:
+    """规则清单合并视图的单行(注册表缺省 + 库覆盖),供管理台展示。"""
+
+    name: str
+    guardrail_type: str
+    action: str
+    description: str
+    enabled: bool
+    threshold: int | None
+    overridden: bool  # 是否有库覆盖行
+    maskable: bool  # 有脱敏器(仅此类规则允许 action=masked)
+
+
+class RuleNotFound(Exception):
+    """规则名在注册表中不存在。"""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"rule not found: {name}")
+        self.name = name
+
+
+class RuleNotApplicable(Exception):
+    """覆盖项与规则类型不匹配(threshold 仅 tool_intent,masked 仅脱敏规则)。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class GuardrailService:
@@ -90,6 +121,26 @@ class GuardrailService:
                 content_digest=h.digest,
             )
 
+    async def _fail_closed(
+        self,
+        *,
+        trace_id: str,
+        user_id: str | None,
+        tenant_id: str,
+        gtype: str,
+        digest: str,
+    ) -> GuardrailHit:
+        """fail-closed 故障落审计并返回拦截命中(四处故障路径共用的收敛点)。"""
+        hit = GuardrailHit(rule_name="__fail_closed__", action="blocked", digest=digest)
+        await self._record_hits(
+            trace_id=trace_id,
+            user_id=user_id,
+            tenant_id=tenant_id,
+            gtype=gtype,
+            hits=[hit],
+        )
+        return hit
+
     async def evaluate_input(
         self,
         *,
@@ -113,17 +164,12 @@ class GuardrailService:
         except Exception:
             # fail-closed:引擎异常按拦截(spec)
             log.exception("输入护栏判定异常,fail-closed 拦截 trace_id=%s", trace_id)
-            hit = GuardrailHit(
-                rule_name="__fail_closed__",
-                action="blocked",
-                digest="输入护栏判定异常(fail-closed)",
-            )
-            await self._record_hits(
+            hit = await self._fail_closed(
                 trace_id=trace_id,
                 user_id=user_id,
                 tenant_id=tenant_id,
                 gtype="input",
-                hits=[hit],
+                digest="输入护栏判定异常(fail-closed)",
             )
             return InputVerdict(blocked=True, processed=texts, hits=[hit])
         await self._record_hits(
@@ -151,18 +197,12 @@ class GuardrailService:
         except Exception:
             log.exception("输出护栏配置异常,fail-closed 替换 trace_id=%s", trace_id)
             # fail-closed 故障落审计(spec「故障事件落审计」字面立约)
-            await self._record_hits(
+            await self._fail_closed(
                 trace_id=trace_id,
                 user_id=user_id,
                 tenant_id=tenant_id,
                 gtype="output",
-                hits=[
-                    GuardrailHit(
-                        rule_name="__fail_closed__",
-                        action="blocked",
-                        digest="输出护栏配置异常(fail-closed 替换)",
-                    )
-                ],
+                digest="输出护栏配置异常(fail-closed 替换)",
             )
             return [safe_replacement if t.strip() else t for t in texts]
         out: list[str] = []
@@ -174,18 +214,12 @@ class GuardrailService:
                 new_text, hits = evaluate_text(text, configs, "output")
             except Exception:
                 log.exception("输出护栏判定异常,fail-closed 替换 trace_id=%s", trace_id)
-                await self._record_hits(
+                await self._fail_closed(
                     trace_id=trace_id,
                     user_id=user_id,
                     tenant_id=tenant_id,
                     gtype="output",
-                    hits=[
-                        GuardrailHit(
-                            rule_name="__fail_closed__",
-                            action="blocked",
-                            digest="输出护栏判定异常(fail-closed 替换)",
-                        )
-                    ],
+                    digest="输出护栏判定异常(fail-closed 替换)",
                 )
                 out.append(safe_replacement)
                 continue
@@ -201,6 +235,52 @@ class GuardrailService:
             else:
                 out.append(new_text)
         return out
+
+    async def list_rules(self) -> list[RuleView]:
+        """规则清单视图:注册表 + 库覆盖合并,供管理台展示与更新前参照。"""
+        overrides = await self._configs_store.list_overrides()
+        items: list[RuleView] = []
+        for rule in REGISTRY:
+            ov = overrides.get(rule.name)
+            items.append(
+                RuleView(
+                    name=rule.name,
+                    guardrail_type=rule.guardrail_type,
+                    action=str((ov or {}).get("action") or rule.action),
+                    description=rule.description,
+                    enabled=bool((ov or {}).get("enabled", rule.enabled)),
+                    threshold=(ov or {}).get("threshold", rule.threshold),
+                    overridden=ov is not None,
+                    maskable=rule.name in MASKERS,
+                )
+            )
+        return items
+
+    async def update_rule(
+        self,
+        *,
+        rule_name: str,
+        enabled: bool,
+        action: str | None,
+        threshold: int | None,
+        updated_by: str,
+    ) -> None:
+        """校验覆盖合法性后落库;不合法直接 4xx,由路由转 HTTP 语义。"""
+        rule = next((r for r in REGISTRY if r.name == rule_name), None)
+        if rule is None:
+            raise RuleNotFound(rule_name)
+        # 覆盖合法性——threshold 仅 tool_intent 类;action=masked 仅有脱敏器规则
+        if threshold is not None and rule.guardrail_type != "tool_intent":
+            raise RuleNotApplicable("THRESHOLD_NOT_APPLICABLE")
+        if action == "masked" and rule.name not in MASKERS:
+            raise RuleNotApplicable("MASK_NOT_APPLICABLE")
+        await self._configs_store.upsert_override(
+            rule_name=rule_name,
+            enabled=enabled,
+            action=action,
+            threshold=threshold,
+            updated_by=updated_by,
+        )
 
     async def review_tool_intent(
         self,
@@ -239,18 +319,12 @@ class GuardrailService:
                 return False
         except Exception:
             log.exception("意图审核异常,fail-closed 拒绝 trace_id=%s", trace_id)
-            await self._record_hits(
+            await self._fail_closed(
                 trace_id=trace_id,
                 user_id=user_id,
                 tenant_id=tenant_id,
                 gtype="tool_intent",
-                hits=[
-                    GuardrailHit(
-                        rule_name="__fail_closed__",
-                        action="blocked",
-                        digest="意图审核异常(fail-closed 拒绝)",
-                    )
-                ],
+                digest="意图审核异常(fail-closed 拒绝)",
             )
             return False
         else:

@@ -104,7 +104,7 @@ export function ConnectorTestDialog({
         if (!o) onClose();
       }}
     >
-      <AlertDialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+      <AlertDialogContent className="sm:max-w-lg">
         <AlertDialogHeader>
           <AlertDialogTitle>测试调用「{snapshot?.title}」?</AlertDialogTitle>
           <AlertDialogDescription>

@@ -5,7 +5,9 @@
 """
 
 import uuid as _uuid
-from typing import Annotated, Any, cast
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,13 +22,10 @@ from kongming.task.repository import SqlTaskRepo
 from kongming.task.schemas import (
     ApproveIn,
     CollabFinishIn,
-    CollabRunOut,
     CollabRunsOut,
     CollabStartIn,
     CollabTopologyIn,
     CollabTurnIn,
-    CollabTurnOut,
-    CollabWorkerOut,
     CollabWorkerResultIn,
     CollabWorkerStartIn,
     CreateIn,
@@ -41,7 +40,8 @@ from kongming.task.schemas import (
     TaskMutateOut,
     TaskPageOut,
     TaskPlanIn,
-    iso_or_none,
+    clamp_context_payload,
+    to_collab_runs_out,
     to_task_detail_out,
     to_task_item,
 )
@@ -50,6 +50,19 @@ from kongming.trace import ensure_trace_id
 
 router = APIRouter(prefix="/tasks", tags=["task"])
 internal_router = APIRouter(prefix="/internal/task", tags=["internal"])
+
+
+@asynccontextmanager
+async def commit_on_success(session: AsyncSession) -> AsyncGenerator[None]:
+    """内部回调的事务收尾结构保证:体内成功即提交、异常即回滚后原样重抛。
+    端点体统一 `async with`,漏写 commit 即静默丢数据的隐患由结构消除。"""
+    try:
+        yield
+    except BaseException:
+        await session.rollback()
+        raise
+    else:
+        await session.commit()
 
 
 # ── 公开端点 ──
@@ -73,23 +86,23 @@ async def create_task(
     task_id = str(uuid7())
     svc = get_task_service(session)
     s = get_settings()
-    await svc.create(
-        task_id=task_id,
-        tenant_id=tid,
-        user_id=uid,
-        goal=body.goal,
-        datasource_key=body.datasource_key,
-        session_id=body.session_id,
-        trace_root=trace_root,
-        budget=body.budget,
-        # 部署级上限钳制(spec「任务级配置 + 部署级上限」)
-        budget_caps={
-            "max_steps": s.task_budget_max_steps,
-            "max_tokens": s.task_budget_max_tokens,
-            "max_seconds": s.task_budget_max_seconds,
-        },
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        await svc.create(
+            task_id=task_id,
+            tenant_id=tid,
+            user_id=uid,
+            goal=body.goal,
+            datasource_key=body.datasource_key,
+            session_id=body.session_id,
+            trace_root=trace_root,
+            budget=body.budget,
+            # 部署级上限钳制(spec「任务级配置 + 部署级上限」)
+            budget_caps={
+                "max_steps": s.task_budget_max_steps,
+                "max_tokens": s.task_budget_max_tokens,
+                "max_seconds": s.task_budget_max_seconds,
+            },
+        )
     await bump_and_schedule(task_id)
     return TaskCreateOut(task_id=task_id, status="PLANNING")
 
@@ -202,11 +215,11 @@ async def approve_step(
     _uuid_or_404(step_id)
     tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    await svc.approve_step(
-        task_id=task_id, step_id=step_id, tenant_id=tid, user_id=uid, approve=body.approve
-    )
-    await session.commit()
-    detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
+    async with commit_on_success(session):
+        await svc.approve_step(
+            task_id=task_id, step_id=step_id, tenant_id=tid, user_id=uid, approve=body.approve
+        )
+        detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
     # 批准与拒绝都要派发:批准=该步回队重跑;拒绝=跳过该步续跑其余步骤
     # (编排挂起即停,审批决策是循环唯一的再启动口)
     await bump_and_schedule(task_id)
@@ -232,15 +245,15 @@ async def decide_graph_confirm(
     _uuid_or_404(task_id)
     tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    await svc.decide_graph_confirm(
-        task_id=task_id,
-        tenant_id=tid,
-        user_id=uid,
-        confirm_id=confirm_id,
-        approve=body.approve,
-    )
-    await session.commit()
-    detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
+    async with commit_on_success(session):
+        await svc.decide_graph_confirm(
+            task_id=task_id,
+            tenant_id=tid,
+            user_id=uid,
+            confirm_id=confirm_id,
+            approve=body.approve,
+        )
+        detail = await svc.get_detail(task_id=task_id, tenant_id=tid, user_id=uid)
     # 批准/拒绝都要派发:图从挂起点恢复是循环唯一的再启动口(同 approve_step)
     await bump_and_schedule(task_id)
     return TaskMutateOut(task_id=task_id, status=str(detail["task"]["status"]))
@@ -269,16 +282,15 @@ async def set_collab_topology(
     _uuid_or_404(step_id)
     tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    topo = await svc.set_step_topology(
-        task_id=task_id,
-        step_id=step_id,
-        tenant_id=tid,
-        user_id=uid,
-        raw_topology=body.model_dump(exclude_none=True),
-        max_workers_cap=get_settings().collab_max_workers,
-    )
-    await session.commit()
-    return topo
+    async with commit_on_success(session):
+        return await svc.set_step_topology(
+            task_id=task_id,
+            step_id=step_id,
+            tenant_id=tid,
+            user_id=uid,
+            raw_topology=body.model_dump(exclude_none=True),
+            max_workers_cap=get_settings().collab_max_workers,
+        )
 
 
 @router.get(
@@ -298,50 +310,7 @@ async def list_collab_runs(
     tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
     runs = await svc.list_collab_runs(task_id=task_id, tenant_id=tid, user_id=uid)
-    items: list[CollabRunOut] = []
-    for r in runs:
-        workers = [
-            CollabWorkerOut(
-                worker_no=int(str(w.get("worker_no") or 0)),
-                subgoal=str(w.get("subgoal") or ""),
-                bot_key=cast("str | None", w.get("bot_key")),
-                status=str(w.get("status") or ""),
-                conclusion=cast("dict[str, object] | None", w.get("conclusion")),
-                evidence=cast("dict[str, object] | None", w.get("evidence")),
-                usage=cast("dict[str, object] | None", w.get("usage")),
-                trace_id=cast("str | None", w.get("trace_id")),
-                updated_at=iso_or_none(w.get("updated_at")),
-            )
-            for w in cast("list[dict[str, Any]]", r.get("workers") or [])
-        ]
-        turns = [
-            CollabTurnOut(
-                round_no=int(str(t.get("round_no") or 0)),
-                worker_no=int(str(t.get("worker_no") or 0)),
-                kind=str(t.get("kind") or ""),
-                content=cast("dict[str, object] | None", t.get("content")),
-                evidence=cast("dict[str, object] | None", t.get("evidence")),
-                usage=cast("dict[str, object] | None", t.get("usage")),
-                trace_id=cast("str | None", t.get("trace_id")),
-                created_at=iso_or_none(t.get("created_at")),
-            )
-            for t in cast("list[dict[str, Any]]", r.get("turns") or [])
-        ]
-        items.append(
-            CollabRunOut(
-                id=str(r["id"]),
-                step_id=str(r["step_id"]),
-                topology=cast("dict[str, object]", r.get("topology") or {}),
-                status=str(r.get("status") or ""),
-                verdict=cast("str | None", r.get("verdict")),
-                depth=int(str(r.get("depth") or 1)),
-                created_at=iso_or_none(r.get("created_at")),
-                updated_at=iso_or_none(r.get("updated_at")),
-                workers=workers,
-                turns=turns,
-            )
-        )
-    return CollabRunsOut(items=items)
+    return to_collab_runs_out(runs)
 
 
 # ── 内部编排回调(agent 面任务循环回写)──
@@ -358,10 +327,10 @@ async def task_plan(
     if not plans:
         raise HTTPException(status_code=422, detail="EMPTY_PLAN")
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    created = await get_task_service(session).apply_plan(
-        task_id=body.task_id, tenant_id=tenant_id, steps=plans
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        created = await get_task_service(session).apply_plan(
+            task_id=body.task_id, tenant_id=tenant_id, steps=plans
+        )
     return {"steps": created}
 
 
@@ -373,11 +342,8 @@ async def task_steps(
 ) -> dict[str, object]:
     _uuid_body_or_404(task_id)
     tenant_id = await _tenant_key_to_id(session, tenant_key)
-    # 任务-租户归属校验(同 token 不得横读他租户任务步骤)
-    task = await SqlTaskRepo(session).get_task_system(task_id=task_id, tenant_id=tenant_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    steps = await SqlTaskRepo(session).get_steps(task_id=task_id)
+    # 任务-租户归属校验(同 token 不得横读他租户任务步骤;不存在/跨租户 404 同形)
+    steps = await get_task_service(session).list_task_steps(task_id=task_id, tenant_id=tenant_id)
     return {
         "steps": [
             {
@@ -402,14 +368,11 @@ async def task_context(
     """worker 续读入口(spec「派发与上下文受控传递」):自身任务的目标全文
     与各步骤状态/结论摘要。截断尾提示的按需读取端点;载荷整体钳制 8KB
     (续读是按需补救,不是整份下传的旁路);跨租户 404 同形。"""
-    import json as _json
-
     _uuid_body_or_404(task_id)
     tenant_id = await _tenant_key_to_id(session, tenant_key)
-    task = await SqlTaskRepo(session).get_task_system(task_id=task_id, tenant_id=tenant_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    steps = await SqlTaskRepo(session).get_steps(task_id=task_id)
+    task, steps = await get_task_service(session).thread_steps_for_internal(
+        task_id=task_id, tenant_id=tenant_id
+    )
     step_items = [
         {
             "ord": int(str(s["ord"])),
@@ -420,21 +383,7 @@ async def task_context(
         }
         for s in steps
     ]
-    payload: dict[str, object] = {"goal": str(task.get("goal") or ""), "steps": step_items}
-    encoded = _json.dumps(payload, ensure_ascii=False, default=str)
-    if len(encoded.encode()) > 8 * 1024:
-        # 超限先裁步骤明细保留目标全文;目标全文自身也可能超限(创建口径
-        # ≤4000 字,CJK 可至 ~12KB),按字节截断保留指令头部(6KB 留出
-        # JSON 结构余量,decode ignore 守住多字节字符边界),截断如实标注
-        payload["steps"] = []
-        payload["truncated"] = True
-        if len(_json.dumps(payload, ensure_ascii=False, default=str).encode()) > 8 * 1024:
-            keep = str(payload["goal"]).encode("utf-8")[: 6 * 1024].decode("utf-8", "ignore")
-            payload["goal"] = keep
-        encoded = _json.dumps(payload, ensure_ascii=False, default=str)
-    else:
-        payload["truncated"] = False
-    return payload
+    return clamp_context_payload(str(task.get("goal") or ""), step_items)
 
 
 @internal_router.post("/step-start")
@@ -443,11 +392,10 @@ async def task_step_start(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    out = await get_task_service(session).begin_step(
-        task_id=body.task_id, tenant_id=tenant_id, step_id=body.step_id, epoch=body.epoch
-    )
-    await session.commit()
-    return out
+    async with commit_on_success(session):
+        return await get_task_service(session).begin_step(
+            task_id=body.task_id, tenant_id=tenant_id, step_id=body.step_id, epoch=body.epoch
+        )
 
 
 @internal_router.post("/step-result")
@@ -470,10 +418,10 @@ async def task_step_result(
         ],
     )
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    decision = await get_task_service(session).finish_step(
-        task_id=body.task_id, tenant_id=tenant_id, result=result, epoch=body.epoch
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        decision = await get_task_service(session).finish_step(
+            task_id=body.task_id, tenant_id=tenant_id, result=result, epoch=body.epoch
+        )
     # 证据校验拒绝属于业务决策，使用 200 保留原始 decision；422 会被客户端归一为失败并丢失拒绝原因。
     return {"decision": decision}
 
@@ -488,14 +436,14 @@ async def task_finish(
     if body.status not in (T_DONE, T_FAILED):
         raise HTTPException(status_code=422, detail="INVALID_FINAL_STATUS")
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    await get_task_service(session).finish(
-        task_id=body.task_id,
-        tenant_id=tenant_id,
-        status=body.status,
-        fail_reason=body.fail_reason,
-        epoch=body.epoch,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        await get_task_service(session).finish(
+            task_id=body.task_id,
+            tenant_id=tenant_id,
+            status=body.status,
+            fail_reason=body.fail_reason,
+            epoch=body.epoch,
+        )
 
 
 # ── 内部协作回调(agent 面编排回写;拓扑以库内声明为准)──
@@ -507,11 +455,10 @@ async def collab_start(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    out = await get_collab_ledger_service(session).collab_start_run(
-        task_id=body.task_id, step_id=body.step_id, tenant_id=tenant_id, depth=body.depth
-    )
-    await session.commit()
-    return out
+    async with commit_on_success(session):
+        return await get_collab_ledger_service(session).collab_start_run(
+            task_id=body.task_id, step_id=body.step_id, tenant_id=tenant_id, depth=body.depth
+        )
 
 
 @internal_router.post("/collab-worker-start", status_code=204)
@@ -520,16 +467,16 @@ async def collab_worker_start(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    await get_collab_ledger_service(session).collab_worker_start(
-        task_id=body.task_id,
-        run_id=body.run_id,
-        tenant_id=tenant_id,
-        worker_no=body.worker_no,
-        subgoal=body.subgoal,
-        bot_key=body.bot_key,
-        trace_id=body.trace_id,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        await get_collab_ledger_service(session).collab_worker_start(
+            task_id=body.task_id,
+            run_id=body.run_id,
+            tenant_id=tenant_id,
+            worker_no=body.worker_no,
+            subgoal=body.subgoal,
+            bot_key=body.bot_key,
+            trace_id=body.trace_id,
+        )
 
 
 @internal_router.post("/collab-worker-result", status_code=204)
@@ -538,18 +485,18 @@ async def collab_worker_result(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    await get_collab_ledger_service(session).collab_worker_result(
-        task_id=body.task_id,
-        run_id=body.run_id,
-        tenant_id=tenant_id,
-        worker_no=body.worker_no,
-        status=body.status,
-        conclusion=body.conclusion,
-        evidence=body.evidence,
-        usage=body.usage,
-        trace_id=body.trace_id,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        await get_collab_ledger_service(session).collab_worker_result(
+            task_id=body.task_id,
+            run_id=body.run_id,
+            tenant_id=tenant_id,
+            worker_no=body.worker_no,
+            status=body.status,
+            conclusion=body.conclusion,
+            evidence=body.evidence,
+            usage=body.usage,
+            trace_id=body.trace_id,
+        )
 
 
 @internal_router.post("/collab-finish")
@@ -558,16 +505,16 @@ async def collab_finish(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    status = await get_collab_ledger_service(session).collab_finish_run(
-        task_id=body.task_id,
-        run_id=body.run_id,
-        tenant_id=tenant_id,
-        verdict=body.verdict,
-        pending_count=body.pending_count,
-        dissent=body.dissent,
-        summary=body.summary,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        status = await get_collab_ledger_service(session).collab_finish_run(
+            task_id=body.task_id,
+            run_id=body.run_id,
+            tenant_id=tenant_id,
+            verdict=body.verdict,
+            pending_count=body.pending_count,
+            dissent=body.dissent,
+            summary=body.summary,
+        )
     return {"status": status}
 
 
@@ -577,19 +524,19 @@ async def collab_turn(
 ) -> None:
     _uuid_body_or_404(body.task_id, body.run_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    await get_collab_ledger_service(session).collab_record_turn(
-        task_id=body.task_id,
-        run_id=body.run_id,
-        tenant_id=tenant_id,
-        round_no=body.round_no,
-        worker_no=body.worker_no,
-        kind=body.kind,
-        content=body.content,
-        evidence=body.evidence,
-        usage=body.usage,
-        trace_id=body.trace_id,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        await get_collab_ledger_service(session).collab_record_turn(
+            task_id=body.task_id,
+            run_id=body.run_id,
+            tenant_id=tenant_id,
+            round_no=body.round_no,
+            worker_no=body.worker_no,
+            kind=body.kind,
+            content=body.content,
+            evidence=body.evidence,
+            usage=body.usage,
+            trace_id=body.trace_id,
+        )
 
 
 @internal_router.post("/step-suspended")
@@ -598,37 +545,25 @@ async def task_step_suspended(
 ) -> dict[str, object]:
     _uuid_body_or_404(body.task_id, body.step_id)
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
-    out = await get_task_service(session).suspend_on_graph_confirm(
-        task_id=body.task_id,
-        tenant_id=tenant_id,
-        step_id=body.step_id,
-        epoch=body.epoch,
-        confirm_id=body.confirm_id,
-        tool_name=body.tool_name,
-        summary=body.summary,
-        thread_id=body.thread_id,
-    )
-    await session.commit()
-    return out
+    async with commit_on_success(session):
+        return await get_task_service(session).suspend_on_graph_confirm(
+            task_id=body.task_id,
+            tenant_id=tenant_id,
+            step_id=body.step_id,
+            epoch=body.epoch,
+            confirm_id=body.confirm_id,
+            tool_name=body.tool_name,
+            summary=body.summary,
+            thread_id=body.thread_id,
+        )
 
 
 async def _thread_task_or_404(session: AsyncSession, tenant_id: str, thread_id: str) -> str:
     """线程→任务归属校验:thread_id 确定性派生,任务不存在/
     跨租户一律 404 同形(存储不可越租户读写)。"""
-    from sqlalchemy import text as _text
-
     task_id = thread_id.split(":", 2)[1] if thread_id.startswith("task:") else ""
     _uuid_or_404(task_id)
-    row = (
-        await session.execute(
-            _text(
-                "SELECT id FROM public.sys_agent_task"
-                " WHERE id = CAST(:i AS uuid) AND tenant_id = CAST(:t AS uuid)"
-            ),
-            {"i": task_id, "t": tenant_id},
-        )
-    ).scalar_one_or_none()
-    if row is None:
+    if not await SqlTaskRepo(session).thread_task_exists(tenant_id=tenant_id, task_id=task_id):
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     return task_id
 
@@ -641,10 +576,9 @@ async def graph_checkpoint_put(
 
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
     task_id = await _thread_task_or_404(session, tenant_id, body.thread_id)
-    from kongming.task.graph_repo import SqlGraphRepo
 
     try:
-        await SqlGraphRepo(session).put_checkpoint(
+        await get_task_service(session).put_checkpoint(
             tenant_id=tenant_id,
             thread_id=body.thread_id,
             checkpoint_ns=body.checkpoint_ns,
@@ -656,6 +590,8 @@ async def graph_checkpoint_put(
             payload=base64.b64decode(body.payload_b64),
         )
         await session.commit()
+    except HTTPException:
+        raise
     except Exception:  # noqa: BLE001
         await session.rollback()
         raise HTTPException(status_code=503, detail="CHECKPOINT_STORE_FAILED") from None
@@ -667,18 +603,18 @@ async def graph_checkpoint_latest(
     tenant_key: str,
     thread_id: str,
     checkpoint_ns: str = "",
-    session: Annotated[AsyncSession, Depends(get_session)] = None,  # type: ignore[assignment]
+    *,
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
     import base64
 
     tenant_id = await _tenant_key_to_id(session, tenant_key)
     await _thread_task_or_404(session, tenant_id, thread_id)
-    from kongming.task.graph_repo import SqlGraphRepo
 
-    row = await SqlGraphRepo(session).latest_checkpoint(
-        tenant_id=tenant_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        row = await get_task_service(session).latest_checkpoint(
+            tenant_id=tenant_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns
+        )
     if row is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
     return {
@@ -694,21 +630,21 @@ async def graph_checkpoint_writes(
     thread_id: str,
     checkpoint_ns: str = "",
     checkpoint_id: str = "",
-    session: Annotated[AsyncSession, Depends(get_session)] = None,  # type: ignore[assignment]
+    *,
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
     import base64
 
     tenant_id = await _tenant_key_to_id(session, tenant_key)
     await _thread_task_or_404(session, tenant_id, thread_id)
-    from kongming.task.graph_repo import SqlGraphRepo
 
-    rows = await SqlGraphRepo(session).checkpoint_writes(
-        tenant_id=tenant_id,
-        thread_id=thread_id,
-        checkpoint_ns=checkpoint_ns,
-        checkpoint_id=checkpoint_id,
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        rows = await get_task_service(session).checkpoint_writes(
+            tenant_id=tenant_id,
+            thread_id=thread_id,
+            checkpoint_ns=checkpoint_ns,
+            checkpoint_id=checkpoint_id,
+        )
     return {
         "writes": [
             {
@@ -728,12 +664,11 @@ async def graph_checkpoint_delete_post(
     """线程清理(POST 形态;与 agent 回调通道对称,终态钩子/降级清理用)。"""
     tenant_id = await _tenant_key_to_id(session, body.tenant_key)
     await _thread_task_or_404(session, tenant_id, body.thread_id)
-    from kongming.task.graph_repo import SqlGraphRepo
 
-    deleted = await SqlGraphRepo(session).delete_thread(
-        tenant_id=tenant_id, thread_id=body.thread_id
-    )
-    await session.commit()
+    async with commit_on_success(session):
+        deleted = await get_task_service(session).delete_thread(
+            tenant_id=tenant_id, thread_id=body.thread_id
+        )
     return {"deleted": deleted}
 
 
@@ -741,14 +676,15 @@ async def graph_checkpoint_delete_post(
 async def graph_checkpoint_delete(
     tenant_key: str,
     thread_id: str,
-    session: Annotated[AsyncSession, Depends(get_session)] = None,  # type: ignore[assignment]
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, object]:
     tenant_id = await _tenant_key_to_id(session, tenant_key)
     await _thread_task_or_404(session, tenant_id, thread_id)
-    from kongming.task.graph_repo import SqlGraphRepo
 
-    deleted = await SqlGraphRepo(session).delete_thread(tenant_id=tenant_id, thread_id=thread_id)
-    await session.commit()
+    async with commit_on_success(session):
+        deleted = await get_task_service(session).delete_thread(
+            tenant_id=tenant_id, thread_id=thread_id
+        )
     return {"deleted": deleted}
 
 
@@ -796,12 +732,12 @@ async def _mutate(
     _uuid_or_404(task_id)
     tid = await require_tenant_id(session, user_id=uid, tenant_key=x_tenant_id)
     svc = get_task_service(session)
-    moved = True
-    if op == "pause":
-        status = await svc.pause(task_id=task_id, tenant_id=tid, user_id=uid, version=version)
-    elif op == "resume":
-        status, moved = await svc.resume(task_id=task_id, tenant_id=tid, user_id=uid)
-    else:
-        status = await svc.cancel(task_id=task_id, tenant_id=tid, user_id=uid)
-    await session.commit()
+    async with commit_on_success(session):
+        moved = True
+        if op == "pause":
+            status = await svc.pause(task_id=task_id, tenant_id=tid, user_id=uid, version=version)
+        elif op == "resume":
+            status, moved = await svc.resume(task_id=task_id, tenant_id=tid, user_id=uid)
+        else:
+            status = await svc.cancel(task_id=task_id, tenant_id=tid, user_id=uid)
     return TaskMutateOut(task_id=task_id, status=status), moved

@@ -190,13 +190,9 @@ class GuardrailIntentReviewer:
         tool_write: bool,
         write_attempts: int,
     ) -> bool:
-        from kongming.guardrail.repository import (
-            SqlGuardrailAuditWriter,
-            SqlGuardrailRepo,
-        )
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
-        svc = GuardrailService(SqlGuardrailRepo(self._s), SqlGuardrailAuditWriter())
+        svc = open_guardrail_service(self._s)
         return await svc.review_tool_intent(
             trace_id=trace_id,
             user_id=user_id,
@@ -301,6 +297,10 @@ class ConnectorToolGate:
             auth_secret=row.get("auth_secret_plain"),
             quota_per_minute=self._quota,
         )
+        # 连接器域按请求装配网关(清单/策略由租户行派生,行数据每请求可变;
+        # websearch 域则走 dependencies.get_gateway 的进程单例,停用集跨请求
+        # 一致——两域治理形态分叉是刻意的。将来 http 域要接运维停用集时,
+        # 给 ToolGateway.__init__ 加 disabled 入参,而非改成单例)
         gw = ToolGateway(
             manifest={CONNECTOR_DOMAIN: spec},
             policies={CONNECTOR_DOMAIN: policy},

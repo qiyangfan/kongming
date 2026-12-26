@@ -22,6 +22,11 @@ StreamFrameHandler = Callable[[str, str], Coroutine[Any, Any, None]]
 
 ABORT_TIMEOUT_SEC = 3.0  # 中止请求的等待上限(等不到即由调用方硬取消本地任务)
 
+# 模型注册表是轻量元数据查询,等待上限短于问答口径
+MODELS_TIMEOUT_SEC = 10.0
+# 记忆提取/标题改写/会话摘要等后台回调的通用等待上限(非问答、非长任务口径)
+BACKGROUND_CALLBACK_TIMEOUT_SEC = 30.0
+
 
 class AgentUnavailable(Exception):
     """Agent 面不可达/超时/异常响应(对用户只呈现友好文案)。"""
@@ -278,6 +283,40 @@ class AgentClient:
             headers=self._headers,
         )
 
+    async def _request_internal(
+        self,
+        path: str,
+        payload: dict[str, object],
+        *,
+        timeout_sec: float | None = None,
+        ok_key: str | None = None,
+        method: str = "POST",
+    ) -> dict[str, object] | None:
+        """内部回调模板:建连→发送→状态码检查→JSON 守卫,失败记日志返回
+        None(不抛);ok_key 非 None 时要求响应携带该真值键,降级契约由调用方
+        按返回 None 收敛。"""
+        try:
+            async with self._client(timeout_sec) as client:
+                if method == "GET":
+                    resp = await client.get(path)
+                else:
+                    resp = await client.post(path, json=payload)
+        except httpx.HTTPError as e:
+            log.warning("agent 回调异常(%s): %s", path, e)
+            return None
+        if resp.status_code != 200:
+            log.warning("agent 回调非 200(%s): HTTP %s", path, resp.status_code)
+            return None
+        try:
+            data = _obj_dict(resp.json())
+        except (ValueError, TypeError, AttributeError) as e:
+            # 200 但报文非 JSON(如中间层注入 HTML):同不可达收敛,不裸 500
+            log.warning("agent 回调响应解析失败(%s): %s", path, e)
+            return None
+        if data is None or (ok_key is not None and data.get(ok_key) is not True):
+            return None
+        return data
+
     async def query(  # pylint: disable=too-many-locals  # 参数与 agent 协议逐项对应
         self,
         *,
@@ -413,22 +452,10 @@ class AgentClient:
         """建议问题生成(Suggestor 端口实现):回调 agent
         /internal/suggest-questions。降级契约:不可达/超时/非 200/报文畸形
         一律返回空清单(service 按生成失败收敛,不落缓存),不抛异常。"""
-        try:
-            async with self._client() as client:
-                resp = await client.post("/internal/suggest-questions", json={"digest": digest})
-        except httpx.HTTPError as e:
-            log.warning("建议生成回调异常: %s", e)
-            return []
-        if resp.status_code != 200:
-            log.warning("建议生成回调非 200: HTTP %s", resp.status_code)
-            return []
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            # 200 但报文非 JSON(如中间层注入 HTML):同不可达收敛,不裸 500
-            log.warning("建议生成响应解析失败: %s", e)
-            return []
-        if data is None or data.get("generated") is not True:
+        data = await self._request_internal(
+            "/internal/suggest-questions", {"digest": digest}, ok_key="generated"
+        )
+        if data is None:
             return []
         raw = data.get("questions")
         if not isinstance(raw, list):
@@ -498,6 +525,7 @@ class AgentClient:
             log.warning("agent react 回调异常: %s", e)
             raise AgentUnavailable(str(e)) from e
         if resp.status_code != 200:
+            log.warning("agent react 回调非 200: HTTP %s", resp.status_code)
             raise AgentUnavailable(f"HTTP {resp.status_code}")
         try:
             return parse_agent_reply(resp.json())
@@ -506,17 +534,9 @@ class AgentClient:
 
     async def list_models(self) -> list[str]:
         """注册表模型名(失败返回空——fail-closed 校验语义)。"""
-        try:
-            async with self._client(10.0) as client:
-                resp = await client.get("/internal/models")
-        except httpx.HTTPError:
-            return []
-        if resp.status_code != 200:
-            return []
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError):
-            return []
+        data = await self._request_internal(
+            "/internal/models", {}, timeout_sec=MODELS_TIMEOUT_SEC, method="GET"
+        )
         if data is None:
             return []
         models: object = data.get("models") or []  # 注解 object:裸 or [] 产物 Unknown
@@ -527,23 +547,11 @@ class AgentClient:
     async def extract_memory(self, *, question: str, answer: str) -> list[dict[str, object]]:
         """隐式偏好提取:agent /internal/extract-memory 回调槽位 patch;
         任何失败收敛空列表(后台任务静默跳过)。"""
-        try:
-            async with self._client(30.0) as client:
-                resp = await client.post(
-                    "/internal/extract-memory",
-                    json={"question": question, "answer": answer[:2000]},
-                )
-        except httpx.HTTPError as e:
-            log.warning("记忆提取回调异常: %s", e)
-            return []
-        if resp.status_code != 200:
-            log.warning("记忆提取非 200: HTTP %s", resp.status_code)
-            return []
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("记忆提取响应解析失败: %s", e)
-            return []
+        data = await self._request_internal(
+            "/internal/extract-memory",
+            {"question": question, "answer": answer[:2000]},
+            timeout_sec=BACKGROUND_CALLBACK_TIMEOUT_SEC,
+        )
         if data is None:
             return []
         items: object = data.get("memories") or []  # 注解 object:裸 or [] 产物 Unknown
@@ -562,20 +570,11 @@ class AgentClient:
     async def rewrite_title(self, *, question: str) -> str | None:
         """会话标题改写:后台任务兜底语义——任何失败(不可达/非 200/降级
         应答/坏报文)一律返回 None,永不抛;调用方保持截断标题。"""
-        try:
-            async with self._client(30.0) as client:
-                resp = await client.post("/internal/rewrite-title", json={"question": question})
-        except httpx.HTTPError as e:
-            log.warning("标题改写回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("标题改写非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("标题改写响应解析失败: %s", e)
-            return None
+        data = await self._request_internal(
+            "/internal/rewrite-title",
+            {"question": question},
+            timeout_sec=BACKGROUND_CALLBACK_TIMEOUT_SEC,
+        )
         if data is None or not data.get("rewritten"):
             return None  # agent 侧降级(LLM 失败/输出非法)
         title = str(data.get("title") or "").strip()
@@ -591,29 +590,18 @@ class AgentClient:
     ) -> str | None:
         """会话摘要回调:POST /internal/summarize-session。失败(不可达/非 200/
         坏报文/generated=False)一律返回 None 永不抛;调用方保持旧摘要。"""
-        try:
-            async with self._client(30.0) as client:
-                resp = await client.post(
-                    "/internal/summarize-session",
-                    json={
-                        "previous_summary": previous_summary,
-                        "messages": messages,
-                        "trace_id": trace_id,
-                        "tenant_key": tenant_key,
-                    },
-                )
-        except httpx.HTTPError as e:
-            log.warning("会话摘要回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("会话摘要非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("会话摘要响应解析失败: %s", e)
-            return None
-        if data is None or data.get("generated") is not True:
+        data = await self._request_internal(
+            "/internal/summarize-session",
+            {
+                "previous_summary": previous_summary,
+                "messages": messages,
+                "trace_id": trace_id,
+                "tenant_key": tenant_key,
+            },
+            timeout_sec=BACKGROUND_CALLBACK_TIMEOUT_SEC,
+            ok_key="generated",
+        )
+        if data is None:
             return None
         summary = str(data.get("summary") or "").strip()
         return summary or None
@@ -624,27 +612,11 @@ class AgentClient:
         """答案评审回调:POST /internal/score-answer。降级契约同
         rewrite_title——不可达/非 200/坏报文/decomposed=False 一律返回
         None 永不抛(调用方不落评分);返回携带评审模型名(审计归因)。"""
-        try:
-            async with self._client(self._scoring_timeout) as client:
-                resp = await client.post(
-                    "/internal/score-answer",
-                    json={
-                        "material": material,
-                        "trace_id": trace_id,
-                        "tenant_key": tenant_key,
-                    },
-                )
-        except httpx.HTTPError as e:
-            log.warning("答案评审回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("答案评审非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("答案评审响应解析失败: %s", e)
-            return None
+        data = await self._request_internal(
+            "/internal/score-answer",
+            {"material": material, "trace_id": trace_id, "tenant_key": tenant_key},
+            timeout_sec=self._scoring_timeout,
+        )
         if data is None or not data.get("decomposed"):
             return None  # agent 侧降级(LLM 失败/输出不可解析)
         decomposition = data.get("decomposition")
@@ -661,24 +633,13 @@ class AgentClient:
         """停滞判读回调:POST /internal/judge-stagnation。降级契约同
         score_answer——不可达/非 200/坏报文/judged=False 一律返回 None
         永不抛(调用方按判读不可用落标记事件走机械兜底)。"""
-        try:
-            async with self._client(self._watchdog_timeout) as client:
-                resp = await client.post(
-                    "/internal/judge-stagnation",
-                    json={"goal": goal, "events": events, "stale_sec": stale_sec},
-                )
-        except httpx.HTTPError as e:
-            log.warning("停滞判读回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("停滞判读非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("停滞判读响应解析失败: %s", e)
-            return None
-        if data is None or not data.get("judged"):
+        data = await self._request_internal(
+            "/internal/judge-stagnation",
+            {"goal": goal, "events": events, "stale_sec": stale_sec},
+            timeout_sec=self._watchdog_timeout,
+            ok_key="judged",
+        )
+        if data is None:
             return None  # agent 侧降级(LLM 失败/输出不可解析)
         verdict = str(data.get("verdict") or "")
         if verdict not in ("stagnant", "progressing"):
@@ -691,24 +652,13 @@ class AgentClient:
         """事件立项判读回调:POST /internal/judge-event。降级契约同
         judge_stagnation——不可达/非 200/坏报文/judged=False 一律返回
         None 永不抛(调用方按判读不可用 SKIPPED,不默认立项)。"""
-        try:
-            async with self._client(self._watchdog_timeout) as client:
-                resp = await client.post(
-                    "/internal/judge-event",
-                    json={"source": source, "summary": summary, "goal_preview": goal_preview},
-                )
-        except httpx.HTTPError as e:
-            log.warning("事件判读回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("事件判读非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            data = _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("事件判读响应解析失败: %s", e)
-            return None
-        if data is None or not data.get("judged"):
+        data = await self._request_internal(
+            "/internal/judge-event",
+            {"source": source, "summary": summary, "goal_preview": goal_preview},
+            timeout_sec=self._watchdog_timeout,
+            ok_key="judged",
+        )
+        if data is None:
             return None  # agent 侧降级(LLM 失败/输出不可解析)
         verdict = str(data.get("verdict") or "")
         if verdict not in ("create", "skip"):
@@ -719,36 +669,14 @@ class AgentClient:
         """任务编排回调:POST /internal/task-run;长任务独立超时
         (覆盖任务墙钟预算);不可达/非 200/坏报文返回 None(调用方收敛
         INTERRUPTED,可显式恢复),不裸抛。"""
-        try:
-            async with self._client(self._task_timeout) as client:
-                resp = await client.post("/internal/task-run", json=payload)
-        except httpx.HTTPError as e:
-            log.warning("任务编排回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("任务编排非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            return _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("任务编排响应解析失败: %s", e)
-            return None
+        return await self._request_internal(
+            "/internal/task-run", payload, timeout_sec=self._task_timeout
+        )
 
     async def generate_report(self, payload: dict[str, object]) -> dict[str, object] | None:
         """报告生成编排回调:POST /internal/generate-report。
         长任务(agent 侧多轮 LLM+取数),超时取独立预算;不可达/非 200/坏报文
         一律返回 None(调用方收敛 FAILED 终态),不裸抛。"""
-        try:
-            async with self._client(self._report_timeout) as client:
-                resp = await client.post("/internal/generate-report", json=payload)
-        except httpx.HTTPError as e:
-            log.warning("报告生成回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("报告生成非 200: HTTP %s", resp.status_code)
-            return None
-        try:
-            return _obj_dict(resp.json())
-        except (ValueError, TypeError, AttributeError) as e:
-            log.warning("报告生成响应解析失败: %s", e)
-            return None
+        return await self._request_internal(
+            "/internal/generate-report", payload, timeout_sec=self._report_timeout
+        )

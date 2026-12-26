@@ -24,8 +24,8 @@ from kongming.rag.document_imports import (
     apply_import_result,
     cleanup_expired_sources,
 )
+from kongming.rag.documents_ingest import upload_document
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import upload_document
 from tests.doc_helpers import FakeEmbedder, tid_default
 
 

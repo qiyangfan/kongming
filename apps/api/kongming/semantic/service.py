@@ -101,7 +101,7 @@ class SemanticService:
     ) -> int:
         """外键扫描幂等 upsert(按约束分组聚合多列 join_keys);返回关系条数。
         提交后失效检索上下文缓存(同问句再召回即见新关系)。"""
-        pairs = await introspector.fetch_fk_pairs(schemas=[])
+        pairs = await introspector.fetch_fk_pairs()
         # 按 (source_table, target_table) 聚合多列外键
         grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
         for p in pairs:

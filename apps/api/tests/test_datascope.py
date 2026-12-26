@@ -270,7 +270,7 @@ def test_rewrite_with_subquery_keeps_outer_predicate() -> None:
 
 
 def test_rewritten_passes_firewall() -> None:  # 清单 10 前半:改写产物必过防火墙
-    from kongming.sqlfw.firewall import check
+    from kongming.sqlfw.guard import check
 
     flt = models.ScopeFilter(type=models.FilterType.USER_EQ, column="create_by", values=["u"])
     sql, _ = rewrite.apply_filter("SELECT * FROM customer WHERE id > 1", flt)

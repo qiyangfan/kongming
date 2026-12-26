@@ -85,8 +85,6 @@ class TaskWriteRepo(Protocol):
         expect_epoch: int | None = None,
     ) -> bool: ...
 
-    async def first_executable_step(self, *, task_id: str) -> dict[str, Any] | None: ...
-
 
 class TaskRepo(TaskReadRepo, TaskWriteRepo, Protocol):
     """任务主链仓储组合端口:读侧 + 写侧(各子服务按需只依赖所用子集)。"""
@@ -253,12 +251,6 @@ class GraphConfirmRepo(Protocol):
     async def pending_confirms_for_task(self, *, task_id: str) -> list[dict[str, Any]]: ...
 
     async def task_event(self, *, task_id: str, event: dict[str, object]) -> None: ...
-
-
-class TaskRunGateway(Protocol):
-    """编排回调网关(agent 面 /internal/task-run);不可达返回 None。"""
-
-    async def run_task(self, payload: dict[str, object]) -> dict[str, object] | None: ...
 
 
 @dataclass(frozen=True)

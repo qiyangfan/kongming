@@ -2,6 +2,7 @@
 
 import { Eye, Loader2 } from "lucide-react";
 
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -34,35 +35,17 @@ export function DeleteMcpDialog({
   onClose: () => void;
 }) {
   return (
-    <AlertDialog
+    <ConfirmDialog
       open={server !== null}
       onOpenChange={(o) => {
-        if (pending) return;
         if (!o) onClose();
       }}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除 MCP 服务「{server?.name}」?</AlertDialogTitle>
-          <AlertDialogDescription>
-            删除后其全部工具立即从注册面消失,已绑定这些工具的 Bot 运行时调用将被拒。
-            此操作不可恢复。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>再想想</AlertDialogCancel>
-          <Button variant="destructive" disabled={pending} onClick={onConfirm}>
-            {pending && <Loader2 className="animate-spin" aria-hidden />}
-            确认删除
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      title={<>删除 MCP 服务「{server?.name}」?</>}
+      description="删除后其全部工具立即从注册面消失,已绑定这些工具的 Bot 运行时调用将被拒。此操作不可恢复。"
+      error={error}
+      pending={pending}
+      onConfirm={onConfirm}
+    />
   );
 }
 

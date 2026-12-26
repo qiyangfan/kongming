@@ -29,6 +29,13 @@ class ReportNotFound(Exception):
     """不存在/越权/已删除(404 同形,不泄露存在性)。"""
 
 
+class InvalidSectionPayload(ValueError):
+    """编辑载荷校验失败(目标章节不存在/字段越界/编辑内容为空)。
+
+    不直接抛裸 ValueError:全局 ValueError 处理器会把服务端内部错误
+    一并映射为 422,专用类型让映射只覆盖真实载荷校验。"""
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -38,12 +45,12 @@ def _apply_section_edits(
 ) -> tuple[list[SectionNode], int]:
     """按 section_id 覆盖叙述/标题,其余章节原样保留;返回 (章节树, 生效编辑数)。
 
-    越界章节或字段即 ValueError。"""
+    越界章节或字段即 InvalidSectionPayload。"""
     edits = {str(e.get("section_id")): e for e in section_edits if e.get("section_id")}
     known = {n.section_id for n in nodes}
     unknown = set(edits) - known
     if unknown:
-        raise ValueError(f"编辑目标章节不存在: {sorted(unknown)}")
+        raise InvalidSectionPayload(f"编辑目标章节不存在: {sorted(unknown)}")
     edited: list[SectionNode] = []
     for n in nodes:
         e = edits.get(n.section_id or "")
@@ -52,7 +59,7 @@ def _apply_section_edits(
             continue
         unknown = set(e) - {"section_id", "title", "narrative_md"}
         if unknown:
-            raise ValueError(f"编辑字段越界: {sorted(unknown)}")
+            raise InvalidSectionPayload(f"编辑字段越界: {sorted(unknown)}")
         edited.append(
             SectionNode(
                 title=str(e.get("title") or n.title),
@@ -271,7 +278,7 @@ class ReportService:
         if base_version != int(report["version"]):
             raise ReportConflict("版本已演进,请基于最新版本编辑")
         if not section_edits and not (title and title.strip()):
-            raise ValueError("编辑内容为空(需至少提供标题或一个章节修改)")
+            raise InvalidSectionPayload("编辑内容为空(需至少提供标题或一个章节修改)")
         vmeta = await self._repo.get_version_meta(
             report_id=report_id, version=int(report["version"])
         )
@@ -335,7 +342,7 @@ class ReportService:
             for n in nodes
         ]
         m.validate_tree(refreshed)
-        new_version = await self._repo.claim_next_version(
+        new_version = await self._repo.cas_version(
             report_id=report_id,
             tenant_id=tenant_id,
             user_id=user_id,

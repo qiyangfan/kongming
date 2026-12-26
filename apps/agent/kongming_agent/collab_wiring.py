@@ -16,7 +16,7 @@ from typing import Any, cast
 from kongming_agent.apiclient import ApiClient
 from kongming_agent.collab_gen import WorkerRunner, run_collab
 from kongming_agent.graph.state import VERDICT_PASS
-from kongming_agent.llm_usage import reset_usage_collector, set_usage_collector
+from kongming_agent.llm_usage import collect_usage, usage_of
 from kongming_agent.roundtable_gen import ROLE_CHARTERS, run_roundtable
 from kongming_agent.settings import Settings
 from kongming_agent.task_context import TASK_CONTEXT_TOOL_SPEC
@@ -46,28 +46,6 @@ def _worker_tools(
         return []
     names = {str(t) for t in cast("list[object]", raw)}
     return [t for t in extra_tools if str(t.get("name") or "") in names]
-
-
-class _UsageCountingLlm:
-    """主席判定 LLM 适配:临时挂用量收集器,把主席份额归集进协作账本——
-    核心直连 llm.chat 的用量仅走平台通道,运行账少计主席。"""
-
-    def __init__(self, inner: Any, totals: dict[str, int]) -> None:
-        self._inner = inner
-        self._totals = totals
-
-    async def chat(self, system: str, user: str, **kw: object) -> str:
-        collector: list[dict[str, object]] = []
-        token = set_usage_collector(collector)
-        try:
-            reply = await self._inner.chat(system, user, **kw)
-            return str(reply)
-        finally:
-            reset_usage_collector(token)
-            self._totals["llm_calls"] += len(collector)
-            self._totals["total_tokens"] += sum(
-                int(cast("int", r.get("total_tokens") or 0)) for r in collector
-            )
 
 
 def _as_bot(raw: object) -> dict[str, object]:
@@ -313,19 +291,11 @@ class _Session:
         self, trace_id: str, question: str, tools: list[dict[str, object]], sys_prompt: str
     ) -> tuple[dict[str, object], dict[str, object]]:
         """执行一次受限 ReAct 并归集本轮用量。"""
-        collector: list[dict[str, object]] = []
-        token = set_usage_collector(collector)
-        try:
+        with collect_usage() as collector:
             final = await self.wiring.react_runner(
                 _react_request(self.wiring, trace_id, question, tools, sys_prompt)
             )
-        finally:
-            reset_usage_collector(token)
-        usage: dict[str, object] = {
-            "llm_calls": len(collector),
-            "total_tokens": sum(int(cast("int", r.get("total_tokens") or 0)) for r in collector),
-        }
-        return final, usage
+        return final, usage_of(collector)
 
     def _accumulate_usage(
         self, worker_no: int, effective: list[dict[str, object]], usage: dict[str, object]
@@ -534,6 +504,24 @@ class _Session:
         self, step_goal: str, prefix: str, worker_count: int
     ) -> dict[str, object]:
         """名册有效规模不足:不开桌(fail-closed),部分完成语义披露。"""
+        return await self._finish_error(
+            step_goal,
+            f"{prefix}有效参与者不足,未开桌",
+            worker_count,
+            rounds_used=0,
+            consensus=False,
+        )
+
+    async def _finish_error(
+        self,
+        step_goal: str,
+        reservation: str,
+        worker_count: int,
+        *,
+        rounds_used: int | None = None,
+        consensus: bool | None = None,
+    ) -> dict[str, object]:
+        """协作失败收口单源:ERROR 终态 + 未决披露 + collab_finish 回写 + 用量附带。"""
         result: dict[str, object] = {
             "verdict": "ERROR",
             "summary": "[]",
@@ -541,10 +529,12 @@ class _Session:
             "pending_subgoals": [step_goal],
             "dissent": True,
             "worker_count": worker_count,
-            "reservation": f"{prefix}有效参与者不足,未开桌",
-            "rounds_used": 0,
-            "consensus": False,
+            "reservation": reservation,
         }
+        if rounds_used is not None:
+            result["rounds_used"] = rounds_used
+        if consensus is not None:
+            result["consensus"] = consensus
         await self.wiring.api.collab_finish(
             task_id=self.wiring.task_id,
             tenant_key=self.wiring.tenant_key,
@@ -552,7 +542,7 @@ class _Session:
             verdict="ERROR",
             pending_count=1,
             dissent=True,
-            summary=str(result.get("reservation") or "")[:8000],
+            summary=reservation[:8000],
         )
         result["usage"] = dict(self.usage_totals)
         return result
@@ -582,15 +572,19 @@ class _Session:
             rounds_declared or self.wiring.settings.collab_max_rounds,
             self.wiring.settings.collab_max_rounds,
         )
-        result = await run_roundtable(
-            payload={"subgoal": step_goal, "context_summary": context},
-            llm=_UsageCountingLlm(self.wiring.llm, self.usage_totals),
-            roster=effective,
-            participant_runner=partial(self.participant, effective, step_goal),
-            turn_recorder=partial(self.record_turn, effective),
-            max_rounds=rounds_effective,
-            execution_budget=len(effective) * rounds_effective,
-        )
+        with collect_usage() as collector:
+            result = await run_roundtable(
+                payload={"subgoal": step_goal, "context_summary": context},
+                llm=self.wiring.llm,
+                roster=effective,
+                participant_runner=partial(self.participant, effective, step_goal),
+                turn_recorder=partial(self.record_turn, effective),
+                max_rounds=rounds_effective,
+                execution_budget=len(effective) * rounds_effective,
+            )
+        # 主席判定直连 llm.chat:外层收集器只接住主席份额(worker ReAct 各自
+        # 开内层收集器不落外层),归集进协作账本,运行账不少计主席
+        self._add_usage(usage_of(collector))
         await self._write_participant_results(effective)
         _merge_reservation(result, reservation_prefix)
         result["usage"] = dict(self.usage_totals)
@@ -599,27 +593,11 @@ class _Session:
 
     async def not_dispatched(self, step_goal: str) -> dict[str, object]:
         """名册声明存在但全员剔除:不开工(fail-closed),诚实收口披露。"""
-        reservation = f"{self.roster_reservation}有效名册成员不足,未派发任何 worker".strip()
-        result: dict[str, object] = {
-            "verdict": "ERROR",
-            "summary": "[]",
-            "conclusions": [],
-            "pending_subgoals": [step_goal],
-            "dissent": True,
-            "worker_count": 0,
-            "reservation": reservation,
-        }
-        await self.wiring.api.collab_finish(
-            task_id=self.wiring.task_id,
-            tenant_key=self.wiring.tenant_key,
-            run_id=self.run_id,
-            verdict="ERROR",
-            pending_count=1,
-            dissent=True,
-            summary=reservation[:8000],
+        return await self._finish_error(
+            step_goal,
+            f"{self.roster_reservation}有效名册成员不足,未派发任何 worker".strip(),
+            worker_count=0,
         )
-        result["usage"] = dict(self.usage_totals)
-        return result
 
     async def run_serial(self, step_goal: str, context: str) -> dict[str, object]:
         """串行/并行分支:交给 run_collab 编排,收口后回写终态。"""

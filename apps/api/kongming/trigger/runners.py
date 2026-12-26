@@ -245,14 +245,10 @@ class TriggerInputGuardrail:
     async def check(
         self, *, tenant_id: str, user_id: str, texts: list[str]
     ) -> tuple[bool, list[str]]:
-        from kongming.guardrail.repository import (
-            SqlGuardrailAuditWriter,
-            SqlGuardrailRepo,
-        )
-        from kongming.guardrail.service import GuardrailService
+        from kongming.guardrail.repository import open_guardrail_service
 
         async with get_sessionmaker()() as s:
-            svc = GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())
+            svc = open_guardrail_service(s)
             verdict = await svc.evaluate_input(
                 trace_id=uuid.uuid4().hex, user_id=user_id, tenant_id=tenant_id, texts=texts
             )

@@ -60,7 +60,7 @@ function HeaderActions({
             {fetchPending ? "扫描中…" : "扫描数据源"}
           </Button>
         </TooltipTrigger>
-        <TooltipContent className="max-w-72">
+        <TooltipContent>
           读取该数据源的表结构,由 AI
           生成每张表的业务说明并保存到知识库(耗时较长);人工精修的条目不会被覆盖。
         </TooltipContent>

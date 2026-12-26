@@ -7,6 +7,7 @@ import { Brain, Download } from "lucide-react";
 import { Button } from "@kongming/ui/button";
 import { DataView } from "@kongming/ui/data-view";
 import { ErrorAlert } from "@kongming/ui/error-alert";
+import { PageHeader } from "@kongming/ui/page-header";
 import { api } from "@kongming/api-client/api";
 import { listMyTeams } from "@kongming/api-client/team-api";
 
@@ -69,21 +70,17 @@ export default function MemoryPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 px-6 py-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <Brain className="size-5 text-primary" aria-hidden />
-            我的记忆
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            孔明在对话中记住的偏好与事实;「隐式记忆」为系统自动沉淀,可编辑确认或删除。
-          </p>
-        </div>
-        <Button size="sm" variant="outline" onClick={() => void exportMemories(setError)}>
-          <Download className="size-3.5" aria-hidden />
-          导出
-        </Button>
-      </div>
+      <PageHeader
+        icon={<Brain className="size-5 text-primary" aria-hidden />}
+        title="我的记忆"
+        description="孔明在对话中记住的偏好与事实;「隐式记忆」为系统自动沉淀,可编辑确认或删除。"
+        actions={
+          <Button size="sm" variant="outline" onClick={() => void exportMemories(setError)}>
+            <Download className="size-3.5" aria-hidden />
+            导出
+          </Button>
+        }
+      />
 
       {/* 团队记忆写入(个人记忆走对话「请记住」同路径) */}
       <TeamMemoryWrite />
