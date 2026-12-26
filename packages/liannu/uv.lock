@@ -243,7 +243,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "sqlglot", specifier = ">=26.0" }]
+requires-dist = [{ name = "sqlglot", specifier = ">=30.41.0" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -529,11 +529,11 @@ wheels = [
 
 [[package]]
 name = "sqlglot"
-version = "30.39.0"
+version = "30.41.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/71/cb/49c57a508972890775b2445c63c54ff485f62b220796a4fc2d2f47f4b058/sqlglot-30.39.0.tar.gz", hash = "sha256:75c0708eb7778fbbf0ea9c5f5d84fe91481f4d4426a79dc8722803e5b94726dd", size = 6353582, upload-time = "2026-12-08T17:53:39.061Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/81/f3df947b2da58b47e6e69d6af742d801e6152ab97a599a9ade13320319d7/sqlglot-30.41.0.tar.gz", hash = "sha256:82c34854caa8a70e8d7eb0527fed35a093a0625caa88537dee4ef9bee3d82fec", size = 6391389, upload-time = "2026-12-17T20:45:39.729Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/5b/48126d2fbeaa541ee9717200ad991feccb489b656b83ce28e4a44b01a914/sqlglot-30.39.0-py3-none-any.whl", hash = "sha256:e64ceb1c7d7dc14958961bc36d307fbf1c645348701eac5287f395a0b2d5b894", size = 876706, upload-time = "2026-12-08T17:53:37.153Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/22/c0e526d34dfbc370daf1813558f023c412b71b0d088a6fee375cb58b289d/sqlglot-30.41.0-py3-none-any.whl", hash = "sha256:fe974bf4560d68a748c2defe14eba2873af6308a16fb43aa482d7539d86ae502", size = 900607, upload-time = "2026-12-17T20:45:38.151Z" },
 ]
 
 [[package]]
