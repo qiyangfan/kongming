@@ -26,8 +26,8 @@ class RelationExpansionAdapter:
 class TeamMembershipAdapter:
     """组合根适配器:rag 域只见 MemberTeamsReader/MemberRoleReader 窄端口,
     成员关系查询走 team 域既有仓储(只读消费,team 域零改动)。
-    team_ids_of_user 角色全收(可见性按「所在团队」判,VIEWER 亦在集合;
-    角色口径单源 team/models.ROLES)。"""
+    可见性按「所在团队」判,VIEWER 亦在集合;成员判定与 team/models.visible
+    同源(role ∈ team/models.ROLES)。"""
 
     def __init__(self, session: AsyncSession) -> None:
         from kongming.team.repository import SqlTeamRepo
@@ -35,7 +35,13 @@ class TeamMembershipAdapter:
         self._repo = SqlTeamRepo(session)
 
     async def team_ids_of_user(self, user_id: str) -> list[str]:
-        return list(await self._repo.role_map(user_id=user_id))
+        from kongming.team.models import ROLES
+
+        role_map = await self._repo.role_map(user_id=user_id)
+        # role_map 未按角色过滤;集合语义是「任一成员角色行即在团队」,与
+        # team/models.visible 的成员判定(role in ROLES)同源。team 域将来引入
+        # ROLES 之外的角色(如只读访客)时,此处不会把它误判为可见成员。
+        return [team_id for team_id, role in role_map.items() if role in ROLES]
 
     async def role_of(self, tenant_id: str, team_id: str, user_id: str) -> str | None:
         return await self._repo.get_member_role_in_tenant(

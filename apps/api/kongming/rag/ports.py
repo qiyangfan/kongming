@@ -139,9 +139,9 @@ class MemberTeamsReader(Protocol):
     组合适配,组合根注入,team 域零改动)。
 
     返回该用户全部团队 id(角色不分——可见性按「所在团队」判,VIEWER 亦在
-    集合内;语义对应 team/models.visible 的成员可见分支,rag 侧为 SQL 集合
-    形态 team_id IS NULL OR team_id = ANY(可见集合),单条 creator/角色判定
-    由 team 域 visible() 单源承载)。
+    集合内;成员判定与 team/models.visible 同源,即 role ∈ team/models.ROLES,
+    实现侧负责按该口径过滤;rag 侧为 SQL 集合形态 team_id IS NULL OR
+    team_id = ANY(可见集合),单条 creator/角色判定由 team 域 visible() 单源承载)。
     未注入/无身份=空集合=纯公共形态(既有调用方)。"""
 
     async def team_ids_of_user(self, user_id: str) -> list[str]: ...
