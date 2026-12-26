@@ -74,6 +74,6 @@ def test_apply_scope_filter_rejected_on_bad_artifact() -> None:
     from liannu import GuardError
 
     with pytest.raises(GuardError):
-        parse("SELECT * FROM (SELECT 1) t" * 0 + "(" * 20, max_depth=5).apply_scope_filter(
+        parse("(" * 20, max_depth=5).apply_scope_filter(
             filter_type="USER_EQ", column="create_by", values=["u"]
         )

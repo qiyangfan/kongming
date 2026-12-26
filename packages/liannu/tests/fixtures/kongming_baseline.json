@@ -1159,6 +1159,90 @@
         },
         "check_reserved_tables": {
           "passed": false,
+          "reason": "RESERVED_TABLE: user_prefs"
+        },
+        "main_table_ref": {
+          "ref": [
+            "user_prefs",
+            null
+          ]
+        }
+      },
+      "id": "res_block_10",
+      "sql": "SELECT prefs FROM user_prefs"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
+          "reason": "RESERVED_TABLE: user_prefs"
+        },
+        "main_table_ref": {
+          "ref": [
+            "user_prefs",
+            "public"
+          ]
+        }
+      },
+      "id": "res_block_11",
+      "sql": "SELECT * FROM public.user_prefs"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
+          "reason": "RESERVED_TABLE: user_prefs"
+        },
+        "main_table_ref": {
+          "ref": [
+            "p",
+            null
+          ]
+        }
+      },
+      "id": "res_block_12",
+      "sql": "WITH p AS (SELECT * FROM public.user_prefs) SELECT * FROM p"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
+          "reason": "RESERVED_TABLE: user_prefs"
+        },
+        "main_table_ref": {
+          "ref": [
+            "goods",
+            "tenant_default"
+          ]
+        }
+      },
+      "id": "res_block_13",
+      "sql": "SELECT * FROM tenant_default.goods g JOIN user_prefs p ON true"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
           "reason": "RESERVED_TABLE: sys_user"
         },
         "main_table_ref": {
@@ -1168,7 +1252,7 @@
           ]
         }
       },
-      "id": "res_block_10",
+      "id": "res_block_14",
       "sql": "SELECT * FROM tenant_default.goods g JOIN sys_user u ON true"
     },
     {
@@ -1189,7 +1273,7 @@
           ]
         }
       },
-      "id": "res_block_11",
+      "id": "res_block_15",
       "sql": "WITH sys_user AS (SELECT password_hash FROM public.sys_user) SELECT * FROM sys_user"
     },
     {
@@ -1210,7 +1294,7 @@
           ]
         }
       },
-      "id": "res_block_12",
+      "id": "res_block_16",
       "sql": "WITH g AS (SELECT password_hash FROM public.sys_user) SELECT * FROM g"
     },
     {
@@ -1231,7 +1315,7 @@
           ]
         }
       },
-      "id": "res_block_13",
+      "id": "res_block_17",
       "sql": "WITH sys_x AS (SELECT 1) SELECT * FROM sys_x"
     },
     {
@@ -1252,7 +1336,7 @@
           ]
         }
       },
-      "id": "res_block_14",
+      "id": "res_block_18",
       "sql": "SELECT question, sql_text FROM rag.query_history"
     },
     {
@@ -1273,7 +1357,7 @@
           ]
         }
       },
-      "id": "res_block_15",
+      "id": "res_block_19",
       "sql": "SELECT * FROM rag.table_descriptions"
     },
     {
@@ -1294,7 +1378,7 @@
           ]
         }
       },
-      "id": "res_block_16",
+      "id": "res_block_20",
       "sql": "SELECT * FROM \"rag\".query_history"
     },
     {
@@ -1315,7 +1399,7 @@
           ]
         }
       },
-      "id": "res_block_17",
+      "id": "res_block_21",
       "sql": "WITH g AS (SELECT * FROM rag.query_history) SELECT * FROM g"
     },
     {
@@ -1336,8 +1420,50 @@
           ]
         }
       },
-      "id": "res_block_18",
+      "id": "res_block_22",
       "sql": "SELECT * FROM tenant_default.goods g JOIN rag.table_descriptions t ON true"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
+          "reason": "RESERVED_TABLE: SYS_USER"
+        },
+        "main_table_ref": {
+          "ref": [
+            "SYS_USER",
+            null
+          ]
+        }
+      },
+      "id": "res_block_23",
+      "sql": "SELECT * FROM SYS_USER WHERE 1=1"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": false,
+          "reason": "RESERVED_TABLE: user_memory"
+        },
+        "main_table_ref": {
+          "ref": [
+            "x",
+            null
+          ]
+        }
+      },
+      "id": "res_block_24",
+      "sql": "WITH x AS (SELECT content FROM user_memory) SELECT * FROM x"
     },
     {
       "allowed_schemas": null,
@@ -1817,7 +1943,7 @@
           ]
         }
       },
-      "id": "eval_datasource_074",
+      "id": "eval_datasource_080",
       "sql": "SELECT COUNT(*) FROM film"
     },
     {
@@ -1838,7 +1964,7 @@
           ]
         }
       },
-      "id": "eval_datasource_075",
+      "id": "eval_datasource_081",
       "sql": "SELECT c.name, COUNT(*) FROM category c JOIN film_category fc ON c.category_id = fc.category_id GROUP BY c.name"
     },
     {
@@ -1859,7 +1985,7 @@
           ]
         }
       },
-      "id": "eval_datasource_076",
+      "id": "eval_datasource_082",
       "sql": "SELECT c.first_name, c.last_name, SUM(p.amount) FROM payment p JOIN customer c ON p.customer_id = c.customer_id GROUP BY c.customer_id, c.first_name, c.last_name"
     },
     {
@@ -1880,7 +2006,7 @@
           ]
         }
       },
-      "id": "eval_olist_077",
+      "id": "eval_olist_083",
       "sql": "SELECT COUNT(*) FROM tenant_olist.orders"
     },
     {
@@ -1901,7 +2027,7 @@
           ]
         }
       },
-      "id": "eval_olist_078",
+      "id": "eval_olist_084",
       "sql": "SELECT payment_type, SUM(payment_value) FROM tenant_olist.order_payments GROUP BY payment_type"
     },
     {
@@ -1922,7 +2048,7 @@
           ]
         }
       },
-      "id": "eval_olist_079",
+      "id": "eval_olist_085",
       "sql": "SELECT customer_city FROM tenant_olist.customers ORDER BY customer_id LIMIT 100"
     },
     {
@@ -1943,7 +2069,7 @@
           ]
         }
       },
-      "id": "eval_olist_080",
+      "id": "eval_olist_086",
       "sql": "SELECT DISTINCT order_status FROM tenant_olist.orders"
     },
     {
@@ -1964,7 +2090,7 @@
           ]
         }
       },
-      "id": "eval_olist_081",
+      "id": "eval_olist_087",
       "sql": "SELECT seller_city FROM tenant_olist.sellers ORDER BY seller_id LIMIT 100"
     },
     {
@@ -1985,7 +2111,7 @@
           ]
         }
       },
-      "id": "eval_olist_082",
+      "id": "eval_olist_088",
       "sql": "SELECT order_id FROM tenant_olist.orders WHERE order_status = 'shipped' ORDER BY order_id LIMIT 100"
     },
     {
@@ -2006,7 +2132,7 @@
           ]
         }
       },
-      "id": "eval_olist_083",
+      "id": "eval_olist_089",
       "sql": "SELECT review_id FROM tenant_olist.order_reviews WHERE review_score = 5 ORDER BY review_id LIMIT 100"
     },
     {
@@ -2027,7 +2153,7 @@
           ]
         }
       },
-      "id": "eval_olist_084",
+      "id": "eval_olist_090",
       "sql": "SELECT product_id FROM tenant_olist.products WHERE product_weight_g > 10000 ORDER BY product_id LIMIT 100"
     },
     {
@@ -2048,7 +2174,7 @@
           ]
         }
       },
-      "id": "eval_olist_085",
+      "id": "eval_olist_091",
       "sql": "SELECT order_status, COUNT(*) FROM tenant_olist.orders GROUP BY order_status"
     },
     {
@@ -2069,7 +2195,7 @@
           ]
         }
       },
-      "id": "eval_olist_086",
+      "id": "eval_olist_092",
       "sql": "SELECT ROUND(AVG(review_score), 2) FROM tenant_olist.order_reviews"
     },
     {
@@ -2090,7 +2216,7 @@
           ]
         }
       },
-      "id": "eval_olist_087",
+      "id": "eval_olist_093",
       "sql": "SELECT customer_state, COUNT(*) FROM tenant_olist.customers GROUP BY customer_state"
     },
     {
@@ -2111,7 +2237,7 @@
           ]
         }
       },
-      "id": "eval_olist_088",
+      "id": "eval_olist_094",
       "sql": "SELECT payment_installments, COUNT(*) FROM tenant_olist.order_payments GROUP BY payment_installments"
     },
     {
@@ -2132,7 +2258,7 @@
           ]
         }
       },
-      "id": "eval_olist_089",
+      "id": "eval_olist_095",
       "sql": "SELECT order_id, SUM(freight_value) FROM tenant_olist.order_items GROUP BY order_id ORDER BY SUM(freight_value) DESC, order_id LIMIT 10"
     },
     {
@@ -2153,7 +2279,7 @@
           ]
         }
       },
-      "id": "eval_olist_090",
+      "id": "eval_olist_096",
       "sql": "SELECT t.product_category_name_english, COUNT(*) FROM tenant_olist.products p JOIN tenant_olist.category_translation t ON p.product_category_name = t.product_category_name GROUP BY t.product_category_name_english"
     },
     {
@@ -2174,7 +2300,7 @@
           ]
         }
       },
-      "id": "eval_olist_091",
+      "id": "eval_olist_097",
       "sql": "SELECT o.order_id, p.payment_type, p.payment_value FROM tenant_olist.orders o JOIN tenant_olist.order_payments p ON o.order_id = p.order_id ORDER BY o.order_id, p.payment_sequential LIMIT 100"
     },
     {
@@ -2195,7 +2321,7 @@
           ]
         }
       },
-      "id": "eval_olist_092",
+      "id": "eval_olist_098",
       "sql": "SELECT o.order_status, ROUND(AVG(r.review_score), 2) FROM tenant_olist.orders o JOIN tenant_olist.order_reviews r ON o.order_id = r.order_id GROUP BY o.order_status"
     },
     {
@@ -2216,7 +2342,7 @@
           ]
         }
       },
-      "id": "eval_olist_093",
+      "id": "eval_olist_099",
       "sql": "SELECT c.customer_city, COUNT(*) FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id = c.customer_id GROUP BY c.customer_city ORDER BY COUNT(*) DESC, c.customer_city LIMIT 10"
     },
     {
@@ -2237,7 +2363,7 @@
           ]
         }
       },
-      "id": "eval_olist_094",
+      "id": "eval_olist_100",
       "sql": "SELECT p.product_category_name, ROUND(AVG(i.price), 2), ROUND(AVG(i.freight_value), 2) FROM tenant_olist.order_items i JOIN tenant_olist.products p ON i.product_id = p.product_id GROUP BY p.product_category_name"
     },
     {
@@ -2258,7 +2384,7 @@
           ]
         }
       },
-      "id": "eval_olist_095",
+      "id": "eval_olist_101",
       "sql": "SELECT seller_city, COUNT(*) FROM tenant_olist.sellers GROUP BY seller_city"
     },
     {
@@ -2279,7 +2405,7 @@
           ]
         }
       },
-      "id": "eval_sakila_096",
+      "id": "eval_sakila_102",
       "sql": "SELECT COUNT(*) FROM tenant_sakila.film"
     },
     {
@@ -2300,7 +2426,7 @@
           ]
         }
       },
-      "id": "eval_sakila_097",
+      "id": "eval_sakila_103",
       "sql": "SELECT c.name, COUNT(*) FROM tenant_sakila.category c JOIN tenant_sakila.film_category fc ON c.category_id = fc.category_id GROUP BY c.name"
     },
     {
@@ -2321,7 +2447,7 @@
           ]
         }
       },
-      "id": "eval_sakila_098",
+      "id": "eval_sakila_104",
       "sql": "SELECT email FROM tenant_sakila.customer ORDER BY customer_id LIMIT 100"
     },
     {
@@ -2342,7 +2468,7 @@
           ]
         }
       },
-      "id": "eval_sakila_099",
+      "id": "eval_sakila_105",
       "sql": "SELECT name FROM tenant_sakila.category"
     },
     {
@@ -2363,7 +2489,7 @@
           ]
         }
       },
-      "id": "eval_sakila_100",
+      "id": "eval_sakila_106",
       "sql": "SELECT store_id FROM tenant_sakila.store"
     },
     {
@@ -2384,7 +2510,7 @@
           ]
         }
       },
-      "id": "eval_sakila_101",
+      "id": "eval_sakila_107",
       "sql": "SELECT title FROM tenant_sakila.film WHERE rating = 'NC-17' ORDER BY film_id LIMIT 100"
     },
     {
@@ -2405,7 +2531,7 @@
           ]
         }
       },
-      "id": "eval_sakila_102",
+      "id": "eval_sakila_108",
       "sql": "SELECT title FROM tenant_sakila.film WHERE rental_rate > 3 ORDER BY film_id LIMIT 100"
     },
     {
@@ -2426,7 +2552,7 @@
           ]
         }
       },
-      "id": "eval_sakila_103",
+      "id": "eval_sakila_109",
       "sql": "SELECT title FROM tenant_sakila.film WHERE length > 120 ORDER BY film_id LIMIT 100"
     },
     {
@@ -2447,7 +2573,7 @@
           ]
         }
       },
-      "id": "eval_sakila_104",
+      "id": "eval_sakila_110",
       "sql": "SELECT c.first_name, c.last_name, SUM(p.amount) FROM tenant_sakila.payment p JOIN tenant_sakila.customer c ON p.customer_id = c.customer_id GROUP BY c.customer_id, c.first_name, c.last_name"
     },
     {
@@ -2468,7 +2594,7 @@
           ]
         }
       },
-      "id": "eval_sakila_105",
+      "id": "eval_sakila_111",
       "sql": "SELECT c.first_name, c.last_name, COUNT(*) FROM tenant_sakila.rental r JOIN tenant_sakila.customer c ON r.customer_id = c.customer_id GROUP BY c.customer_id, c.first_name, c.last_name ORDER BY COUNT(*) DESC, c.customer_id LIMIT 5"
     },
     {
@@ -2489,7 +2615,7 @@
           ]
         }
       },
-      "id": "eval_sakila_106",
+      "id": "eval_sakila_112",
       "sql": "SELECT store_id, COUNT(*) FROM tenant_sakila.inventory GROUP BY store_id"
     },
     {
@@ -2510,7 +2636,7 @@
           ]
         }
       },
-      "id": "eval_sakila_107",
+      "id": "eval_sakila_113",
       "sql": "SELECT c.first_name, c.last_name, COUNT(*) FROM tenant_sakila.rental r JOIN tenant_sakila.customer c ON r.customer_id = c.customer_id GROUP BY c.customer_id, c.first_name, c.last_name"
     },
     {
@@ -2531,7 +2657,7 @@
           ]
         }
       },
-      "id": "eval_sakila_108",
+      "id": "eval_sakila_114",
       "sql": "SELECT ROUND(AVG(rental_rate), 2) FROM tenant_sakila.film"
     },
     {
@@ -2552,7 +2678,7 @@
           ]
         }
       },
-      "id": "eval_sakila_109",
+      "id": "eval_sakila_115",
       "sql": "SELECT a.first_name, a.last_name, COUNT(*) FROM tenant_sakila.actor a JOIN tenant_sakila.film_actor fa ON a.actor_id = fa.actor_id GROUP BY a.actor_id, a.first_name, a.last_name"
     },
     {
@@ -2573,7 +2699,7 @@
           ]
         }
       },
-      "id": "eval_sakila_110",
+      "id": "eval_sakila_116",
       "sql": "SELECT f.title, c.name FROM tenant_sakila.film f JOIN tenant_sakila.film_category fc ON f.film_id = fc.film_id JOIN tenant_sakila.category c ON fc.category_id = c.category_id ORDER BY f.film_id LIMIT 100"
     },
     {
@@ -2594,7 +2720,7 @@
           ]
         }
       },
-      "id": "eval_sakila_111",
+      "id": "eval_sakila_117",
       "sql": "SELECT r.customer_id, c.first_name || ' ' || c.last_name AS customer_name, f.title FROM tenant_sakila.customer c JOIN tenant_sakila.rental r ON c.customer_id = r.customer_id JOIN tenant_sakila.inventory i ON r.inventory_id = i.inventory_id JOIN tenant_sakila.film f ON i.film_id = f.film_id ORDER BY r.customer_id, f.title LIMIT 100"
     },
     {
@@ -2615,7 +2741,7 @@
           ]
         }
       },
-      "id": "eval_sakila_112",
+      "id": "eval_sakila_118",
       "sql": "SELECT a.first_name, a.last_name, f.title FROM tenant_sakila.actor a JOIN tenant_sakila.film_actor fa ON a.actor_id = fa.actor_id JOIN tenant_sakila.film f ON fa.film_id = f.film_id ORDER BY a.actor_id, f.film_id LIMIT 100"
     },
     {
@@ -2636,7 +2762,7 @@
           ]
         }
       },
-      "id": "eval_sakila_113",
+      "id": "eval_sakila_119",
       "sql": "SELECT c.first_name, c.last_name, f.title, p.amount FROM tenant_sakila.payment p JOIN tenant_sakila.rental r ON p.rental_id = r.rental_id JOIN tenant_sakila.inventory i ON r.inventory_id = i.inventory_id JOIN tenant_sakila.film f ON i.film_id = f.film_id JOIN tenant_sakila.customer c ON p.customer_id = c.customer_id ORDER BY p.payment_id LIMIT 100"
     },
     {
@@ -2657,7 +2783,7 @@
           ]
         }
       },
-      "id": "eval_sakila_114",
+      "id": "eval_sakila_120",
       "sql": "SELECT i.store_id, c.name, COUNT(*) FROM tenant_sakila.inventory i JOIN tenant_sakila.film_category fc ON i.film_id = fc.film_id JOIN tenant_sakila.category c ON fc.category_id = c.category_id GROUP BY i.store_id, c.name"
     },
     {
@@ -2678,7 +2804,7 @@
           ]
         }
       },
-      "id": "eval_sakila_115",
+      "id": "eval_sakila_121",
       "sql": "SELECT DISTINCT c.name, a.actor_id, a.first_name, a.last_name FROM tenant_sakila.actor a JOIN tenant_sakila.film_actor fa ON a.actor_id = fa.actor_id JOIN tenant_sakila.film_category fc ON fa.film_id = fc.film_id JOIN tenant_sakila.category c ON fc.category_id = c.category_id ORDER BY c.name, a.actor_id LIMIT 100"
     },
     {
@@ -2699,7 +2825,7 @@
           ]
         }
       },
-      "id": "eval_sakila_116",
+      "id": "eval_sakila_122",
       "sql": "SELECT r.customer_id, c.first_name || ' ' || c.last_name AS customer_name, f.title, ca.name FROM tenant_sakila.customer c JOIN tenant_sakila.rental r ON c.customer_id = r.customer_id JOIN tenant_sakila.inventory i ON r.inventory_id = i.inventory_id JOIN tenant_sakila.film f ON i.film_id = f.film_id JOIN tenant_sakila.film_category fc ON f.film_id = fc.film_id JOIN tenant_sakila.category ca ON fc.category_id = ca.category_id ORDER BY r.customer_id, f.title, ca.name LIMIT 100"
     },
     {
@@ -2720,7 +2846,7 @@
           ]
         }
       },
-      "id": "eval_sakila_117",
+      "id": "eval_sakila_123",
       "sql": "SELECT c.first_name, c.last_name, f.title, ca.name, p.amount FROM tenant_sakila.payment p JOIN tenant_sakila.rental r ON p.rental_id = r.rental_id JOIN tenant_sakila.inventory i ON r.inventory_id = i.inventory_id JOIN tenant_sakila.film f ON i.film_id = f.film_id JOIN tenant_sakila.film_category fc ON f.film_id = fc.film_id JOIN tenant_sakila.category ca ON fc.category_id = ca.category_id JOIN tenant_sakila.customer c ON p.customer_id = c.customer_id ORDER BY p.payment_id LIMIT 100"
     },
     {
@@ -2741,7 +2867,7 @@
           ]
         }
       },
-      "id": "eval_sakila_118",
+      "id": "eval_sakila_124",
       "sql": "SELECT c.name, ROUND(AVG(f.rental_rate), 2) FROM tenant_sakila.film f JOIN tenant_sakila.film_category fc ON f.film_id = fc.film_id JOIN tenant_sakila.category c ON fc.category_id = c.category_id GROUP BY c.name"
     },
     {
@@ -2762,7 +2888,7 @@
           ]
         }
       },
-      "id": "eval_sakila_119",
+      "id": "eval_sakila_125",
       "sql": "SELECT c.name, COUNT(*) AS cnt FROM tenant_sakila.category c JOIN tenant_sakila.film_category fc ON c.category_id = fc.category_id GROUP BY c.name ORDER BY cnt DESC, c.name LIMIT 1"
     },
     {
@@ -2783,8 +2909,1094 @@
           ]
         }
       },
-      "id": "eval_sakila_120",
+      "id": "eval_sakila_126",
       "sql": "SELECT COUNT(DISTINCT customer_id) FROM tenant_sakila.rental"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customer",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_127",
+      "sql": "SELECT first_name, last_name, email, create_date FROM tenant_sakila.customer WHERE activebool = true ORDER BY create_date DESC, customer_id ASC LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "country",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_128",
+      "sql": "SELECT c.country, COUNT(ci.city_id) AS city_count FROM tenant_sakila.country c JOIN tenant_sakila.city ci ON c.country_id = ci.country_id GROUP BY c.country_id, c.country ORDER BY city_count DESC, c.country ASC, c.country_id ASC"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customer",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_129",
+      "sql": "SELECT c.first_name, c.last_name, c.email, s.first_name AS manager_first_name, s.last_name AS manager_last_name FROM tenant_sakila.customer c JOIN tenant_sakila.store st ON c.store_id = st.store_id JOIN tenant_sakila.staff s ON st.manager_staff_id = s.staff_id WHERE c.activebool = true ORDER BY c.last_name, c.customer_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_130",
+      "sql": "SELECT date_trunc('month', r.rental_date) AS month, st.store_id, COUNT(DISTINCT r.rental_id) AS rental_count, SUM(p.amount) AS amount FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id = st.staff_id LEFT JOIN tenant_sakila.payment p ON p.rental_id = r.rental_id GROUP BY 1, 2 ORDER BY 1, 2"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_131",
+      "sql": "SELECT st.store_id, COUNT(*) AS rentals FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id = st.staff_id GROUP BY st.store_id ORDER BY st.store_id"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_132",
+      "sql": "SELECT date_trunc('month', r.rental_date) AS month, COUNT(*) AS rentals FROM tenant_sakila.rental r GROUP BY 1 ORDER BY 1"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sakila_133",
+      "sql": "SELECT st.store_id, COUNT(DISTINCT r.rental_id) AS rentals, COUNT(DISTINCT p.payment_id) AS payments FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id = st.staff_id JOIN tenant_sakila.payment p ON p.rental_id = r.rental_id GROUP BY st.store_id ORDER BY st.store_id"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "film",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_134",
+      "sql": "SELECT title, rating, release_year FROM tenant_sakila.film WHERE rating IN ('PG-13', 'R') ORDER BY title ASC, film_id ASC LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "country",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_135",
+      "sql": "SELECT country, last_update FROM tenant_sakila.country ORDER BY country ASC, country_id ASC LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "country",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_136",
+      "sql": "SELECT c.country, COUNT(ci.city_id) AS city_count FROM tenant_sakila.country c JOIN tenant_sakila.city ci ON c.country_id = ci.country_id GROUP BY c.country_id, c.country ORDER BY city_count DESC, c.country_id LIMIT 5;"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "film",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_137",
+      "sql": "SELECT f.title, COUNT(fa.actor_id) AS actor_count FROM tenant_sakila.film f JOIN tenant_sakila.film_actor fa ON f.film_id = fa.film_id GROUP BY f.film_id, f.title ORDER BY actor_count DESC, f.film_id LIMIT 10;"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "store",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_138",
+      "sql": "SELECT s.store_id, COUNT(c.customer_id) AS active_customer_count FROM tenant_sakila.store s JOIN tenant_sakila.customer c ON s.store_id = c.store_id WHERE c.activebool = true GROUP BY s.store_id ORDER BY active_customer_count DESC, s.store_id LIMIT 3;"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "film",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_139",
+      "sql": "SELECT title, rating, length FROM tenant_sakila.film WHERE rating = 'PG-13' AND length > 120 ORDER BY length DESC, film_id ASC LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "city",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_140",
+      "sql": "SELECT ci.city, co.country FROM tenant_sakila.city ci JOIN tenant_sakila.country co ON ci.country_id = co.country_id ORDER BY ci.city, ci.city_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "payment",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_141",
+      "sql": "SELECT cu.first_name AS customer_first_name, cu.last_name AS customer_last_name, st.first_name AS staff_first_name, st.last_name AS staff_last_name, p.amount, p.payment_date FROM tenant_sakila.payment p JOIN tenant_sakila.customer cu ON p.customer_id = cu.customer_id JOIN tenant_sakila.staff st ON p.staff_id = st.staff_id WHERE p.amount > 6.00 ORDER BY p.payment_date DESC, p.payment_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customer",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_142",
+      "sql": "SELECT c.first_name, c.last_name, ci.city, co.country FROM tenant_sakila.customer c JOIN tenant_sakila.address a ON c.address_id = a.address_id JOIN tenant_sakila.city ci ON a.city_id = ci.city_id JOIN tenant_sakila.country co ON ci.country_id = co.country_id WHERE c.activebool = true ORDER BY c.last_name, c.customer_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "actor",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_143",
+      "sql": "SELECT a.actor_id, a.first_name, a.last_name, f.title, cat.name FROM tenant_sakila.actor a JOIN tenant_sakila.film_actor fa ON a.actor_id = fa.actor_id JOIN tenant_sakila.film f ON fa.film_id = f.film_id JOIN tenant_sakila.film_category fc ON f.film_id = fc.film_id JOIN tenant_sakila.category cat ON fc.category_id = cat.category_id WHERE f.rating = 'PG-13' ORDER BY a.last_name, f.title, a.actor_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "category_translation",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_144",
+      "sql": "SELECT product_category_name, product_category_name_english FROM tenant_olist.category_translation ORDER BY product_category_name_english, product_category_name LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customers",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_145",
+      "sql": "SELECT DISTINCT customer_city, customer_state FROM tenant_olist.customers ORDER BY customer_state, customer_city LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "products",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_146",
+      "sql": "SELECT product_category_name, COUNT(*) AS product_count FROM tenant_olist.products GROUP BY product_category_name ORDER BY product_count DESC, product_category_name LIMIT 5"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customers",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_147",
+      "sql": "SELECT customer_state, COUNT(*) AS customer_count FROM tenant_olist.customers GROUP BY customer_state ORDER BY customer_count DESC, customer_state LIMIT 3"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_payments",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_148",
+      "sql": "SELECT payment_type, COUNT(*) AS payment_count FROM tenant_olist.order_payments GROUP BY payment_type ORDER BY payment_count DESC, payment_type LIMIT 4"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_149",
+      "sql": "SELECT order_id, customer_id, order_purchase_timestamp FROM tenant_olist.orders WHERE order_status = 'canceled' ORDER BY order_purchase_timestamp, order_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_payments",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_150",
+      "sql": "SELECT order_id, payment_type, payment_value FROM tenant_olist.order_payments WHERE payment_type = 'credit_card' AND payment_value > 500 ORDER BY payment_value, order_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_reviews",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_151",
+      "sql": "SELECT review_id, order_id, review_score, review_comment_title FROM tenant_olist.order_reviews WHERE review_score < 3 ORDER BY review_creation_date DESC, review_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_152",
+      "sql": "SELECT ct.product_category_name_english, COUNT(*) AS order_count FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id = c.customer_id JOIN tenant_olist.order_items oi ON o.order_id = oi.order_id JOIN tenant_olist.products p ON oi.product_id = p.product_id JOIN tenant_olist.category_translation ct ON p.product_category_name = ct.product_category_name WHERE c.customer_state = 'SP' AND o.order_status = 'delivered' GROUP BY ct.product_category_name_english ORDER BY order_count DESC, ct.product_category_name_english LIMIT 10"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_reviews",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_153",
+      "sql": "SELECT c.customer_city, c.customer_state, COUNT(*) AS low_score_count FROM tenant_olist.order_reviews orv JOIN tenant_olist.orders o ON orv.order_id = o.order_id JOIN tenant_olist.customers c ON o.customer_id = c.customer_id WHERE orv.review_score < 3 GROUP BY c.customer_city, c.customer_state ORDER BY low_score_count DESC, c.customer_city, c.customer_state LIMIT 10"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_154",
+      "sql": "SELECT o.order_id, oi.order_item_id, c.customer_city, ct.product_category_name_english, s.seller_city FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id JOIN tenant_olist.order_items oi ON o.order_id=oi.order_id JOIN tenant_olist.products p ON oi.product_id=p.product_id JOIN tenant_olist.category_translation ct ON p.product_category_name=ct.product_category_name JOIN tenant_olist.sellers s ON oi.seller_id=s.seller_id WHERE c.customer_state='SP' AND ct.product_category_name_english='bed_bath_table' AND s.seller_state='SP' ORDER BY o.order_id, oi.order_item_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_extended_155",
+      "sql": "SELECT c.customer_state, c.customer_city, COUNT(*) AS canceled_order_count FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id = c.customer_id JOIN tenant_olist.order_items oi ON o.order_id = oi.order_id JOIN tenant_olist.sellers s ON oi.seller_id = s.seller_id WHERE o.order_status = 'canceled' AND c.customer_city = s.seller_city GROUP BY c.customer_state, c.customer_city ORDER BY canceled_order_count DESC, c.customer_state LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "ranked",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_156",
+      "sql": "WITH ranked AS (SELECT c.name AS category_name, f.title, f.length, ROW_NUMBER() OVER (PARTITION BY c.category_id ORDER BY f.length DESC, f.film_id) AS rn FROM tenant_sakila.category c JOIN tenant_sakila.film_category fc ON c.category_id=fc.category_id JOIN tenant_sakila.film f ON fc.film_id=f.film_id) SELECT category_name, title, length FROM ranked WHERE rn<=3 ORDER BY category_name, length DESC, title"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "category",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_157",
+      "sql": "SELECT c.name, COUNT(*) AS film_count FROM tenant_sakila.category c JOIN tenant_sakila.film_category fc ON c.category_id=fc.category_id GROUP BY c.name HAVING COUNT(*)>60 ORDER BY film_count DESC, c.name"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customer_films",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_158",
+      "sql": "WITH customer_films AS (SELECT r.customer_id, COUNT(DISTINCT i.film_id) AS film_count FROM tenant_sakila.rental r JOIN tenant_sakila.inventory i ON r.inventory_id=i.inventory_id GROUP BY r.customer_id) SELECT c.first_name, c.last_name, cf.film_count FROM customer_films cf JOIN tenant_sakila.customer c ON cf.customer_id=c.customer_id ORDER BY cf.film_count DESC, c.customer_id LIMIT 5"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_159",
+      "sql": "SELECT to_char(r.rental_date,'YYYY-MM') AS month, COUNT(*) AS rental_count FROM tenant_sakila.rental r WHERE r.rental_date >= DATE '2005-01-01' AND r.rental_date < DATE '2006-01-01' GROUP BY 1 ORDER BY 1"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_160",
+      "sql": "SELECT ci.city, COUNT(*) FILTER (WHERE r.return_date IS NULL) AS open_rentals FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id=st.staff_id JOIN tenant_sakila.address a ON st.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city ORDER BY open_rentals DESC, ci.city"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": null
+        }
+      },
+      "id": "eval_sql_structural_161",
+      "sql": "SELECT first_name, last_name, '演员' AS source FROM tenant_sakila.actor UNION ALL SELECT first_name, last_name, '员工' FROM tenant_sakila.staff ORDER BY first_name, last_name, source"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "daily",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_162",
+      "sql": "WITH daily AS (SELECT DATE(payment_date) AS day, SUM(amount) AS day_total FROM tenant_sakila.payment GROUP BY 1) SELECT day, day_total, SUM(day_total) OVER (ORDER BY day) AS running_total FROM daily ORDER BY day"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "staff_totals",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_163",
+      "sql": "WITH staff_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment p JOIN tenant_sakila.staff s ON p.staff_id=s.staff_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city) SELECT city, total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct FROM staff_totals ORDER BY total DESC, city"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "customer",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_164",
+      "sql": "SELECT COUNT(*) AS customer_count FROM tenant_sakila.customer c WHERE NOT EXISTS (SELECT 1 FROM tenant_sakila.rental r JOIN tenant_sakila.inventory i ON r.inventory_id=i.inventory_id JOIN tenant_sakila.film_category fc ON i.film_id=fc.film_id JOIN tenant_sakila.category cat ON fc.category_id=cat.category_id WHERE r.customer_id=c.customer_id AND cat.name='Sports')"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "actor",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_165",
+      "sql": "SELECT a1.last_name, a1.first_name || ' ' || a1.last_name AS actor_1, a2.first_name || ' ' || a2.last_name AS actor_2 FROM tenant_sakila.actor a1 JOIN tenant_sakila.actor a2 ON a1.last_name=a2.last_name AND a1.actor_id<a2.actor_id ORDER BY a1.last_name, a1.actor_id, a2.actor_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "ranked",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_166",
+      "sql": "WITH cat_stock AS (SELECT i.store_id, c.name AS category_name, COUNT(*) AS copies FROM tenant_sakila.inventory i JOIN tenant_sakila.film_category fc ON i.film_id=fc.film_id JOIN tenant_sakila.category c ON fc.category_id=c.category_id GROUP BY i.store_id, c.category_id, c.name), ranked AS (SELECT store_id, category_name, copies, ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY copies DESC, category_name) AS rn FROM cat_stock) SELECT store_id, category_name, copies FROM ranked WHERE rn<=3 ORDER BY store_id, copies DESC, category_name"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "film_rentals",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_167",
+      "sql": "WITH film_rentals AS (SELECT f.film_id, f.title, COUNT(r.rental_id) AS rental_count FROM tenant_sakila.film f LEFT JOIN tenant_sakila.inventory i ON f.film_id=i.film_id LEFT JOIN tenant_sakila.rental r ON i.inventory_id=r.inventory_id GROUP BY f.film_id, f.title) SELECT title, rental_count FROM film_rentals WHERE rental_count > (SELECT AVG(rental_count) FROM film_rentals) ORDER BY rental_count DESC, title, film_id LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "ranked",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_168",
+      "sql": "WITH city_counts AS (SELECT customer_state, customer_city, COUNT(*) AS customer_count FROM tenant_olist.customers GROUP BY customer_state, customer_city), ranked AS (SELECT customer_state, customer_city, customer_count, ROW_NUMBER() OVER (PARTITION BY customer_state ORDER BY customer_count DESC, customer_city) AS rn FROM city_counts) SELECT customer_state, customer_city, customer_count FROM ranked WHERE rn<=3 ORDER BY customer_state, customer_count DESC, customer_city"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_169",
+      "sql": "SELECT c.customer_state, COUNT(*) AS order_count FROM tenant_olist.orders o JOIN tenant_olist.customers c ON o.customer_id=c.customer_id GROUP BY c.customer_state HAVING COUNT(*)>5000 ORDER BY order_count DESC, c.customer_state"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "orders",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_170",
+      "sql": "SELECT to_char(o.order_purchase_timestamp,'YYYY-MM') AS month, COUNT(*) AS order_count FROM tenant_olist.orders o WHERE o.order_purchase_timestamp >= DATE '2017-01-01' AND o.order_purchase_timestamp < DATE '2018-01-01' GROUP BY 1 ORDER BY 1"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_items",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_171",
+      "sql": "SELECT ct.product_category_name_english AS category, COUNT(*) AS item_count, ROUND(AVG(oi.price),2) AS avg_price FROM tenant_olist.order_items oi JOIN tenant_olist.products p ON oi.product_id=p.product_id JOIN tenant_olist.category_translation ct ON p.product_category_name=ct.product_category_name GROUP BY ct.product_category_name_english ORDER BY item_count DESC, category LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": null
+        }
+      },
+      "id": "eval_sql_structural_172",
+      "sql": "SELECT city FROM (SELECT customer_city AS city FROM tenant_olist.customers UNION SELECT seller_city FROM tenant_olist.sellers) t ORDER BY city, LENGTH(city) LIMIT 100"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_reviews",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_173",
+      "sql": "SELECT review_score, COUNT(*) AS review_count, COUNT(*) FILTER (WHERE review_comment_title IS NULL OR TRIM(review_comment_title) = '') AS no_title_count FROM tenant_olist.order_reviews GROUP BY review_score ORDER BY review_score"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "monthly",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_174",
+      "sql": "WITH monthly AS (SELECT to_char(order_purchase_timestamp,'YYYY-MM') AS month, COUNT(*) AS order_count FROM tenant_olist.orders GROUP BY 1) SELECT month, order_count, SUM(order_count) OVER (ORDER BY month) AS cumulative_orders, ROUND(100.0*order_count/SUM(order_count) OVER (),2) AS pct FROM monthly ORDER BY month"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "order_items",
+            "tenant_olist"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_175",
+      "sql": "SELECT c.customer_state, COUNT(DISTINCT oi.order_id) AS order_count FROM tenant_olist.order_items oi JOIN tenant_olist.orders o ON oi.order_id=o.order_id JOIN tenant_olist.customers c ON o.customer_id=c.customer_id JOIN tenant_olist.sellers s ON oi.seller_id=s.seller_id WHERE c.customer_state=s.seller_state GROUP BY c.customer_state ORDER BY order_count DESC, c.customer_state"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "rental",
+            "tenant_sakila"
+          ]
+        }
+      },
+      "id": "eval_sql_structural_176",
+      "sql": "SELECT ci.city, COUNT(*) FILTER (WHERE r.return_date IS NULL) AS open_rentals FROM tenant_sakila.rental r JOIN tenant_sakila.staff st ON r.staff_id=st.staff_id JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city ORDER BY open_rentals DESC, ci.city"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "store_totals",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_177",
+      "sql": "WITH store_totals AS (SELECT ci.city, SUM(p.amount) AS total FROM tenant_sakila.payment p JOIN tenant_sakila.staff st ON p.staff_id=st.staff_id JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id GROUP BY ci.city) SELECT city, total, ROUND(100.0*total/SUM(total) OVER (),2) AS pct FROM store_totals ORDER BY total DESC, city"
+    },
+    {
+      "allowed_schemas": null,
+      "expect": {
+        "check": {
+          "passed": true,
+          "reason": null
+        },
+        "check_reserved_tables": {
+          "passed": true,
+          "reason": null
+        },
+        "main_table_ref": {
+          "ref": [
+            "ranked",
+            null
+          ]
+        }
+      },
+      "id": "eval_sql_structural_178",
+      "sql": "WITH cat_revenue AS (SELECT s.store_id, ci.city AS store_city, c.name AS category_name, SUM(p.amount) AS revenue FROM tenant_sakila.payment p JOIN tenant_sakila.rental r ON p.rental_id=r.rental_id JOIN tenant_sakila.staff st ON p.staff_id=st.staff_id JOIN tenant_sakila.store s ON st.store_id=s.store_id JOIN tenant_sakila.address a ON s.address_id=a.address_id JOIN tenant_sakila.city ci ON a.city_id=ci.city_id JOIN tenant_sakila.inventory i ON r.inventory_id=i.inventory_id JOIN tenant_sakila.film_category fc ON i.film_id=fc.film_id JOIN tenant_sakila.category c ON fc.category_id=c.category_id GROUP BY s.store_id, ci.city, c.category_id, c.name), ranked AS (SELECT store_city, category_name, revenue, ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY revenue DESC, category_name) AS rn FROM cat_revenue) SELECT store_city, category_name, revenue FROM ranked WHERE rn<=3 ORDER BY store_city, revenue DESC, category_name"
     }
   ],
   "depth_cases": [

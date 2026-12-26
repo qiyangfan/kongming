@@ -21,5 +21,5 @@ def test_baseline_replay_zero_mismatch() -> None:
 def test_baseline_has_expected_sections() -> None:
     data = load_fixtures(FIXTURE)
     assert data["schema_version"] == 1
-    assert len(data.get("cases", [])) >= 40  # sqlfw/datascope 测试 + evals gold 汇入
+    assert len(data.get("cases", [])) >= 179  # 钉当前实际用例数,防冻结基线被悄悄裁剪
     assert len(data.get("depth_cases", [])) >= 2  # 深嵌套受控行为钉样

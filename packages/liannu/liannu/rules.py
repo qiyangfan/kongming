@@ -9,6 +9,8 @@ from sqlglot import exp
 
 # 允许的读语句类型(SELECT 系);任何写/DDL/事务控制一律 BLOCK。
 # 这里保留 sqlglot 类元组:消费方内置权威路径用 isinstance 判定 sqlglot AST。
+# 注意:该集合与原生核心 src/model.rs 的 RootKind(Select/Union/Subquery/Blocked)
+# 是同一口径的两处表达,增删根类型时必须两处同步(测试见 test_root_kind_parity)。
 READONLY_ROOTS = (exp.Select, exp.Union, exp.Subquery)
 
 # 控制面保留表(前缀 + 精确名双形态;按未加引号即折叠小写的 PG 语义,一律小写比对)。

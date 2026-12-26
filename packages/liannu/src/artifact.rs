@@ -32,23 +32,49 @@ pub struct ParsedArtifact {
 }
 
 impl ParsedArtifact {
+    /// 统一构造:parse 的四条返回路径(括号超限/解析失败/AST 超限/成功)都经此收敛。
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        sql: &str,
+        dialect: &str,
+        max_depth: i64,
+        consts: Arc<RulesConsts>,
+        depth_exceeded: bool,
+        depth_reason: Option<String>,
+        parse_error: Option<String>,
+        statements: Option<Vec<Statement>>,
+        has_empty_segment: bool,
+    ) -> Self {
+        Self {
+            sql: sql.to_string(),
+            dialect: dialect.to_string(),
+            max_depth,
+            depth_exceeded,
+            depth_reason,
+            parse_error,
+            statements,
+            has_empty_segment,
+            consts,
+        }
+    }
+
     /// 单遍解析入口:深度预扫描 → sqlparser 一次解析 → AST 深度兜底。
     pub fn parse(sql: &str, dialect: &str, max_depth: i64, consts: Arc<RulesConsts>) -> Self {
         let paren_depth = max_paren_depth(sql);
         if paren_depth as i64 > max_depth {
-            return Self {
-                sql: sql.to_string(),
-                dialect: dialect.to_string(),
+            return Self::new(
+                sql,
+                dialect,
                 max_depth,
-                depth_exceeded: true,
-                depth_reason: Some(format!(
+                consts,
+                true,
+                Some(format!(
                     "DEPTH_EXCEEDED: paren nesting depth {paren_depth} > max_depth {max_depth}"
                 )),
-                parse_error: None,
-                statements: None,
-                has_empty_segment: false,
-                consts,
-            };
+                None,
+                None,
+                false,
+            );
         }
 
         let parsed = Parser::parse_sql(&PostgreSqlDialect {}, sql);
@@ -64,53 +90,53 @@ impl ParsedArtifact {
                 }
                 // 解析器自身递归上限:深嵌套受控拒绝契约(内置对应 RecursionError 兜底形态)
                 let recursion = text.contains("recursion limit");
-                return Self {
-                    sql: sql.to_string(),
-                    dialect: dialect.to_string(),
+                return Self::new(
+                    sql,
+                    dialect,
                     max_depth,
-                    depth_exceeded: recursion,
-                    depth_reason: recursion.then(|| {
+                    consts,
+                    recursion,
+                    recursion.then(|| {
                         "DEPTH_EXCEEDED: parse recursion limit exceeded (parser deep nesting)"
                             .to_string()
                     }),
-                    parse_error: if recursion { None } else { Some(text) },
-                    statements: None,
-                    has_empty_segment: false,
-                    consts,
-                };
+                    if recursion { None } else { Some(text) },
+                    None,
+                    false,
+                );
             }
         };
 
         // AST 深度兜底:预扫描只看括号,括号外深链(算子链/函数嵌套)在此受控拒绝
         let ast_depth = statements.iter().map(ast_max_depth).max().unwrap_or(0);
         if ast_depth as i64 > max_depth {
-            return Self {
-                sql: sql.to_string(),
-                dialect: dialect.to_string(),
+            return Self::new(
+                sql,
+                dialect,
                 max_depth,
-                depth_exceeded: true,
-                depth_reason: Some(format!(
+                consts,
+                true,
+                Some(format!(
                     "DEPTH_EXCEEDED: AST nesting depth {ast_depth} > max_depth {max_depth}"
                 )),
-                parse_error: None,
-                statements: None,
-                has_empty_segment: false,
-                consts,
-            };
+                None,
+                None,
+                false,
+            );
         }
 
         let empty_segment = has_internal_empty_segment(sql);
-        Self {
-            sql: sql.to_string(),
-            dialect: dialect.to_string(),
+        Self::new(
+            sql,
+            dialect,
             max_depth,
-            depth_exceeded: false,
-            depth_reason: None,
-            parse_error: None,
-            statements: Some(statements),
-            has_empty_segment: empty_segment,
             consts,
-        }
+            false,
+            None,
+            None,
+            Some(statements),
+            empty_segment,
+        )
     }
 
     /// 首语句(空语句形态为 None,与内置 first_statement 语义对齐)。

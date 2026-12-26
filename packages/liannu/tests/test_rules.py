@@ -159,6 +159,21 @@ def test_firewall_block_cases() -> None:
         assert v.reason is not None and v.reason.startswith(reason), f"{sql!r} 原因 {v.reason}"
 
 
+def test_root_kind_parity() -> None:
+    """Python READONLY_ROOTS 与原生 RootKind 口径钉样:三根放行,
+    Except/Intersect/Minus 一律 Blocked,防两处表达漂移。"""
+    for sql in ("SELECT 1", "SELECT 1 UNION SELECT 2", "SELECT * FROM (SELECT 1) t"):
+        v = parse(sql).check_firewall()
+        assert v.passed, f"{sql!r} 应放行(根类型白名单),实际 {v!r}"
+    for op, name in (("EXCEPT", "Except"), ("INTERSECT", "Intersect"), ("MINUS", "Except")):
+        sql = f"SELECT 1 {op} SELECT 2"
+        v = parse(sql).check_firewall()
+        assert not v.passed, f"{sql!r} 应拦截(非只读根),实际 {v!r}"
+        assert v.reason is not None and v.reason == f"BLOCKED_ROOT: {name}", (
+            f"{sql!r} 原因 {v.reason}"
+        )
+
+
 def test_forbidden_functions() -> None:
     for sql in (
         "SELECT pg_read_file('/etc/passwd')",
