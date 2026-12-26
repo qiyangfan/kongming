@@ -17,7 +17,7 @@ python-source = "."
 
 [dependency-groups]
 dev = [
-  "mypy>=2.3.1",
+  "mypy>=2.5.0",
   "pytest>=8.3",
   "pytest-cov>=7.0",
   "ruff>=0.9",
