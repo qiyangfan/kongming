@@ -12,7 +12,7 @@ import hmac
 import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -428,72 +428,74 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     _self_check_and_configure_sqlguard()
     async with get_sessionmaker()() as session:
         await _startup(session)
-    # 全部后台循环任务统一注册,启停共用一份清单(收割防 pending 残留)
-    loops: list[asyncio.Task[None]] = [
-        asyncio.create_task(_daily_archive_loop()),
-        asyncio.create_task(_attachment_cleanup_loop()),
-        asyncio.create_task(_doc_import_cleanup_loop()),
-    ]
-    doc_import_workers = (
-        [
-            asyncio.create_task(_doc_import_worker())
-            for _ in range(get_settings().doc_import_concurrency)
-        ]
-        if get_settings().doc_import_enabled
-        else []
-    )
-    loops.extend(doc_import_workers)
-    # 实体抽取转后台:上传/导入只登记作业,worker 逐份补齐;未配置抽取不建循环
-    from kongming.rag.entity_extract import build_doc_entity_extractor
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(dispose_read_engines)
+        control_runtime = get_control_runtime()
+        stack.push_async_callback(control_runtime.stop)
+        stack.push_async_callback(stop_trigger_scheduler)
+        start_trigger_scheduler()  # cron 调度循环(30s tick,单进程形态)
+        control_runtime.start()  # 控制面缺席不阻塞:仅启动后台循环
 
-    # 多 worker 并行领取(SKIP LOCKED 保证不重复领取);并发上限见 doc_entity_workers
-    entity_workers = (
-        [
-            asyncio.create_task(_doc_entity_worker())
-            for _ in range(get_settings().doc_entity_workers)
-        ]
-        if build_doc_entity_extractor() is not None
-        else []
-    )
-    loops.extend(entity_workers)
-    # 看门狗开关关闭则不创建循环(停用即回到既有收口链行为)
-    if get_settings().watchdog_enabled:
-        loops.append(asyncio.create_task(_task_watchdog_loop()))
-    start_trigger_scheduler()  # cron 调度循环(30s tick,单进程形态)
-    control_runtime = get_control_runtime()
-    control_runtime.start()  # 控制面缺席不阻塞:仅启动后台循环
+        loops: list[asyncio.Task[None]] = []
 
-    # 语音侧系统取消端口注入(voice→chat 经窄签名反转;语义=用户显式取消)
-    async def _voice_cancel(user_id: str, trace_id: str) -> None:
-        from kongming.chat.dependencies import get_agent_client, get_turns_registry
-        from kongming.chat.inflight import TurnCanceller
-        from kongming.chat.repository import ChatRepository
-        from kongming.db import get_sessionmaker
+        async def _stop_loops() -> None:
+            """取消并收割 lifespan 创建的后台循环。"""
+            for task in loops:
+                task.cancel()
+            await asyncio.gather(*loops, return_exceptions=True)
 
-        async with get_sessionmaker()() as session:
-            canceller = TurnCanceller(
-                agent=get_agent_client(), turns=get_turns_registry(), repo=ChatRepository(session)
+        stack.push_async_callback(_stop_loops)
+        # 全部后台循环任务统一注册,启停共用一份清单(收割防 pending 残留)
+        loops.append(asyncio.create_task(_daily_archive_loop()))
+        loops.append(asyncio.create_task(_attachment_cleanup_loop()))
+        loops.append(asyncio.create_task(_doc_import_cleanup_loop()))
+        if get_settings().doc_import_enabled:
+            loops.extend(
+                asyncio.create_task(_doc_import_worker())
+                for _ in range(get_settings().doc_import_concurrency)
             )
-            await canceller.cancel(user_id=user_id, trace_id=trace_id)
+        # 实体抽取转后台:上传/导入只登记作业,worker 逐份补齐;未配置抽取不建循环
+        from kongming.rag.entity_extract import build_doc_entity_extractor
 
-    install_turn_canceler(_voice_cancel)
-    # /mcp 入站走 SDK 会话管理器生命周期(挂载态内建 lifespan 失效,宿主
-    # MUST enter session_manager.run,SDK 迁移指南明文);每次 lifespan
-    # 重建入站链——manager 禁止重复 run
-    mcp_sm_cm = _mcp_inbound_proxy.rebuild().run()
-    await mcp_sm_cm.__aenter__()
-    try:
+        # 多 worker 并行领取(SKIP LOCKED 保证不重复领取);并发上限见 doc_entity_workers
+        if build_doc_entity_extractor() is not None:
+            loops.extend(
+                asyncio.create_task(_doc_entity_worker())
+                for _ in range(get_settings().doc_entity_workers)
+            )
+        # 看门狗开关关闭则不创建循环(停用即回到既有收口链行为)
+        if get_settings().watchdog_enabled:
+            loops.append(asyncio.create_task(_task_watchdog_loop()))
+
+        # 语音侧系统取消端口注入(voice→chat 经窄签名反转;语义=用户显式取消)
+        async def _voice_cancel(user_id: str, trace_id: str) -> None:
+            from kongming.chat.dependencies import get_agent_client, get_turns_registry
+            from kongming.chat.inflight import TurnCanceller
+            from kongming.chat.repository import ChatRepository
+            from kongming.db import get_sessionmaker
+
+            async with get_sessionmaker()() as session:
+                canceller = TurnCanceller(
+                    agent=get_agent_client(),
+                    turns=get_turns_registry(),
+                    repo=ChatRepository(session),
+                )
+                await canceller.cancel(user_id=user_id, trace_id=trace_id)
+
+        install_turn_canceler(_voice_cancel)
+        # /mcp 入站走 SDK 会话管理器生命周期(挂载态内建 lifespan 失效,宿主
+        # MUST enter session_manager.run,SDK 迁移指南明文);每次 lifespan
+        # 重建入站链——manager 禁止重复 run
+        mcp_sm_cm = _mcp_inbound_proxy.rebuild().run()
+        await mcp_sm_cm.__aenter__()
+
+        async def _exit_mcp() -> None:
+            """结束 MCP 会话,避免其清理异常遮住主生命周期退出。"""
+            with contextlib.suppress(BaseException):
+                await mcp_sm_cm.__aexit__(None, None, None)
+
+        stack.push_async_callback(_exit_mcp)
         yield
-    finally:
-        with contextlib.suppress(BaseException):
-            await mcp_sm_cm.__aexit__(None, None, None)
-        for task in loops:
-            task.cancel()
-        # 收割防 pending 残留(看门狗在内,统一清单不再两处维护)
-        await asyncio.gather(*loops, return_exceptions=True)
-        await stop_trigger_scheduler()
-        await control_runtime.stop()
-        await dispose_read_engines()
 
 
 setup_logging(level=get_settings().log_level, json_logs=get_settings().environment == "prod")

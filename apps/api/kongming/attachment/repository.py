@@ -12,7 +12,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from kongming import tenant
 from kongming.attachment.models import EXT_BY_MIME
+from kongming.attachment.ports import AttachmentTenantResolver
 from kongming.uuid7 import uuid7
 
 ATTACH_DIR = Path("var/attachments")
@@ -20,6 +22,22 @@ ATTACH_DIR = Path("var/attachments")
 
 def _path(att_id: str, mime: str) -> Path:
     return ATTACH_DIR / f"{att_id}.{EXT_BY_MIME.get(mime, 'bin')}"
+
+
+class SqlAttachmentTenantResolver(AttachmentTenantResolver):
+    """通过租户单源查询附件的租户归属。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def resolve_tenant_id(self, *, user_id: str, tenant_key: str | None) -> str | None:
+        """解析显式或默认租户,保持上传端点的既有选择顺序。"""
+        pair = await tenant.resolve_tenant(self._session, user_id=user_id, tenant_key=tenant_key)
+        return None if pair is None else pair[0]
+
+    async def bound_tenant_id(self, *, user_id: str, tenant_key: str) -> str | None:
+        """返回用户绑定且处于启用状态的指定租户。"""
+        return await tenant.bound_tenant_id(self._session, user_id=user_id, tenant_key=tenant_key)
 
 
 class SqlAttachmentRepo:

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from kongming_agent import task_prompts as tp
-from kongming_agent.apiclient import ApiClient
+from kongming_agent.apiclient import ApiClient, CheckpointReadError
 from kongming_agent.graph.checkpoints import thread_id_for_task
 from kongming_agent.graph.state import (
     DEFAULT_DATASOURCE_KEY,
@@ -112,6 +112,10 @@ class TaskOrchestrator:
     async def run(self) -> dict[str, object]:
         try:
             return await self._run_inner()
+        except CheckpointReadError as e:
+            log.warning("任务检查点读取失败: %s", e)
+            await self._finish("FAILED", f"任务检查点读取失败: {e}")
+            return {"final_status": "FAILED", "error": str(e)}
         except LlmError as e:
             log.warning("任务编排 LLM 异常: %s", e)
             await self._finish("FAILED", f"任务编排 LLM 异常: {e}")

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.attachment import service
+from kongming.attachment.repository import SqlAttachmentRepo, SqlAttachmentTenantResolver
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.db import get_session
@@ -44,7 +45,9 @@ async def upload_attachment(
     read: Callable[[int], Awaitable[bytes]] = file.read
     try:
         saved = await service.upload_attachment(
-            session,
+            repo=SqlAttachmentRepo(session),
+            tenants=SqlAttachmentTenantResolver(session),
+            uow=session,
             read=read,
             filename=file.filename,
             user_id=user.user_id,
@@ -82,7 +85,12 @@ async def read_attachment_content(
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     try:
         mime, data = await service.read_attachment_content(
-            session, att_id=att_id, user_id=user_id, tenant_key=tenant_key
+            repo=SqlAttachmentRepo(session),
+            tenants=SqlAttachmentTenantResolver(session),
+            uow=session,
+            att_id=att_id,
+            user_id=user_id,
+            tenant_key=tenant_key,
         )
     except service.AttachmentNotFound:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None

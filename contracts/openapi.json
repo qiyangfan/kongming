@@ -12036,8 +12036,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": true
+                    "$ref": "#/components/schemas/VersionMetaOut"
                   },
                   "title": "Response List Versions Reports  Report Id  Versions Get"
                 }

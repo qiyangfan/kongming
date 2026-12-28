@@ -1,7 +1,7 @@
 """LangGraph 检查点经 api 内部端点读写,agent 不直连数据库;控制面只存
 不透明数据,序列化由 agent 负责。
 
-写入失败继续执行但不保留图级快照;读取失败或无记录返回 `None`,由调用方重跑步骤。"""
+写入失败继续执行但不保留图级快照;仅无记录返回 `None`,检查点读取失败会使任务失败,避免重跑步骤。"""
 
 import base64
 import contextvars
@@ -18,6 +18,7 @@ from langgraph.checkpoint.base import (
 from langgraph.types import RunnableConfig  # type: ignore[attr-defined]
 
 from kongming_agent import deps
+from kongming_agent.apiclient import CheckpointReadError
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +57,13 @@ def _ctx() -> dict[str, str]:
 
 
 class InternalCheckpointSaver(BaseCheckpointSaver):  # type: ignore[type-arg]
-    """控制面回调检查点保存器(异步协议;幂等/降级语义见模块 docstring)。"""
+    """控制面回调检查点保存器;写入可降级,读取失败必须停止任务恢复。"""
 
     def _mark_degraded(self, op: str, err: object) -> None:
         ctx = CHECKPOINT_CONTEXT.get()
         if isinstance(ctx, dict):
             ctx["degraded"] = "1"
-        log.warning("检查点%s失败(降级): %s", op, err)
+        log.warning("检查点%s失败: %s", op, err)
 
     async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         cfg = config.get("configurable") or {}
@@ -71,17 +72,17 @@ class InternalCheckpointSaver(BaseCheckpointSaver):  # type: ignore[type-arg]
         if not thread_id:
             return None
         ctx = _ctx()
-        latest = await deps.get_api().graph_checkpoint_latest(
-            tenant_key=ctx["tenant_key"], thread_id=thread_id, checkpoint_ns=ns
-        )
-        if latest is None:
-            return None  # 缺席/失败同形:回退整步重跑(降级不谎称)
         try:
+            latest = await deps.get_api().graph_checkpoint_latest(
+                tenant_key=ctx["tenant_key"], thread_id=thread_id, checkpoint_ns=ns
+            )
+            if latest is None:
+                return None
             checkpoint, metadata, cp_id = self._decode_tuple(latest)
             writes = await self._load_writes(ctx["tenant_key"], thread_id, ns, cp_id)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             self._mark_degraded("读取", e)
-            return None
+            raise CheckpointReadError("检查点读取或解码失败,任务未恢复") from e
         tup_config: RunnableConfig = {
             "configurable": {"thread_id": thread_id, "checkpoint_ns": ns, "checkpoint_id": cp_id}
         }
@@ -107,7 +108,7 @@ class InternalCheckpointSaver(BaseCheckpointSaver):  # type: ignore[type-arg]
     async def _load_writes(
         self, tenant_key: str, thread_id: str, ns: str, cp_id: str
     ) -> list[tuple[str, str, Any]]:
-        """拉取检查点待写通道并解包(失败由调用方按降级处理)。"""
+        """拉取检查点待写通道并解包;读取或解包失败由调用方停止恢复。"""
         rows = await deps.get_api().graph_checkpoint_writes(
             tenant_key=tenant_key,
             thread_id=thread_id,
@@ -115,7 +116,7 @@ class InternalCheckpointSaver(BaseCheckpointSaver):  # type: ignore[type-arg]
             checkpoint_id=cp_id,
         )
         writes: list[tuple[str, str, Any]] = []
-        for r in rows or []:
+        for r in rows:
             channel, value = self.serde.loads_typed(  # pyright: ignore[reportUnknownMemberType]
                 (str(r["payload_type"]), base64.b64decode(str(r["payload_b64"])))
             )

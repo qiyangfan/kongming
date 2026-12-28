@@ -34,8 +34,8 @@ from kongming.auth.ports import (
     UnitOfWork,
 )
 from kongming.config import Settings
-from kongming.db import uuid7
 from kongming.tenant import DEFAULT_TENANT_KEY
+from kongming.uuid7 import uuid7
 
 DEFAULT_ROLE_KEY = "DEVELOPER"  # 联邦自动建号的默认角色(rbac spec)
 

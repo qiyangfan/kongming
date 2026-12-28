@@ -2,9 +2,9 @@
 
 纪律:
 - 全部请求携带 X-Internal-Token;agent 不持有任何数据库凭证;
-- HTTP 层错误(403/404/5xx/超时/断连)一律收敛为领域结果,不裸抛——
-  execute 收敛为 verdict=ERROR(供 selfheal 喂回),meta 内省收敛为 None
-  (retrieve 降级空提示,nl2sql-agent spec「Schema 智能选取」)。
+- 回调按各自领域收敛错误;SQL 执行失败返回 verdict=ERROR,meta 内省失败返回 None
+  (retrieve 降级空提示,nl2sql-agent spec「Schema 智能选取」);
+- 检查点读取仅将 404 视为缺席,其他故障抛出 CheckpointReadError 以阻止任务重跑。
 """
 
 import json
@@ -56,6 +56,10 @@ INT_TASK_STEP_SUSPENDED = "/internal/task/step-suspended"
 INT_TOOL_RESOLVE_CONFIRM = "/internal/tool/resolve-confirm"
 INT_REPORT_PROGRESS = "/internal/report/progress"
 INT_ATTACHMENT_CONTENT = "/internal/attachment/{att_id}/content"
+
+
+class CheckpointReadError(RuntimeError):
+    """检查点读取失败时阻止恢复流程重新执行步骤。"""
 
 
 @dataclass(frozen=True)
@@ -263,7 +267,7 @@ class _ApiBase:
             return None
 
     async def _get_retryable(self, path: str, params: dict[str, str]) -> httpx.Response:
-        """控制面 GET(附件取用;同 _post 的连接层分层重试口径)。"""
+        """控制面只读 GET;连接层重试口径同 _post。"""
         return await call_with_retry(
             partial(self._get_once, path, params),
             max_attempts=CALLBACK_MAX_ATTEMPTS,
@@ -317,22 +321,29 @@ class _CheckpointApi(_ApiBase):
     async def graph_checkpoint_latest(
         self, *, tenant_key: str, thread_id: str, checkpoint_ns: str
     ) -> dict[str, object] | None:
-        """取线程最新快照;404(缺席)与其他失败同形 None(回退整步重跑)。"""
+        """取线程最新快照;仅 404 表示缺席,其他失败抛 CheckpointReadError。"""
 
-        resp = await self._send_get(
-            INT_TASK_GRAPH_CHECKPOINT_LATEST,
-            params={
-                "tenant_key": tenant_key,
-                "thread_id": thread_id,
-                "checkpoint_ns": checkpoint_ns,
-            },
-            label="检查点读取",
-        )
-        if resp is None or resp.status_code != 200:
+        try:
+            resp = await self._get_retryable(
+                INT_TASK_GRAPH_CHECKPOINT_LATEST,
+                params={
+                    "tenant_key": tenant_key,
+                    "thread_id": thread_id,
+                    "checkpoint_ns": checkpoint_ns,
+                },
+            )
+        except httpx.HTTPError as e:
+            raise CheckpointReadError("检查点读取回调失败") from e
+        if resp.status_code == 404:
             return None
-        data = _json_of(resp)
+        if resp.status_code != 200:
+            raise CheckpointReadError(f"检查点读取返回 HTTP {resp.status_code}")
+        try:
+            data = _json_of(resp)
+        except ValueError as e:
+            raise CheckpointReadError("检查点读取响应不是有效 JSON") from e
         if data is None:
-            return None
+            raise CheckpointReadError("检查点读取响应不是 JSON 对象")
         return {
             "checkpoint_id": data.get("checkpoint_id"),
             "payload_type": data.get("payload_type"),
@@ -341,34 +352,40 @@ class _CheckpointApi(_ApiBase):
 
     async def graph_checkpoint_writes(
         self, *, tenant_key: str, thread_id: str, checkpoint_ns: str, checkpoint_id: str
-    ) -> list[dict[str, object]] | None:
+    ) -> list[dict[str, object]]:
 
-        resp = await self._send_get(
-            INT_TASK_GRAPH_CHECKPOINT_WRITES,
-            params={
-                "tenant_key": tenant_key,
-                "thread_id": thread_id,
-                "checkpoint_ns": checkpoint_ns,
-                "checkpoint_id": checkpoint_id,
-            },
-            label="检查点写入行读取",
-        )
-        if resp is None or resp.status_code != 200:
-            return None
-        data = _json_of(resp)
-        if data is None:
-            return None
+        try:
+            resp = await self._get_retryable(
+                INT_TASK_GRAPH_CHECKPOINT_WRITES,
+                params={
+                    "tenant_key": tenant_key,
+                    "thread_id": thread_id,
+                    "checkpoint_ns": checkpoint_ns,
+                    "checkpoint_id": checkpoint_id,
+                },
+            )
+        except httpx.HTTPError as e:
+            raise CheckpointReadError("检查点待写入读取回调失败") from e
+        if resp.status_code != 200:
+            raise CheckpointReadError(f"检查点待写入读取返回 HTTP {resp.status_code}")
+        try:
+            data = _json_of(resp)
+        except ValueError as e:
+            raise CheckpointReadError("检查点待写入响应不是有效 JSON") from e
+        if data is None or not isinstance(data.get("writes"), list):
+            raise CheckpointReadError("检查点待写入响应缺少 writes 列表")
         out: list[dict[str, object]] = []
-        for r in cast("list[object]", data.get("writes") or []):
-            if isinstance(r, dict):
-                row = cast("dict[str, object]", r)
-                out.append(
-                    {
-                        "write_task_id": row.get("write_task_id"),
-                        "payload_type": row.get("payload_type"),
-                        "payload_b64": row.get("payload_b64"),
-                    }
-                )
+        for r in cast("list[object]", data["writes"]):
+            if not isinstance(r, dict):
+                raise CheckpointReadError("检查点待写入响应包含无效记录")
+            row = cast("dict[str, object]", r)
+            out.append(
+                {
+                    "write_task_id": row.get("write_task_id"),
+                    "payload_type": row.get("payload_type"),
+                    "payload_b64": row.get("payload_b64"),
+                }
+            )
         return out
 
     async def graph_checkpoint_delete_thread(self, *, tenant_key: str, thread_id: str) -> bool:

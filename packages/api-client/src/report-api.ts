@@ -11,6 +11,7 @@ type ReportPageOut = components["schemas"]["ReportPageOut"];
 export type SectionOut = components["schemas"]["SectionOut"];
 export type ReportDetailOut = components["schemas"]["ReportDetailOut"];
 type ProgressOut = components["schemas"]["ProgressOut"];
+type VersionMetaOut = components["schemas"]["VersionMetaOut"];
 type MutateOut = components["schemas"]["MutateOut"];
 /** 报告章节的 bindings 是自由 JSONB；仓储写入结构变化时需同步此类型。 */
 export type ReportBinding = {
@@ -50,15 +51,7 @@ export function getProgress(id: string): Promise<ProgressOut> {
   return api.get<ProgressOut>(`/reports/${id}/progress`);
 }
 
-export function listVersions(id: string): Promise<
-  {
-    id: string;
-    version: number;
-    meta: Record<string, unknown>;
-    data_time_point: string;
-    created_at: string;
-  }[]
-> {
+export function listVersions(id: string): Promise<VersionMetaOut[]> {
   return api.get(`/reports/${id}/versions`);
 }
 

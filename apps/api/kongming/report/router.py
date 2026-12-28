@@ -499,32 +499,36 @@ async def get_progress(
     return ProgressOut(report_id=report_id, status=p["status"], phase=p["phase"])
 
 
-@router.get("/{report_id}/versions", dependencies=[Depends(require_perm("report:read"))])
+@router.get(
+    "/{report_id}/versions",
+    response_model=list[VersionMetaOut],
+    dependencies=[Depends(require_perm("report:read"))],
+)
 async def list_versions(
     report_id: str,
     user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_session)],
     x_tenant_id: Annotated[str | None, Header()] = None,
-) -> list[dict[str, object]]:
+) -> list[VersionMetaOut]:
     tid = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = _get_service(session)
     versions = await svc.list_versions(report_id=report_id, tenant_id=tid, user_id=user.user_id)
     return [
-        {
-            "id": str(v["id"]),
-            "version": int(str(v["version"])),
-            "meta": dict(v.get("meta") or {}),
-            "data_time_point": (
+        VersionMetaOut(
+            id=str(v["id"]),
+            version=int(str(v["version"])),
+            meta=dict(v.get("meta") or {}),
+            data_time_point=(
                 v["data_time_point"].isoformat()
                 if isinstance(v["data_time_point"], datetime)
                 else str(v["data_time_point"])
             ),
-            "created_at": (
+            created_at=(
                 v["created_at"].isoformat()
                 if isinstance(v["created_at"], datetime)
                 else str(v["created_at"])
             ),
-        }
+        )
         for v in versions
     ]
 

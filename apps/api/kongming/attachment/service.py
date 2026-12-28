@@ -5,12 +5,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from kongming import tenant
 from kongming.attachment.models import MAX_BYTES, sniff_mime
-from kongming.attachment.repository import SqlAttachmentRepo
-from kongming.chat.repository import ChatRepository
+from kongming.attachment.ports import AttachmentRepo, AttachmentTenantResolver, AttachmentUnitOfWork
 
 _CHUNK = 256 * 1024
 
@@ -64,22 +60,21 @@ async def _read_limited(read: Callable[[int], Awaitable[bytes]]) -> bytes:
     return bytes(buf)
 
 
-async def _resolve_tenant(session: AsyncSession, *, user_id: str, tenant_key: str | None) -> str:
-    """租户解析走领域单源 kongming.tenant(读 X-Tenant-Id):回退默认租户会让非默认租户下的
-    上传绑定错租户,「上传→引用」随后 404。"""
-    if tenant_key is not None:
-        bound = await tenant.bound_tenant_id(session, user_id=user_id, tenant_key=tenant_key)
-        pair = (bound, tenant_key) if bound is not None else None
-    else:
-        pair = await tenant.default_tenant(session, user_id=user_id)
-    if pair is None:
+async def _resolve_tenant(
+    tenants: AttachmentTenantResolver, *, user_id: str, tenant_key: str | None
+) -> str:
+    """解析用户可用租户,无绑定时拒绝上传。"""
+    tenant_id = await tenants.resolve_tenant_id(user_id=user_id, tenant_key=tenant_key)
+    if tenant_id is None:
         raise TenantForbidden
-    return str(pair[0])
+    return str(tenant_id)
 
 
 async def upload_attachment(
-    session: AsyncSession,
     *,
+    repo: AttachmentRepo,
+    tenants: AttachmentTenantResolver,
+    uow: AttachmentUnitOfWork,
     read: Callable[[int], Awaitable[bytes]],
     filename: str | None,
     user_id: str,
@@ -93,9 +88,8 @@ async def upload_attachment(
     mime = sniff_mime(data[:16])
     if mime is None:
         raise AttachmentTypeInvalid
-    tenant_id = await _resolve_tenant(session, user_id=user_id, tenant_key=tenant_key)
+    tenant_id = await _resolve_tenant(tenants, user_id=user_id, tenant_key=tenant_key)
     name = filename or "image"
-    repo = SqlAttachmentRepo(session)
     att_id = await repo.insert(
         tenant_id=tenant_id,
         user_id=user_id,
@@ -112,7 +106,7 @@ async def upload_attachment(
             {"filename": name, "mime": mime, "size": len(data)},
         )
     try:
-        await session.commit()
+        await uow.commit()
     except Exception:
         # 行回滚但文件已落盘:孤儿清理按行驱动扫不到这种 file-only 残余
         with contextlib.suppress(Exception):
@@ -124,11 +118,16 @@ async def upload_attachment(
 
 
 async def read_attachment_content(
-    session: AsyncSession, *, att_id: str, user_id: str, tenant_key: str
+    *,
+    repo: AttachmentRepo,
+    tenants: AttachmentTenantResolver,
+    uow: AttachmentUnitOfWork,
+    att_id: str,
+    user_id: str,
+    tenant_key: str,
 ) -> tuple[str, bytes]:
     """一次性消费:绑定复校后置 CONSUMED 并删文件,返回 (mime, 内容)。"""
-    repo = SqlAttachmentRepo(session)
-    tid = await ChatRepository(session).find_bound_tenant(user_id=user_id, tenant_key=tenant_key)
+    tid = await tenants.bound_tenant_id(user_id=user_id, tenant_key=tenant_key)
     if tid is None:
         raise AttachmentNotFound
     row = await repo.find_owned(att_id=att_id, tenant_id=str(tid), user_id=user_id)
@@ -138,5 +137,5 @@ async def read_attachment_content(
     if got is None:
         raise AttachmentNotFound
     meta, data = got
-    await session.commit()
+    await uow.commit()
     return str(meta["mime"]), data
