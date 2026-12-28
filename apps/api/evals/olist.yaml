@@ -110,9 +110,12 @@
   category: join_2table
 
 - id: olist_016
-  question: 每种商品类目的平均价格和平均运费(按 products 表的 product_category_name 列分组,不要用英文翻译表)
+  question: 每种商品类目的平均价格和平均运费(按 products 表的 product_category_name 列分组,类目为空的商品也单独计为一组,不要用英文翻译表)
   # 明确使用原始类目名，并排除英文翻译表。
   # 平均值保留两位小数，与评估结果的精度要求一致。
+  # 问句显式「类目为空的商品也单独计为一组」消歧：「每种商品类目」对 NULL 类目行
+  # 两读皆可(gold 含 NULL 组 74 行,模型采样到排除读法 73 行,10-10/12-17 两次落败),
+  # 属题面歧义非系统缺陷;gold 口径不变,仅钉死问句读法(2026-12-28,登记见 README)。
   gold_sql: SELECT p.product_category_name, ROUND(AVG(i.price), 2), ROUND(AVG(i.freight_value), 2) FROM tenant_olist.order_items i JOIN tenant_olist.products p ON i.product_id = p.product_id GROUP BY p.product_category_name
   expected_tables: [order_items, products]
   category: join_2table

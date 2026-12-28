@@ -20,13 +20,28 @@
 - embedding 维持独立直连端点;原主 key 被显式固定为 `KM_AGENT_EMBEDDING_API_KEY`,避免主 key 切为网关 key 后破坏 embedding 回退。
 - 回滚快照位于本机 `~/.config/kongming/muniu-t5.2-rollback.json`(权限 `0600`)。
 - T5.2 评测闭环(2026-12-17):单轮宽松 101/102、严格 80/102、表命中 99/102、动态 4/4
-  (指纹 `45570e5e` 与 12-08 基线同指纹可比)——宽松/严格低于基线,按「不低于已登记
-  基线」口径 T5.2 未通过,待 owner 裁决(唯一宽松失败 `olist_016` FILTER,有采样
-  前科;详见 evals README 2026-12-17 注记);多轮 15/16 跨指纹不可比(基线 16/16 @
-  `13997606`)。计量对账零差异:评测时段 muniu `usage_logs` 与 `sys_llm_usage`
-  via=muniu 增量三维一致(1018 行/prompt +1,564,420/completion +79,661),
-  via=direct qwen-plus 增量 0,`via=muniu` 不生成计费/控制事件
-  (`llmusage/events.py` 仅 direct+SUCCESS 入队)。裁决前切换保持现状。
+  (指纹 `45570e5e` 与 12-08 基线同指纹可比)——**2026-12-28 owner 裁决:放行**(T5.2 按
+  经 muniu 网关形态验收通过,切换保持现状)。裁决依据:同指纹全部 Δ(宽松 −1/严格 −2/
+  表命中 +1)落在既有采样方差带内(严格同指纹历史带 79–82);唯一宽松失败 `olist_016`
+  FILTER(生成 SQL 多加 `WHERE product_category_name IS NOT NULL`,gold 含 NULL 类目行,
+  74 vs 73)生成 SQL 表命中、零重试、无网关伪迹,且有 2026-10-10 采样落败前科;严格未过
+  21 题仍为既知形态差异(数值无错);计量对账零差异。点测(olist_016×3)不做:裁决问句
+  是「网关路径是否劣化」,已由无网关伪迹+零重试+计量对账回答,当下复跑有上游模型漂移
+  混淆。伴随登记(不阻塞):①多轮 16 题基线在旧指纹 `13997606`,补跑时点=下一次全量
+  评测——12-23 起主模型已切 deepseek-chat,届时建立的是 **deepseek 时代基线整体**
+  (单轮+多轮+表命中一次对齐),不单独补 qwen-plus 时代的孤项多轮基线(半套基线比
+  缺基线更易误读);②olist_016 **已于 2026-12-28 消歧落地**(owner 指令):题面显式钉死
+  「类目为空的商品也单独计为一组」,gold 不变;消歧后单题点测 3/3(loose/strict/recall
+  全过,deepseek-chat via muniu——兼为 12-23 切换后 deepseek 出口首次单题真链路验证);
+  题面变更即换指纹,下次全量起立新指纹基线(与①同批)。登记细节见 evals README
+  2026-12-28 注记,openspec 归档 `2026-12-28-olist016-question-disambiguation`。
+  多轮 15/16 跨指纹
+  不可比(基线 16/16 @ `13997606`),不判回归;唯一失败 `olist_multiturn_002#turn1`
+  (CLARIFY 反问收束,ABSTAIN 归因)。计量对账零差异:评测时段 muniu `usage_logs` 与
+  `sys_llm_usage` via=muniu 增量三维一致(1018 行/prompt +1,564,420/completion
+  +79,661),via=direct qwen-plus 增量 0,`via=muniu` 不生成计费/控制事件
+  (`llmusage/events.py` 仅 direct+SUCCESS 入队)。回滚快照留存
+  `~/.config/kongming/muniu-t5.2-rollback.json`(0600),后续如出现网关级伪迹仍可回退。
 - 评测栈配方:API 须加 `KM_CHAT_RATE_PER_MINUTE=0 KM_CHAT_QUOTA_DAILY_CALLS=0
   KM_CHAT_QUOTA_MONTHLY_CALLS=0`(默认 20 次/分钟+日 500 次,批量评测会 429 雪崩);
   跑批带 `-rA` 否则 `-q` 吞统计块;agent 用 `KM_AGENT_INTERNAL_TOKEN`,API/评测用
