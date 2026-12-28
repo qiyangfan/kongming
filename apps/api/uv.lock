@@ -1118,6 +1118,7 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/3b/77/b8a045c464e8f756ae2f121b61a520788ecd5b6884dd753accc998294bd9/liannu-3.0.2.tar.gz", hash = "sha256:6808a285bc80ab21180f78540429fb362bc2ab5c2b4004064d50226ee8949d61", size = 589544, upload-time = "2026-12-23T01:20:50.999Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/49/d1a46030543443fd5894ac18f78c6d154ba6d7db877163cc4f30ceeca13f/liannu-3.0.2-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:338ac50ca9c496dfcf2e788663c92a003ab133d6ce87f383e8ec002a061d3581", size = 6533791, upload-time = "2026-12-23T01:20:48.971Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/06/187836efe9d402bda1dfe16a5e915d9ed4a56148d9074b062dc23009fcf1/liannu-3.0.2-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ea27d63b1a3616a183f603531771d41034900087c62a85f2f6c8b702b81bca5c", size = 7281460, upload-time = "2026-12-28T02:44:31.966Z" },
 ]
 
 [[package]]
