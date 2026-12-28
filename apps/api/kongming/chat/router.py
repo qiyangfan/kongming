@@ -38,13 +38,7 @@ from kongming.chat.dependencies import (
     get_session_service,
     get_suggestions_service,
 )
-from kongming.chat.domain_errors import (
-    AttachmentNotFound,
-    ExplainNoSql,
-    InvalidTitle,
-    TurnNotFound,
-    VoiceTurnInvalid,
-)
+from kongming.chat.domain_errors import TurnNotFound
 from kongming.chat.memory_tasks import extract_memory_task
 from kongming.chat.replay_open import ReplayHandle
 from kongming.chat.results import ChatOutcome
@@ -88,8 +82,9 @@ STREAM_HEARTBEAT_SEC = 15.0  # SSE 心跳间隔(慢查询防中间层空闲断�
 
 @contextmanager
 def _chat_query_errors() -> Generator[None]:
-    """同步/流式问答共用的前置校验异常→HTTP 翻译(query-streaming spec「防线同构」:
-    流式前段校验失败在流开始前以常规 JSON 错误响应)。"""
+    """同步/流式问答共用的配额族异常→HTTP 翻译(query-streaming spec「防线同构」:
+    流式前段校验失败在流开始前以常规 JSON 错误响应)。配额族带响应头/503 语义
+    留在端点内;其余族异常(附件/语音轮/护栏等)走 http_api 全局映射。"""
     try:
         yield
     except ChatRateLimited:
@@ -102,10 +97,6 @@ def _chat_query_errors() -> Generator[None]:
         ) from None
     except ChatQuotaUnavailable:
         raise HTTPException(status_code=503, detail="CHAT_QUOTA_UNAVAILABLE") from None
-    except AttachmentNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except VoiceTurnInvalid:
-        raise HTTPException(status_code=400, detail="VOICE_TURN_INVALID") from None
 
 
 @router.post(
@@ -304,11 +295,8 @@ async def cancel_query_stream(
     svc: Annotated[ChatService, Depends(get_chat_service)],
 ) -> TurnCancelOut:
     """取消一轮在途流式问答;轮次标识取流式响应头 X-Trace-Id。"""
-    try:
-        settled = await svc.cancel_turn(user_id=user.user_id, trace_id=trace_id)
-    except TurnNotFound:
-        # 他人轮次、不存在的轮次与已结束未落库的轮次统一 404(不泄露轮次是否存在)
-        raise HTTPException(status_code=404, detail="TURN_NOT_FOUND") from None
+    # TurnNotFound 经全局 handler 统一映射 404 TURN_NOT_FOUND
+    settled = await svc.cancel_turn(user_id=user.user_id, trace_id=trace_id)
     return TurnCancelOut(outcome=settled.outcome, message_id=settled.message_id)
 
 
@@ -450,15 +438,13 @@ async def rename_session(
     svc: Annotated[ChatSessionService, Depends(get_session_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> SessionItemOut:
-    try:
-        s = await svc.rename_session(
-            user_id=user.user_id,
-            tenant_key=x_tenant_id,
-            session_id=str(session_id),
-            title=req.title,
-        )
-    except InvalidTitle:
-        raise HTTPException(status_code=400, detail="TITLE_INVALID") from None
+    s = await svc.rename_session(
+        user_id=user.user_id,
+        tenant_key=x_tenant_id,
+        session_id=str(session_id),
+        title=req.title,
+    )
+    # InvalidTitle 经全局 handler 统一映射 400 TITLE_INVALID
     return SessionItemOut(
         id=s.id,
         title=s.title,
@@ -545,11 +531,8 @@ async def explain_message(
     svc: Annotated[ChatService, Depends(get_chat_service)],
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ExplainOut:
-    try:
-        view = await svc.explain_message(
-            user_id=user.user_id, tenant_key=x_tenant_id, message_id=str(req.message_id)
-        )
-    except ExplainNoSql:
-        raise HTTPException(status_code=400, detail="EXPLAIN_NO_SQL") from None
-    # TenantForbidden/MessageNotFound/InvalidDatasource 由 chat/http_api 全局映射
+    view = await svc.explain_message(
+        user_id=user.user_id, tenant_key=x_tenant_id, message_id=str(req.message_id)
+    )
+    # ExplainNoSql/TenantForbidden/MessageNotFound/InvalidDatasource 由 chat/http_api 全局映射
     return ExplainOut(success=view.success, plan=view.plan, error=view.error)

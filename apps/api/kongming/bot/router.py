@@ -16,12 +16,7 @@ from kongming.audit.context import client_ip_var
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.repository import SqlOperLogRepo, SqlPermRepo
 from kongming.bot.dependencies import build_bot_rate_gate
-from kongming.bot.models import (
-    InvalidBotKey,
-    ToolSubsetViolation,
-    tools_for_perms,
-    validate_tool_subset,
-)
+from kongming.bot.models import tools_for_perms, validate_tool_subset
 from kongming.bot.schemas import (
     ApiKeyOut,
     BotChatIn,
@@ -32,12 +27,7 @@ from kongming.bot.schemas import (
     OpenAiChatIn,
     to_bot_out,
 )
-from kongming.bot.service import (
-    ApiKeyInvalid,
-    BotNotFound,
-    BotService,
-    GuardrailRejected,
-)
+from kongming.bot.service import BotService
 from kongming.bot.service_factory import get_bot_service
 from kongming.chat.costgate import ChatRateLimited
 from kongming.datasource.models import DEFAULT_DATASOURCE_KEY
@@ -129,13 +119,11 @@ async def _fetch_owned_bot(
 async def _check_datasource_field(
     svc: BotService, tenant_id: str, fields: dict[str, object]
 ) -> None:
-    """datasource_key 非 default 时复校存在/启用/归属(400 带服务层文案)。"""
+    """datasource_key 非 default 时复校存在/启用/归属(InvalidBotKey 经
+    全局 handler 统一映射 400)。"""
     if "datasource_key" not in fields or str(fields["datasource_key"]) == DEFAULT_DATASOURCE_KEY:
         return
-    try:
-        await svc.assert_datasource(tenant_id, str(fields["datasource_key"]))
-    except InvalidBotKey as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    await svc.assert_datasource(tenant_id, str(fields["datasource_key"]))
 
 
 async def _check_model_field(svc: BotService, fields: dict[str, object]) -> None:
@@ -162,14 +150,12 @@ async def _check_tools_field(
     # mcp__ 工具的 Bot 任何一次带 tools 的更新都被静态注册表误拒(工具集被冻结)
     mcp_names = await svc.mcp_names(tenant_id)
     allowed = tools_for_perms(await SqlPermRepo(session).list_codes(user_id), mcp_names)
-    try:
-        validate_tool_subset(
-            [str(t) for t in cast("list[object]", fields["tools"] or [])],
-            allowed,
-            registered_names=svc.registered_names(mcp_names),
-        )
-    except ToolSubsetViolation as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    # ToolSubsetViolation 经全局 handler 统一映射 400「CODE: 文案」
+    validate_tool_subset(
+        [str(t) for t in cast("list[object]", fields["tools"] or [])],
+        allowed,
+        registered_names=svc.registered_names(mcp_names),
+    )
 
 
 async def _check_renamed_published(
@@ -183,7 +169,7 @@ async def _check_renamed_published(
     """已上架 Bot 改名须过护栏(上架内容的「名」与 greeting 同风险面)。"""
     if "name" not in fields or row["published_at"] is None:
         return
-    from kongming.guardrail.repository import open_guardrail_service
+    from kongming.guardrail.dependencies import open_guardrail_service
 
     filtered = await open_guardrail_service(session).evaluate_outputs(
         trace_id="",
@@ -208,10 +194,8 @@ async def _check_prompt_field(
     if "system_prompt" not in fields and not fields.get("is_public"):
         return
     prompt_to_check = str(fields.get("system_prompt") or row["system_prompt"])
-    try:
-        await svc.validate_prompt(user_id=user_id, tenant_id=tenant_id, prompt=prompt_to_check)
-    except GuardrailRejected:
-        raise HTTPException(status_code=400, detail="GUARDRAIL_REJECTED") from None
+    # GuardrailRejected 经全局 handler 统一映射 400 GUARDRAIL_REJECTED
+    await svc.validate_prompt(user_id=user_id, tenant_id=tenant_id, prompt=prompt_to_check)
 
 
 # ── 管理端点(登录+chat:execute;归属收口创建者或超管) ──
@@ -247,14 +231,7 @@ async def create_bot(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
     tid = await _tenant_of(session, user.user_id, x_tenant_id)
-    try:
-        bot_id = await svc.create(user_id=user.user_id, tenant_id=tid, payload=req.model_dump())
-    except InvalidBotKey:
-        raise HTTPException(status_code=400, detail="INVALID_BOT_KEY") from None
-    except ToolSubsetViolation as e:
-        raise HTTPException(status_code=400, detail=f"TOOL_SUBSET_VIOLATION: {e}") from None
-    except GuardrailRejected:
-        raise HTTPException(status_code=400, detail="GUARDRAIL_REJECTED") from None
+    bot_id = await svc.create(user_id=user.user_id, tenant_id=tid, payload=req.model_dump())
     return {"id": bot_id}
 
 
@@ -449,10 +426,8 @@ async def bot_chat_public(
         await build_bot_rate_gate().check_bot(bot_key=bot_key, client_ip=client_ip_var.get())
     except ChatRateLimited:
         raise HTTPException(status_code=429, detail="CHAT_RATE_LIMITED") from None
-    try:
-        out = await svc.run(bot_key=bot_key, question=req.question, channel="web_embed")
-    except BotNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    # BotNotFound 经全局 handler 统一映射 404 BOT_NOT_FOUND
+    out = await svc.run(bot_key=bot_key, question=req.question, channel="web_embed")
     return BotChatOut(
         success=bool(out["success"]),
         summary=str(out["summary"]),
@@ -473,10 +448,8 @@ async def openai_chat(
     配额切面(超额 429;达预警线 X-Quota-Warning 响应头标记)。"""
     if not x_api_key:
         raise HTTPException(status_code=401, detail="API_KEY_REQUIRED") from None
-    try:
-        key_info = await svc.resolve_api_key(x_api_key)
-    except ApiKeyInvalid:
-        raise HTTPException(status_code=401, detail="API_KEY_INVALID") from None
+    # ApiKeyInvalid→401 API_KEY_INVALID、BotNotFound→404 BOT_NOT_FOUND 经全局 handler
+    key_info = await svc.resolve_api_key(x_api_key)
     question = next((m.content for m in reversed(req.messages) if m.role == "user"), "")
     if not question.strip():
         raise HTTPException(status_code=400, detail="EMPTY_QUESTION") from None
@@ -484,15 +457,12 @@ async def openai_chat(
     allowed, dimension, quota_warn = await _check_gateway_quota(key_info)
     if not allowed:
         raise HTTPException(status_code=429, detail=f"QUOTA_EXCEEDED: {dimension}") from None
-    try:
-        out = await svc.run(
-            bot_key=str(key_info["bot_key"]),
-            question=question,
-            channel="api",
-            tenant_id_hint=str(key_info["tenant_id"]),
-        )
-    except BotNotFound:
-        raise HTTPException(status_code=404, detail="BOT_NOT_FOUND") from None
+    out = await svc.run(
+        bot_key=str(key_info["bot_key"]),
+        question=question,
+        channel="api",
+        tenant_id_hint=str(key_info["tenant_id"]),
+    )
     body = _completion_body(str(key_info["bot_key"]), out)
     if quota_warn:
         return _json_response(body, headers={"X-Quota-Warning": quota_warn})

@@ -10,8 +10,8 @@ import logging
 from kongming.db import get_sessionmaker
 from kongming.rag.documents_factory import build_document_repo
 from kongming.rag.documents_ingest import DocNotFound, enrich_document
-from kongming.rag.documents_repo import SqlDocumentRepo  # 类型标注用
 from kongming.rag.entity_extract import EntityExtractorPort, doc_entity_extractor_scope
+from kongming.rag.ports import DocumentRepo
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ def live_entity_job_ids() -> set[str]:
 
 
 async def _run_extraction(
-    repo: SqlDocumentRepo,
+    repo: DocumentRepo,
     extractor: EntityExtractorPort,
     *,
     tenant_id: str,

@@ -31,7 +31,7 @@ class SqlTaskSystemRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, tenant_id, goal, status, dispatch_epoch,"
+                        "SELECT id, tenant_id, goal, status, dispatch_epoch,"  # noqa: S608  # models 状态常量插值,无外部输入
                         "       events->-1->>'kind' AS last_kind,"
                         "       events->-1->>'verdict' AS last_verdict,"
                         "       COALESCE("
@@ -41,7 +41,7 @@ class SqlTaskSystemRepo:
                         "           WHERE ord > jsonb_array_length(events) - 8),"
                         "         '[]'::jsonb) AS events_tail"
                         " FROM public.sys_agent_task"
-                        " WHERE status IN ('RUNNING','PLANNING')"
+                        f" WHERE status IN {m.sql_in(m.TASK_ACTIVE)}"
                         "   AND updated_at < now() - make_interval(secs => :stale)"
                     ),
                     {"stale": stale_sec},
@@ -81,10 +81,10 @@ class SqlTaskSystemRepo:
 
         result = await self._s.execute(
             text(
-                "UPDATE public.sys_agent_task"
-                " SET status = 'INTERRUPTED', version = version + 1,"
+                "UPDATE public.sys_agent_task"  # noqa: S608  # models 状态常量插值,无外部输入
+                f" SET status = '{m.T_INTERRUPTED}', version = version + 1,"
                 "     events = events || CAST(:ev AS jsonb), updated_at = now()"
-                " WHERE status IN ('RUNNING','PLANNING') RETURNING id"
+                f" WHERE status IN {m.sql_in(m.TASK_ACTIVE)} RETURNING id"
             ),
             {
                 "ev": dump_json(
@@ -106,9 +106,9 @@ class SqlTaskSystemRepo:
         是因步骤已非 AWAITING)。返回跳过步骤数。"""
         result = await self._s.execute(
             text(
-                "UPDATE public.sys_agent_task_step"
-                " SET status = 'SKIPPED', fail_reason = :fr, updated_at = now()"
-                " WHERE status = 'AWAITING_APPROVAL'"
+                "UPDATE public.sys_agent_task_step"  # noqa: S608  # models 状态常量插值,无外部输入
+                f" SET status = '{m.S_SKIPPED}', fail_reason = :fr, updated_at = now()"
+                f" WHERE status = '{m.S_AWAITING_APPROVAL}'"
                 "   AND updated_at < now() - make_interval(hours => :ttl)"
                 " RETURNING id"
             ),

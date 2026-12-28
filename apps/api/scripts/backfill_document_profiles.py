@@ -9,8 +9,8 @@ from sqlalchemy import text
 
 from kongming.db import get_sessionmaker
 from kongming.rag.agent_callback import get_agent_rag_client
+from kongming.rag.documents_ingest import build_document_profile_from_repo
 from kongming.rag.documents_repo import SqlDocumentRepo
-from kongming.rag.documents_service import build_document_profile_from_repo
 from kongming.redis_client import get_redis
 
 

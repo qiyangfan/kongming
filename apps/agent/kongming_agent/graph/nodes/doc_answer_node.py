@@ -1,7 +1,6 @@
 """文档答节点:按召回文档/图片描述作答,不执行 SQL。"""
 
 import logging
-from typing import cast
 
 from kongming_agent import deps
 from kongming_agent.graph.doc_answer_prompt import build_doc_prompt, sanitize_doc_sources
@@ -13,6 +12,7 @@ from kongming_agent.graph.state import (
     AgentState,
     ExecutionResult,
 )
+from kongming_agent.llm import prompt_budget_of
 
 log = logging.getLogger(__name__)
 
@@ -24,8 +24,7 @@ async def doc_answer(state: AgentState) -> dict[str, object]:
     """
     doc_hints = state.get("doc_hints") or []
     llm = deps.get_llm()
-    budget_fn = getattr(llm, "prompt_budget", None)
-    budget = cast("int | None", budget_fn("DOC_ANSWER")) if callable(budget_fn) else None
+    budget = prompt_budget_of(llm, "DOC_ANSWER")
     system, user, injected = build_doc_prompt(state, doc_hints, budget_tokens=budget)
     # LlmError 不在此吞掉:上抛经 _run_graph 统一收敛 llm_unavailable
     # (success=False)——吞掉后以 PASS+「文档中未提及相关内容。」出链,

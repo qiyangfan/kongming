@@ -41,6 +41,7 @@ dev = [
   "pytest>=9.1",
   "pytest-asyncio>=0.25",
   "pytest-cov>=7.0",
+  "pytest-timeout>=2.3",
   "ruff>=0.16",
   "mypy>=2.3",
   "types-Authlib>=1.4",
@@ -141,7 +142,9 @@ python_version = "3.13"
 
 [tool.pytest.ini_options]
 # 严格模式:未登记 marker、未知 ini 配置项直接报错(拼错 marker 不再静默跳过)
-addopts = "--strict-markers --strict-config"
+# 单用例 120s 上限:外部 I/O 竞态挂死(连接失配/锁等待)超时即失败并打栈,
+# 不让一次偶发竞态把整轮门禁静默挂住数小时;正常用例都在秒级,余量充分
+addopts = "--strict-markers --strict-config --timeout=120"
 # 警告即错误:新告警立刻可见。socket 关闭时机属 GC 噪声(ResourceWarning 与
 # pytest 的 unraisable 包装),不是代码缺陷,按类忽略;其余告警一律升级为错误
 filterwarnings = [
@@ -467,7 +470,9 @@ forbidden_modules = [
   "kongming.*.collab_repo",
   # 命名不是单段 service 的服务/组合根,通配无法表达,逐条列出。
   "kongming.rag.admin_service",
-  "kongming.rag.documents_service",
+  "kongming.rag.documents_ingest",
+  "kongming.rag.documents_retrieval",
+  "kongming.rag.documents_link_resolution",
   "kongming.chat.session_service",
   "kongming.audit.writer",
   "kongming.bot.service_factory",

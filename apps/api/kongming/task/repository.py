@@ -34,11 +34,11 @@ class SqlTaskRepo:
     ) -> str:
         await self._s.execute(
             text(
-                "INSERT INTO public.sys_agent_task"
+                "INSERT INTO public.sys_agent_task"  # noqa: S608  # models 状态常量插值,无外部输入
                 " (id, tenant_id, user_id, session_id, goal, status,"
                 "  budget_config, datasource_key, trace_root)"
                 " VALUES (:i, CAST(:t AS uuid), CAST(:u AS uuid), CAST(:s AS uuid),"
-                "         :g, 'PLANNING', CAST(:b AS jsonb), :ds, :tr)"
+                f"         :g, '{m.T_PLANNING}', CAST(:b AS jsonb), :ds, :tr)"
             ),
             {
                 "i": task_id,
@@ -246,9 +246,9 @@ class SqlTaskRepo:
             sid = str(uuid7())
             await self._s.execute(
                 text(
-                    "INSERT INTO public.sys_agent_task_step"
+                    "INSERT INTO public.sys_agent_task_step"  # noqa: S608  # models 状态常量插值,无外部输入
                     " (id, task_id, ord, goal, status, require_confirm)"
-                    " VALUES (:i, CAST(:t AS uuid), :o, :g, 'PENDING', :rc)"
+                    f" VALUES (:i, CAST(:t AS uuid), :o, :g, '{m.S_PENDING}', :rc)"
                 ),
                 {
                     "i": sid,
@@ -427,9 +427,9 @@ class SqlTaskRepo:
         仅限 resume 主链调用;返回回队步骤数。"""
         result = await self._s.execute(
             text(
-                "UPDATE public.sys_agent_task_step"
-                " SET status = 'PENDING', updated_at = now()"
-                " WHERE task_id = CAST(:t AS uuid) AND status = 'RUNNING'"
+                "UPDATE public.sys_agent_task_step"  # noqa: S608  # models 状态常量插值,无外部输入
+                f" SET status = '{m.S_PENDING}', updated_at = now()"
+                f" WHERE task_id = CAST(:t AS uuid) AND status = '{m.S_RUNNING}'"
                 " RETURNING id"
             ),
             {"t": task_id},
@@ -441,10 +441,10 @@ class SqlTaskRepo:
         残留 PENDING/RUNNING/AWAITING 属失真;已终态步骤的证据不动)。"""
         result = await self._s.execute(
             text(
-                "UPDATE public.sys_agent_task_step"
-                " SET status = 'CANCELLED', updated_at = now()"
+                "UPDATE public.sys_agent_task_step"  # noqa: S608  # models 状态常量插值,无外部输入
+                f" SET status = '{m.S_CANCELLED}', updated_at = now()"
                 " WHERE task_id = CAST(:t AS uuid)"
-                "   AND status NOT IN ('DONE', 'FAILED', 'SKIPPED', 'CANCELLED')"
+                f"   AND status NOT IN {m.sql_in(m.STEP_TERMINAL)}"
                 " RETURNING id"
             ),
             {"t": task_id},
@@ -457,10 +457,10 @@ class SqlTaskRepo:
             (
                 await self._s.execute(
                     text(
-                        "SELECT id, ord, goal, status, require_confirm"
+                        "SELECT id, ord, goal, status, require_confirm"  # noqa: S608  # models 状态常量插值,无外部输入
                         " FROM public.sys_agent_task_step"
                         " WHERE id = CAST(:s AS uuid) AND task_id = CAST(:t AS uuid)"
-                        "   AND status = 'AWAITING_APPROVAL' AND require_confirm = true"
+                        f"   AND status = '{m.S_AWAITING_APPROVAL}' AND require_confirm = true"
                         "   AND updated_at >= now() - make_interval(hours => :ttl)"
                     ),
                     {"s": step_id, "t": task_id, "ttl": m.APPROVAL_TTL_HOURS},
@@ -476,9 +476,9 @@ class SqlTaskRepo:
         runs = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_run"
-                    " SET status = 'CANCELLED', updated_at = now()"
-                    " WHERE task_id = CAST(:t AS uuid) AND status = 'RUNNING' RETURNING id"
+                    "UPDATE public.sys_agent_collab_run"  # noqa: S608  # models 状态常量插值,无外部输入
+                    f" SET status = '{m.S_CANCELLED}', updated_at = now()"
+                    f" WHERE task_id = CAST(:t AS uuid) AND status = '{m.S_RUNNING}' RETURNING id"
                 ),
                 {"t": task_id},
             )
@@ -486,11 +486,11 @@ class SqlTaskRepo:
         if runs:
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_worker w"
-                    " SET status = 'SKIPPED', updated_at = now()"
+                    "UPDATE public.sys_agent_collab_worker w"  # noqa: S608  # models 状态常量插值,无外部输入
+                    f" SET status = '{m.S_SKIPPED}', updated_at = now()"
                     " FROM public.sys_agent_collab_run r"
                     " WHERE w.run_id = r.id AND r.task_id = CAST(:t AS uuid)"
-                    "   AND w.status IN ('PENDING','RUNNING')"
+                    f"   AND w.status IN {m.sql_in(m.STEP_REQUEUE)}"
                 ),
                 {"t": task_id},
             )

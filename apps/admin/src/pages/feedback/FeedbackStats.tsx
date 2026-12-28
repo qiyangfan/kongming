@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { EChart, themedTooltip } from "@kongming/api-client/echarts";
 import { useTheme } from "@kongming/api-client/theme-store";
 import { StatCard } from "@kongming/ui/stat-card";
+import { CHART_HEIGHT } from "@kongming/ui/chart-height";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import { cssVar } from "@kongming/api-client/utils";
 import { feedbackOverview } from "@kongming/api-client/feedback-api";
@@ -59,7 +60,7 @@ function FeedbackTrendChart({ trend }: { trend: FeedbackTrendPoint[] }) {
       notMerge
       lazyUpdate
       className="w-full"
-      style={{ height: 220 }}
+      style={{ height: CHART_HEIGHT.sm }}
       opts={{ renderer: "canvas" }}
     />
   );

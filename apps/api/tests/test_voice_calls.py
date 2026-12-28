@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 
+from kongming.voice.channel import _CHANNELS as _VOICE_CHANNELS
 from kongming.voice.errors import (
     ConcurrencyFull,
     DeploymentDailyLimitExceeded,
@@ -903,10 +904,10 @@ async def test_hang_up_closes_channel_not_just_admission() -> None:
 
     svc = _FakeSvc()
     channel = _FakeChannel()
-    voice_router._CHANNELS["c-close"] = cast("Any", channel)
+    _VOICE_CHANNELS["c-close"] = cast("Any", channel)
     await voice_router.hang_up("c-close", AuthenticatedUser(user_id=UID), cast("Any", svc))
     assert channel.closed == 1000
-    assert "c-close" not in voice_router._CHANNELS
+    assert "c-close" not in _VOICE_CHANNELS
     assert svc.ended == ["hung_up"]
 
 
@@ -920,11 +921,11 @@ def test_channel_tool_call_issues_turn_request_with_real_registry(
     from starlette.testclient import TestClient
 
     import kongming.chat.dependencies as deps
-    import kongming.voice.router as voice_router
+    import kongming.voice.channel as voice_channel
     from kongming.main import app
     from tests.voice_dependencies_for_test import install_voice_service
 
-    monkeypatch.setattr(voice_router, "_TURN_BIND_WAIT_SEC", 0.05)
+    monkeypatch.setattr(voice_channel, "_TURN_BIND_WAIT_SEC", 0.05)
     tickets = FakeTickets()
     monkeypatch.setattr(deps, "_VOICE_TICKETS", tickets)
     with install_voice_service(app, enabled=True, tickets=tickets) as svc:
@@ -1045,11 +1046,11 @@ def test_channel_silent_call_expires_at_max_duration(
     from starlette.websockets import WebSocketDisconnect
 
     import kongming.chat.dependencies as deps
-    import kongming.voice.router as voice_router
+    import kongming.voice.channel as voice_channel
     from kongming.main import app
     from tests.voice_dependencies_for_test import install_voice_service
 
-    monkeypatch.setattr(voice_router, "_CALL_TICK_SEC", 0.05)
+    monkeypatch.setattr(voice_channel, "_CALL_TICK_SEC", 0.05)
     tickets = FakeTickets()
     monkeypatch.setattr(deps, "_VOICE_TICKETS", tickets)
     sink = FakeOperLog()
@@ -1182,18 +1183,19 @@ def test_superseding_tool_call_does_not_block_turn_request(
 
     from starlette.testclient import TestClient
 
-    import kongming.chat.dependencies as deps
-    import kongming.voice.router as voice_router
+    import kongming.chat.dependencies as chat_deps
     from kongming.main import app
     from tests.voice_dependencies_for_test import install_voice_service
 
     tickets = FakeTickets()
-    monkeypatch.setattr(deps, "_VOICE_TICKETS", tickets)
+    monkeypatch.setattr(chat_deps, "_VOICE_TICKETS", tickets)
 
     async def _slow_cancel(user_id: str, trace_id: str) -> None:
         await asyncio_mod.sleep(1.5)
 
-    monkeypatch.setattr(voice_router, "get_turn_canceler", lambda: _slow_cancel)
+    import kongming.chat.dependencies as chat_deps
+
+    monkeypatch.setattr(chat_deps, "get_turn_canceler", lambda: _slow_cancel)
 
     with install_voice_service(app, enabled=True, tickets=tickets) as svc:
         token = _sync_establish(svc, user_id=UID)
@@ -1215,7 +1217,7 @@ def test_superseding_tool_call_does_not_block_turn_request(
             )
             first = ws.receive_json()
             assert first["type"] == "turn.request"
-            reg = deps.get_voice_registry()
+            reg = chat_deps.get_voice_registry()
             assert reg.validate(token=first["token"], user_id=UID)
             assert reg.bind(token=first["token"], trace_id="t-slow-1")
             # 等后台等待任务完成 bind

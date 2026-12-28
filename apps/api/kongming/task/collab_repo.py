@@ -28,10 +28,10 @@ class SqlCollabRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_task_step"
+                    "UPDATE public.sys_agent_task_step"  # noqa: S608  # models 状态常量插值,无外部输入
                     " SET collab_topology = CAST(:tp AS jsonb), updated_at = now()"
                     " WHERE id = CAST(:s AS uuid) AND task_id = CAST(:t AS uuid)"
-                    "   AND status = 'PENDING' RETURNING id"
+                    f"   AND status = '{m.S_PENDING}' RETURNING id"
                 ),
                 {"s": step_id, "t": task_id, "tp": dump_json(topology)},
             )
@@ -50,10 +50,10 @@ class SqlCollabRepo:
     ) -> None:
         await self._s.execute(
             text(
-                "INSERT INTO public.sys_agent_collab_run"
+                "INSERT INTO public.sys_agent_collab_run"  # noqa: S608  # models 状态常量插值,无外部输入
                 " (id, task_id, step_id, tenant_id, topology, status, depth)"
                 " VALUES (:i, CAST(:t AS uuid), CAST(:s AS uuid), CAST(:tn AS uuid),"
-                "         CAST(:tp AS jsonb), 'RUNNING', :d)"
+                f"         CAST(:tp AS jsonb), '{m.S_RUNNING}', :d)"
             ),
             {
                 "i": run_id,
@@ -71,10 +71,10 @@ class SqlCollabRepo:
         runs = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_run"
-                    " SET status = 'CANCELLED', verdict = :sup, updated_at = now()"
+                    "UPDATE public.sys_agent_collab_run"  # noqa: S608  # models 状态常量插值,无外部输入
+                    f" SET status = '{m.S_CANCELLED}', verdict = :sup, updated_at = now()"
                     " WHERE task_id = CAST(:t AS uuid) AND step_id = CAST(:s AS uuid)"
-                    "   AND status = 'RUNNING' RETURNING id"
+                    f"   AND status = '{m.S_RUNNING}' RETURNING id"
                 ),
                 {"t": task_id, "s": step_id, "sup": m.VERDICT_SUPERSEDED},
             )
@@ -82,12 +82,12 @@ class SqlCollabRepo:
         if runs:
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_worker w"
-                    " SET status = 'SKIPPED', updated_at = now()"
+                    "UPDATE public.sys_agent_collab_worker w"  # noqa: S608  # models 状态常量插值,无外部输入
+                    f" SET status = '{m.S_SKIPPED}', updated_at = now()"
                     " FROM public.sys_agent_collab_run r"
                     " WHERE w.run_id = r.id AND r.task_id = CAST(:t AS uuid)"
                     "   AND r.step_id = CAST(:s AS uuid)"
-                    "   AND w.status IN ('PENDING','RUNNING')"
+                    f"   AND w.status IN {m.sql_in(m.STEP_REQUEUE)}"
                 ),
                 {"t": task_id, "s": step_id},
             )
@@ -129,11 +129,11 @@ class SqlCollabRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "INSERT INTO public.sys_agent_collab_worker"
+                    "INSERT INTO public.sys_agent_collab_worker"  # noqa: S608  # models 状态常量插值,无外部输入
                     " (id, run_id, worker_no, subgoal, bot_key, status, trace_id)"
-                    " SELECT :i, r.id, :n, :g, :b, 'RUNNING', :tr"
+                    f" SELECT :i, r.id, :n, :g, :b, '{m.S_RUNNING}', :tr"
                     " FROM public.sys_agent_collab_run r"
-                    " WHERE r.id = CAST(:r AS uuid) AND r.status = 'RUNNING'"
+                    f" WHERE r.id = CAST(:r AS uuid) AND r.status = '{m.S_RUNNING}'"
                     " FOR UPDATE OF r"
                     " ON CONFLICT (run_id, worker_no) DO NOTHING RETURNING id"
                 ),
@@ -156,10 +156,10 @@ class SqlCollabRepo:
         rows = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_worker"
-                    " SET status = 'SKIPPED', updated_at = now()"
+                    "UPDATE public.sys_agent_collab_worker"  # noqa: S608  # models 状态常量插值,无外部输入
+                    f" SET status = '{m.S_SKIPPED}', updated_at = now()"
                     " WHERE run_id = CAST(:r AS uuid)"
-                    "   AND status IN ('PENDING','RUNNING') RETURNING id"
+                    f"   AND status IN {m.sql_in(m.STEP_REQUEUE)} RETURNING id"
                 ),
                 {"r": run_id},
             )
@@ -205,12 +205,12 @@ class SqlCollabRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_worker"
+                    "UPDATE public.sys_agent_collab_worker"  # noqa: S608  # models 状态常量插值,无外部输入
                     " SET status = :st, conclusion = CAST(:c AS jsonb),"
                     "     evidence = CAST(:e AS jsonb), usage = CAST(:u AS jsonb),"
                     "     trace_id = :tr, updated_at = now()"
                     " WHERE run_id = CAST(:r AS uuid) AND worker_no = :n"
-                    "   AND status = 'RUNNING' RETURNING id"
+                    f"   AND status = '{m.S_RUNNING}' RETURNING id"
                 ),
                 {
                     "r": run_id,
@@ -230,9 +230,9 @@ class SqlCollabRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "UPDATE public.sys_agent_collab_run"
+                    "UPDATE public.sys_agent_collab_run"  # noqa: S608  # models 状态常量插值,无外部输入
                     " SET status = :st, verdict = :v, updated_at = now()"
-                    " WHERE id = CAST(:r AS uuid) AND status = 'RUNNING' RETURNING id"
+                    f" WHERE id = CAST(:r AS uuid) AND status = '{m.S_RUNNING}' RETURNING id"
                 ),
                 {"r": run_id, "st": status, "v": verdict},
             )
@@ -257,12 +257,12 @@ class SqlCollabRepo:
         hit = (
             await self._s.execute(
                 text(
-                    "INSERT INTO public.sys_agent_collab_turn"
+                    "INSERT INTO public.sys_agent_collab_turn"  # noqa: S608  # models 状态常量插值,无外部输入
                     " (id, run_id, round_no, worker_no, kind, content, evidence, usage, trace_id)"
                     " SELECT :i, r.id, :rd, :n, :k, CAST(:c AS jsonb), CAST(:e AS jsonb),"
                     "        CAST(:u AS jsonb), :tr"
                     " FROM public.sys_agent_collab_run r"
-                    " WHERE r.id = CAST(:r AS uuid) AND r.status = 'RUNNING'"
+                    f" WHERE r.id = CAST(:r AS uuid) AND r.status = '{m.S_RUNNING}'"
                     " FOR UPDATE OF r"
                     " ON CONFLICT (run_id, round_no, worker_no) DO NOTHING RETURNING id"
                 ),

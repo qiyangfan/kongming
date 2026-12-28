@@ -104,25 +104,6 @@ class DocumentQueryRepo(DocumentRepoBase):  # pylint: disable=too-many-public-me
         )
         return [dict(r) for r in rows]
 
-    async def profile_row(self, *, document_id: str, tenant_id: str) -> dict[str, Any] | None:
-        """单文档画像行(回填/测试核对;缺失返回 None)。"""
-        row = (
-            (
-                await self._read(
-                    text(
-                        "SELECT document_id, title, profile_text, alias_keys,"
-                        " embedding IS NOT NULL AS has_embedding, updated_at"
-                        " FROM rag.document_profiles"
-                        " WHERE document_id=:doc AND tenant_id=:t"
-                    ),
-                    {"doc": document_id, "t": tenant_id},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        return None if row is None else dict(row)
-
     async def list_documents(
         self,
         *,

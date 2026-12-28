@@ -15,17 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from kongming.config import DEFAULT_FULLTEXT_TS_CONFIG
 from kongming.rag.document_imports import DocumentImportRepo
 from kongming.rag.documents_repo_common import DocumentRepoBase
-from kongming.rag.documents_repo_constants import (  # 再导出兼容旧引用与测试 monkeypatch
-    ENTITY_SEED_MAX_DF_RATIO as ENTITY_SEED_MAX_DF_RATIO,
-)
-from kongming.rag.documents_repo_constants import ENTITY_SEED_MIN_DF as ENTITY_SEED_MIN_DF
-from kongming.rag.documents_repo_constants import FALLBACK_MIN_SCORE as FALLBACK_MIN_SCORE
-from kongming.rag.documents_repo_constants import JOB_DONE as JOB_DONE
-from kongming.rag.documents_repo_constants import JOB_FAILED as JOB_FAILED
-from kongming.rag.documents_repo_constants import JOB_QUEUED as JOB_QUEUED
-from kongming.rag.documents_repo_constants import JOB_RUNNING as JOB_RUNNING
-from kongming.rag.documents_repo_constants import PROFILE_ALIAS_LIMIT as PROFILE_ALIAS_LIMIT
-from kongming.rag.documents_repo_constants import SEED_FETCH_MAX_ROWS as SEED_FETCH_MAX_ROWS
 from kongming.rag.documents_repo_entities import DocumentEntityRepo
 from kongming.rag.documents_repo_jobs import DocumentJobRepo
 from kongming.rag.documents_repo_query import DocumentQueryRepo
@@ -157,9 +146,6 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
             vector=vector,
             limit=limit,
         )
-
-    async def profile_row(self, *, document_id: str, tenant_id: str) -> dict[str, Any] | None:
-        return await self._query.profile_row(document_id=document_id, tenant_id=tenant_id)
 
     async def list_documents(
         self,
@@ -410,9 +396,6 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
             tenant_id=tenant_id,
             datasource_key=datasource_key,
         )
-
-    async def count_entities(self, *, document_id: str) -> int:
-        return await self._entities.count_entities(document_id=document_id)
 
     async def has_pending_entity_jobs(self, *, tenant_id: str, datasource_key: str) -> bool:
         return await self._jobs.has_pending_entity_jobs(

@@ -55,6 +55,32 @@ interface PeerAndChannel {
 }
 
 /** 释放通话相关的音轨、连接、AudioContext 与播放节点。 */
+/** 通话收尾单源:「静音→通知服务端→收媒体通道」的合法次序编进一处;
+ * awaitServer=true 先等服务端记挂断再收媒体(挂断按钮路径,审计必须记
+ * hung_up 而非通道断开);false 为 fire-and-forget(卸载路径,通知后台化)。
+ * refs 置空与终态分发是调用方语义(挂断/卸载/对端断开各不相同),不进本函数。 */
+async function teardownCall(
+  peer: PeerAndChannel | null,
+  callId: string | null,
+  opts: { awaitServer?: boolean } = {},
+): Promise<void> {
+  if (peer) {
+    peer.remoteAudio.muted = true;
+    peer.remoteAudio.pause();
+  }
+  if (!callId) {
+    releaseMedia(peer);
+    return;
+  }
+  if (opts.awaitServer) {
+    await hangUpVoiceCall(callId);
+    releaseMedia(peer);
+  } else {
+    void hangUpVoiceCall(callId);
+    releaseMedia(peer);
+  }
+}
+
 function releaseMedia(peer: PeerAndChannel | null): void {
   if (!peer) return;
   peer.dispose();
@@ -340,8 +366,7 @@ export function useVoiceCall(options: UseVoiceCallOptions) {
       peerRef.current = null;
       const callId = callIdRef.current;
       callIdRef.current = null;
-      releaseMedia(peer);
-      if (callId) void hangUpVoiceCall(callId);
+      void teardownCall(peer, callId);
     };
   }, []);
 

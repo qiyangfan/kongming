@@ -7,11 +7,13 @@ from typing import cast
 
 from kongming_agent import deps, numeric, sqlattribution
 from kongming_agent.graph import slots
+from kongming_agent.graph.budget import PromptBudgetExceeded
 from kongming_agent.graph.nodes.sqlgen import question_of
 from kongming_agent.graph.prompts import SUMMARIZE_SYSTEM
 from kongming_agent.graph.state import AgentState
+from kongming_agent.graph.streams import emit_event
 from kongming_agent.graph.summary_context import scalar_summary, summarize_context
-from kongming_agent.llm import LlmError
+from kongming_agent.llm import LlmError, prompt_budget_of
 from kongming_agent.llm_json import json_object
 from kongming_agent.schemagraph import column_comments, state_graph
 
@@ -127,7 +129,76 @@ def _summary_focus(
     )
 
 
-# ── 节点7:结构化洞察(stats 本地确定性 + 槽位契约渲染,违约走确定性兜底)──
+def _summarize_registry_context(
+    state: AgentState,
+    question: str,
+    columns: list[str],
+    rows: list[list[object]],
+    stats: dict[str, object],
+    focus: _SummaryFocus,
+) -> tuple[slots.SlotRegistry, str | None]:
+    """槽位注册表与带预算上下文的一次装配(context=None=预算降级走轮廓)。"""
+    registry = slots.build_registry(
+        question=question,
+        columns=columns,
+        rows=rows,
+        stats=stats,
+        compute_slots=state.get("compute_slots") or {},
+        aliases=slots.parse_schema_aliases(state.get("schema_hint") or ""),
+        column_labels=focus.labels,
+        label_question=focus.question,
+        label_index=focus.index,
+    )
+    context, _ = _budgeted_context(state, question, columns, rows, stats, registry, focus)
+    return registry, context
+
+
+def _budgeted_context(
+    state: AgentState,
+    question: str,
+    columns: list[str],
+    rows: list[list[object]],
+    stats: dict[str, object],
+    registry: slots.SlotRegistry,
+    focus: _SummaryFocus,
+) -> tuple[str | None, dict[str, int]]:
+    """带预算的模型上下文装配:LLM 未接线或预算超限(不可切段仍超)返回
+    None 走确定性兜底;裁剪随 trace 下发(与 doc/fused 同款,不静默降质)。"""
+    try:
+        llm = deps.get_llm()
+    except LlmError:
+        return None, {}
+    budget = prompt_budget_of(llm, "SUMMARIZE")
+    try:
+        context, cut, estimated = summarize_context(
+            question=question,
+            original_question=str(state.get("question") or ""),
+            columns=columns,
+            rows=rows,
+            stats=stats,
+            schema_hint=state.get("schema_hint") or "",
+            registry=registry,
+            skill_persona=state.get("skill_persona") or "",
+            budget_tokens=budget,
+        )
+    except PromptBudgetExceeded:
+        return None, {}
+    if cut:
+        emit_event(
+            "trace",
+            {
+                "node": "summarize",
+                "fields": {
+                    "kind": "prompt_budget",
+                    "budget_tokens": budget,
+                    "estimated_tokens": estimated,
+                    "cut": cut,
+                },
+            },
+        )
+    return context, cut
+
+
 async def summarize(state: AgentState) -> dict[str, object]:
     execution = state.get("execution")
     if execution is None or not execution.rows:
@@ -144,29 +215,23 @@ async def summarize(state: AgentState) -> dict[str, object]:
             "stats": stats,
         }
     focus = _summary_focus(state, question, columns, rows)
-    registry = slots.build_registry(
-        question=question,
-        columns=columns,
-        rows=rows,
-        stats=stats,
-        compute_slots=state.get("compute_slots") or {},
-        aliases=slots.parse_schema_aliases(state.get("schema_hint") or ""),
-        column_labels=focus.labels,
-        label_question=focus.question,
-        label_index=focus.index,
-    )
     # 上下文接地:行数+本地确定性统计+前 5 行——数值结论以 stats 为准,
     # 消除「只喂前 5 行以偏概全」的信息根源(冒烟 olist 状态分布说错最大值)
-    context = summarize_context(
-        question=question,
-        original_question=str(state.get("question") or ""),
-        columns=columns,
-        rows=rows,
-        stats=stats,
-        schema_hint=state.get("schema_hint") or "",
-        registry=registry,
-        skill_persona=state.get("skill_persona") or "",
-    )
+    # 四生成通道中本通道最后接入装配预算:超预算(不可切段仍超)降级确定性轮廓
+    registry, context = _summarize_registry_context(state, question, columns, rows, stats, focus)
+    if context is None:
+        slots.emit_contract_event(
+            node="summarize",
+            result=slots.ContractResult("", detail="prompt_budget"),
+            tier="outline",
+        )
+        return {
+            "summary": slots.outline_answer(
+                columns=columns, rows=rows, stats=stats, label_index=focus.index
+            ),
+            "insights": sqlattribution.insight_items(state.get("attribution_notes") or []),
+            "stats": stats,
+        }
     summary, insights = await _summarize_llm(state, context)
     rendered, rendered_insights, worst = slots.apply_summary_contract(registry, summary, insights)
     if rendered and slots.summary_mentions_label(

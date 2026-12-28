@@ -111,7 +111,7 @@ async def test_understand_prompt_includes_history_summary(
 
     stub = StubLlm("补全问题")
     monkeypatch.setattr(agent_deps, "get_llm", lambda: stub)
-    monkeypatch.setattr(nodes.deps, "get_llm", lambda: stub)
+    monkeypatch.setattr(agent_deps, "get_llm", lambda: stub)
     await nodes.understand(
         {"question": "当前问题", "history": ["上一问"], "history_summary": "早期限定条件"}
     )

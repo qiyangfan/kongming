@@ -22,7 +22,6 @@ from kongming_agent.describer import (
 )
 from kongming_agent.graph.budget import PromptBudgetExceeded
 from kongming_agent.graph.build import get_graph
-from kongming_agent.graph.extract_prompt import EXTRACT_MEMORY_SYSTEM
 from kongming_agent.graph.react import get_react_graph, react_recursion_limit
 from kongming_agent.graph.state import (
     DEFAULT_DATASOURCE_KEY,
@@ -30,9 +29,11 @@ from kongming_agent.graph.state import (
     AgentState,
 )
 from kongming_agent.inflight import abort_inflight, in_owned_task
+from kongming_agent.internal_callback import llm_callback as _llm_callback
 from kongming_agent.llm import LlmError
 from kongming_agent.llm_usage import collect_usage
 from kongming_agent.logging_setup import setup_logging
+from kongming_agent.memory_api import router as memory_router
 from kongming_agent.prompt_fingerprint import prompt_fingerprint
 
 # F1 拆分:问答契约与检查点恢复协议各自成模块;此处 re-export 维持
@@ -63,10 +64,6 @@ log = logging.getLogger(__name__)
 _settings = Settings()
 _settings.fail_closed_checks()
 
-# prompt 资产指纹(启动期一次计算,纯函数同源;任一字变化即换指纹,
-# 跨重启稳定)——随每轮 QueryOut 携带,api 侧落 chat_message.prompt_version
-_PROMPT_VERSION = prompt_fingerprint()
-
 # SQL 安全引擎启动自检(validate 预检解析底座;失败告警降级 builtin,不阻断)
 from kongming_agent import sqlguard  # noqa: E402
 
@@ -81,6 +78,7 @@ app = FastAPI(
 )
 app.include_router(session_summary_router)
 app.include_router(vision_page_router)
+app.include_router(memory_router)
 
 
 @app.middleware("http")
@@ -168,23 +166,6 @@ async def describe_table_endpoint(req: DescribeTableIn) -> DescribeTableOut:
         sample_queries=described.sample_queries,
         alias=described.alias,
     )
-
-
-async def _llm_callback[T, R](
-    fn: Callable[[], Awaitable[T]],
-    on_error: Callable[[], R],
-    on_success: Callable[[T], R],
-) -> R:
-    """内部 LLM 回调端点骨架:调用 → 领域错误降级 → 成功映射;
-    六个 /internal/* 判读端点共用,失败不抛 5xx 的契约由 on_error 承载。"""
-    try:
-        out = await fn()
-    except Exception:
-        # 领域层已把可预期失败收敛为各自 Error 类型;此处统一降级,
-        # 意外异常同口径(api 侧只认降级字段),但日志留痕便于排障
-        log.exception("内部 LLM 回调执行异常")
-        return on_error()
-    return on_success(out)
 
 
 class TitleIn(BaseModel):
@@ -358,18 +339,6 @@ async def suggest_questions_endpoint(req: SuggestQuestionsIn) -> SuggestQuestion
     return await _llm_callback(call, on_error, on_ok)
 
 
-class ExtractMemoryIn(BaseModel):
-    """记忆提取请求(api 回调,成功问答轮后台任务)。"""
-
-    question: str = Field(min_length=1, max_length=2000)
-    answer: str = Field(default="", max_length=2000)  # 摘要(截断后)
-
-
-class ExtractMemoryOut(BaseModel):
-    # 槽位 patch 形态 [{preferred_datasource:"…"}];metric_aliases 可为数组
-    memories: list[dict[str, object]] = []  # ≤3;空=无值得写入槽位
-
-
 @app.get("/internal/models", tags=["internal"])
 async def list_models() -> dict[str, list[str]]:
     """注册表模型名(Bot model 校验用;agent 唯一真理源)。"""
@@ -497,50 +466,6 @@ async def generate_report(req: GenerateReportIn) -> dict[str, object]:
         api=deps.get_api(),
         settings=_settings,
     )
-
-
-@app.post("/internal/extract-memory", response_model=ExtractMemoryOut, tags=["internal"])
-async def extract_memory_endpoint(req: ExtractMemoryIn) -> ExtractMemoryOut:
-    """LLM 记忆提取(隐式路径;全新撰写 prompt,非上游逐字资产);
-    失败/畸形收敛空数组(api 侧静默跳过)。"""
-    from kongming_agent.graph.nodes import parse_summary_json
-
-    async def call() -> str:
-        return await deps.get_llm().chat(
-            EXTRACT_MEMORY_SYSTEM,
-            f"用户问题:{req.question}\n助手答复:{req.answer[:1000]}\n\n输出 JSON:",
-            temperature=0.1,
-            max_tokens=300,
-            task="EXTRACT",  # 任务路由(缺省主模型)
-        )
-
-    def on_error() -> ExtractMemoryOut:
-        return ExtractMemoryOut()
-
-    return await _llm_callback(call, on_error, _memory_out(parse_summary_json))
-
-
-def _memory_out(
-    parse_summary_json: Callable[[str], dict[str, object]],
-) -> Callable[[str], ExtractMemoryOut]:
-    """extract-memory 成功映射:LLM 原始输出 → 槽位清单(过滤空槽,截取 3 条);
-    畸形 JSON 由 parse_summary_json 收敛空 dict,同走空数组降级。"""
-
-    def on_ok(raw: str) -> ExtractMemoryOut:
-        parsed = parse_summary_json(raw)
-        out: list[dict[str, object]] = []
-        memories_raw = parsed.get("memories")
-        # isinstance 收窄产物元素型仍 Unknown,守卫后 cast 再用(判定序不变)
-        for item in cast("list[object]", memories_raw if isinstance(memories_raw, list) else []):
-            typed = cast("dict[str, object]", item) if isinstance(item, dict) else None
-            if typed is None:
-                continue
-            kept = {str(k): v for k, v in typed.items() if v is not None and v != "" and v != []}
-            if kept:
-                out.append(kept)
-        return ExtractMemoryOut(memories=out[:3])
-
-    return on_ok
 
 
 @app.post("/query", response_model=QueryOut, tags=["agent"])

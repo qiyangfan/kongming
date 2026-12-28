@@ -40,7 +40,7 @@ class RerankError(Exception):
 
 
 class RerankPort(Protocol):
-    """retrieve_docs 消费的精排端口(结构化类型;实现=DocReranker/测试假体)。
+    """retrieve_docs_with_plan 消费的精排端口(结构化类型;实现=DocReranker/测试假体)。
 
     model/pool_topk/score_threshold 随端口下发:候选池扩量与阈值语义归
     精排级自身,检索编排不读部署配置。"""

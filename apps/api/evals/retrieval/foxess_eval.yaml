@@ -1,0 +1,77 @@
+dataset:
+  tenant: default
+  datasource_key: foxess
+  corpus_dir: corpus_foxess
+  top_k: 12
+  min_questions: 7
+  min_multihop: 6
+  # 真实小语料题集不设坏档闸下限;环境级异常仍有试跑断言拦截(非 200/实体作业未清空)
+  min_macro_recall: 0.0
+questions:
+  - id: foxess_s_mppt
+    question: T-G3 的 MPPT 效率是多少？
+    category: single_hop
+    gold:
+      - doc: t_g3.md
+        snippets:
+          - MPPT效率 [%]
+  - id: foxess_m_tg3
+    question: T-G3 的最大效率和最高海拔分别是多少？
+    category: multi_hop_doc
+    gold:
+      - doc: t_g3.md
+        snippets:
+          - 最大效率 [%]
+          - 最高海拔 [m]
+  - id: foxess_x_h3_eff
+    question: H3 Pro 和 H3 Smart 的最大效率分别是多少？
+    category: multi_hop_cross
+    gold:
+      - doc: h3_pro.md
+        snippets:
+          - 最大效率 [%]
+      - doc: h3_smart.md
+        snippets:
+          - 最大效率 [%]
+  - id: foxess_x_ep_cap
+    question: EP5 和 EP6 的额定容量和最大并联数量分别是多少？
+    category: multi_hop_cross
+    gold:
+      - doc: ep5.md
+        snippets:
+          - 额定容量 [kWh］
+          - 最多支持4块电池并联
+      - doc: ep6.md
+        snippets:
+          - 额定容量 [kWh］
+          - 最多支持4块电池并联
+  - id: foxess_x_t_eff
+    question: T-G3 和 T-Pro 的最大效率分别是多少？
+    category: multi_hop_cross
+    gold:
+      - doc: t_g3.md
+        snippets:
+          - 最大效率 [%]
+      - doc: t_pro.md
+        snippets:
+          - 最大效率 [%]
+  - id: foxess_x_h3_weight
+    question: H3 Pro 和 H3 Smart 的净重分别是多少？
+    category: multi_hop_cross
+    gold:
+      - doc: h3_pro.md
+        snippets:
+          - 净重 [kg]
+      - doc: h3_smart.md
+        snippets:
+          - 净重 [kg]
+  - id: foxess_x_ep_compat
+    question: EP5 兼容哪些 PCS 系列？其中 H3 Pro 的最大效率是多少？
+    category: multi_hop_cross
+    gold:
+      - doc: ep5.md
+        snippets:
+          - 兼容 PCS
+      - doc: h3_pro.md
+        snippets:
+          - 最大效率 [%]

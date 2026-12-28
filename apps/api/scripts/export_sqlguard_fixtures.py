@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kongming.datascope import rewrite
 from kongming.datascope.models import FilterType, ScopeFilter
-from kongming.sqlfw import firewall
+from kongming.sqlfw import guard
 from kongming.sqlfw.case_corpus import (
     FW_BLOCK,
     FW_PASS,
@@ -66,12 +66,12 @@ def _verdict_dict(passed: bool, reason: str | None) -> dict[str, Any]:
 def _builtin_case(sql: str, allowed: list[str] | None, with_rewrite: bool) -> dict[str, Any]:
     """单用例:内置实现现算期望(与引擎 replay 的键位约定一致)。"""
     expect: dict[str, Any] = {}
-    v = firewall.check(sql)
+    v = guard.check(sql)
     expect["check"] = _verdict_dict(v.passed, v.reason)
     if allowed is not None:
-        v2 = firewall.check_schema_scope(sql, set(allowed))
+        v2 = guard.check_schema_scope(sql, set(allowed))
         expect["check_schema_scope"] = _verdict_dict(v2.passed, v2.reason)
-    v3 = firewall.check_reserved_tables(sql)
+    v3 = guard.check_reserved_tables(sql)
     expect["check_reserved_tables"] = _verdict_dict(v3.passed, v3.reason)
 
     # 只记录解析成功后的主表引用;解析失败时省略该字段。

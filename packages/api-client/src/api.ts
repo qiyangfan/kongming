@@ -222,13 +222,22 @@ async function toStatusError(
   return err;
 }
 
+/* 401 单飞刷新重放内核:replayable=false 的路径(登录/刷新自身)不重放(避免递归) */
+async function withReplay(
+  send: () => Promise<Response>,
+  replayable = true,
+): Promise<Response> {
+  let resp = await send();
+  if (resp.status === 401 && replayable && (await tryRefresh())) {
+    resp = await send();
+  }
+  return resp;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // 登录/刷新自身的 401 不重放(避免递归)
   const replayable = path !== "/auth/login" && path !== "/auth/refresh";
-  let resp = await doFetch(path, init);
-  if (resp.status === 401 && replayable && (await tryRefresh())) {
-    resp = await doFetch(path, init);
-  }
+  const resp = await withReplay(() => doFetch(path, init), replayable);
   if (!resp.ok) throw await toStatusError(resp);
   if (resp.status === 204) return undefined as T;
   return (await resp.json()) as T;
@@ -236,21 +245,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 /** 文件下载类请求(导出):401 重放与错误转译同 request;返回原始 Response,调用方取 blob 前须先辨 JSON 错误形态 */
 async function postBlob(path: string, body: unknown): Promise<Response> {
-  const init = { method: "POST", body: JSON.stringify(body) };
-  let resp = await doFetch(path, init);
-  if (resp.status === 401 && (await tryRefresh())) {
-    resp = await doFetch(path, init);
-  }
+  const resp = await withReplay(() =>
+    doFetch(path, { method: "POST", body: JSON.stringify(body) }),
+  );
   if (!resp.ok) throw await toStatusError(resp);
   return resp;
 }
 
 /** GET 文件下载类请求(报告导出):错误语义与 postBlob 同构 */
 async function getBlob(path: string): Promise<Response> {
-  let resp = await doFetch(path);
-  if (resp.status === 401 && (await tryRefresh())) {
-    resp = await doFetch(path);
-  }
+  const resp = await withReplay(() => doFetch(path));
   if (!resp.ok) throw await toStatusError(resp);
   return resp;
 }
@@ -400,14 +404,9 @@ export async function readSseStream(
   return terminated;
 }
 
-/* 带 401 单飞刷新重试的 POST 请求 */
-async function postWithRefresh(
-  path: string,
-  init: RequestInit,
-): Promise<Response> {
-  const resp = await doFetch(path, init);
-  if (resp.status === 401 && (await tryRefresh())) return doFetch(path, init);
-  return resp;
+/* 带 401 单飞刷新重试的 POST 请求(SSE 流;重放语义收口在 withReplay) */
+function postWithRefresh(path: string, init: RequestInit): Promise<Response> {
+  return withReplay(() => doFetch(path, init));
 }
 
 /* 读流并分发帧;主动取消时静默返回(迟到事件由守卫丢弃),其余异常转人类文案 */
@@ -427,13 +426,8 @@ async function drainSseStream(
 }
 
 /* 带 401 单飞刷新重试的 GET 请求 */
-async function getWithRefresh(
-  path: string,
-  init: RequestInit,
-): Promise<Response> {
-  const resp = await doFetch(path, init);
-  if (resp.status === 401 && (await tryRefresh())) return doFetch(path, init);
-  return resp;
+function getWithRefresh(path: string, init: RequestInit): Promise<Response> {
+  return withReplay(() => doFetch(path, init));
 }
 
 /**

@@ -62,14 +62,18 @@ art.apply_scope_filter("USER_EQ", "create_by", ["u-1"])
 
 ## 位置与门禁
 
-连弩为 kongming monorepo 共享包(`packages/liannu`),apps/api 与 apps/agent
-以 uv path 依赖引入;lint/type 随 api 门禁覆盖,对拍基线回放走根 `make check`
-的 `liannu-check` 目标(Rust 侧 cargo fmt/clippy/test + Python 侧全量门禁)。
-引擎为纯计算库,不触 DB 驱动,满足 kongming agent 面
-import-linter 契约(禁 asyncpg/sqlalchemy/psycopg/redis)。
+**定性:第 1 代引擎留存。** 生产消费的 SQL 安全引擎是独立仓
+`longzhong/liannu` 发布的 PyPI 包 `liannu==3.x`,apps/api 与 apps/agent 均从
+PyPI registry 解析,**不经本目录 path 依赖**。本目录作为一代引擎的行为基线
+资产保留:`make check` 的 `liannu-check` 目标对其跑 Rust 侧 cargo
+fmt/clippy/test + Python 侧全量门禁,冻结对拍 fixture
+(`tests/fixtures/kongming_baseline.json`)回放保证引擎可替换性留证(ADR-017)。
+引擎为纯计算库,不触 DB 驱动。
+
+**本目录版本号(pyproject/Cargo 0.2.0)不代表任何发布版本,勿据此发版。**
 
 **开发环境需 Rust 工具链(cargo ≥1.85)**:`uv sync` 经 maturin 构建原生扩展;
 CI 的 runner 自带 rustup/stable,Docker 构建期在 deps 阶段安装工具链。
 
-升版:改本包 `pyproject.toml` 与 `Cargo.toml` 版本号,同步两进程
-`pyproject.toml` 的 `==` 版本声明(`make check` 全绿后提交)。
+新引擎(3.x)的开发、发布与 kongming 两进程的 `==` pin 同步,均在独立仓
+完成;本目录不随其升版。

@@ -318,7 +318,7 @@ class ChatGuardrail:
     async def check_input(
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> tuple[bool, list[str]]:
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         async with get_sessionmaker()() as s:
             svc = open_guardrail_service(s)
@@ -330,7 +330,7 @@ class ChatGuardrail:
     async def filter_output(
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> list[str]:
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         async with get_sessionmaker()() as s:
             svc = open_guardrail_service(s)

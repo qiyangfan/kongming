@@ -15,7 +15,7 @@ from kongming_agent.graph.state import (
 )
 from kongming_agent.llm import LlmError
 from kongming_agent.llm_json import json_object
-from kongming_agent.llm_usage import collect_usage
+from kongming_agent.llm_usage import collect_usage, usage_summary
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -543,21 +543,15 @@ class ReportOrchestrator:
     # ── 工具 ──
 
     def _tokens(self) -> int:
-        def _num(key: str) -> int:
-            return sum(int(cast("int", r.get(key) or 0)) for r in self._collector)
-
-        return _num("prompt_tokens") + _num("completion_tokens")
+        """已消耗 token 总量(预算闸;prompt/completion 求和)。"""
+        summary = usage_summary(self._collector, elapsed_ms=0)
+        return int(cast("int", summary["prompt_tokens"])) + int(
+            cast("int", summary["completion_tokens"])
+        )
 
     def _usage_summary(self) -> dict[str, object]:
-        def _num(key: str) -> int:
-            return sum(int(cast("int", r.get(key) or 0)) for r in self._collector)
-
-        return {
-            "llm_calls": len(self._collector),
-            "prompt_tokens": _num("prompt_tokens"),
-            "completion_tokens": _num("completion_tokens"),
-            "elapsed_ms": self._budget.elapsed_ms(),
-        }
+        """用量汇总(prompt/completion 分列单源在 llm_usage.usage_summary)。"""
+        return usage_summary(self._collector, elapsed_ms=self._budget.elapsed_ms())
 
     def _mark_budget_stop(self, leaves: list[_Leaf]) -> None:
         self._partial = True

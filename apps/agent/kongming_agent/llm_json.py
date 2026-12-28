@@ -37,3 +37,19 @@ def json_object(raw: str) -> dict[str, object] | None:
     except ValueError:
         return None
     return cast("dict[str, object]", obj) if isinstance(obj, dict) else None
+
+
+def json_array(raw: str) -> list[object]:
+    """LLM 输出 → JSON 数组(剥围栏+取首尾方括号子串;无数组/非数组/畸形
+    JSON 抛 ValueError/TypeError,畸形拒绝语义由调用方翻译为领域错误)。"""
+    text = strip_fence(raw)
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        raise ValueError("LLM 输出无数组")
+    try:
+        obj = json.loads(text[start : end + 1])
+    except ValueError as e:
+        raise ValueError(f"LLM 输出 JSON 畸形: {e}") from e
+    if not isinstance(obj, list):
+        raise TypeError("LLM 输出非数组")
+    return cast("list[object]", obj)

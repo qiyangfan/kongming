@@ -9,13 +9,10 @@ import asyncio
 import logging
 from collections import deque
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-
-if TYPE_CHECKING:
-    from kongming.guardrail.service import GuardrailService
 
 from kongming.db import get_sessionmaker, uuid7
 
@@ -235,10 +232,3 @@ class SqlGuardrailRepo(SqlGuardrailAuditWriter):
             .all()
         )
         return [dict(r) for r in rows], int(total)
-
-
-def open_guardrail_service(s: AsyncSession) -> "GuardrailService":
-    """装配 GuardrailService 的单点工厂:九处调用点共用,新增构造参数只改这里。"""
-    from kongming.guardrail.service import GuardrailService
-
-    return GuardrailService(SqlGuardrailRepo(s), SqlGuardrailAuditWriter())

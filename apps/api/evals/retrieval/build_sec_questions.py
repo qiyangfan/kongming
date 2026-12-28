@@ -32,9 +32,8 @@ if str(ROOT) not in sys.path:
 
 from evals.retrieval_dataset import check_dataset  # noqa: E402
 from kongming.rag.chunker import chunk_document  # noqa: E402
-from kongming.rag.entity_roles import is_bridgeable_anchor  # noqa: E402
+from kongming.rag.entity_roles import ANCHOR_ROLES, is_bridgeable_anchor  # noqa: E402
 
-ANCHOR_ROLES = ("OPERATOR", "REGISTRATION", "MODEL", "PRODUCT", "CONTRACT_ID", "ORG")
 MIN_SNIPPET = 40
 MAX_DF_RATIO = 0.25
 # 监管与市场基础设施样板词:出现在大量申报里,当作桥接键只会把无关申报连起来

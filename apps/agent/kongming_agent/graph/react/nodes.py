@@ -10,10 +10,11 @@ from typing import cast
 
 from langgraph.types import interrupt
 
-from kongming_agent import deps, numeric, sqlguard
+from kongming_agent import deps, numeric
 from kongming_agent import todos as todo_mod
 from kongming_agent.apiclient import ToolExecuteOutcome
 from kongming_agent.graph import slots
+from kongming_agent.graph.finalize_pipeline import scalar_gate
 from kongming_agent.graph.nodes import compute_stats
 from kongming_agent.graph.react.prompts import (
     build_react_system,
@@ -664,27 +665,19 @@ def _contract_summary(
     """终稿按槽位契约收口:单次标量确定性作答;多次执行按作用域引用;违约走轮廓。"""
     question = _resolved_question(state)
     scopes = state.get("result_scopes") or []
-    # 多次执行时最终答案可能要综合各轮结果,最后一次即使为标量也不得覆盖
-    if (
-        len(scopes) <= 1
-        and "{{" not in raw_answer
-        and len(execution.rows) == 1
-        and len(execution.columns) == 1
-        and len(execution.rows[0]) == 1
-    ):
-        cell = execution.rows[0][0]
-        if slots.is_scalar_number(cell):
-            summary = slots.scalar_answer(
-                column=execution.columns[0],
-                value=cell,
-                question=question,
-                unit_question=str(state.get("question") or ""),
-                aggregate=sqlguard.scalar_aggregate_kind(state.get("last_sql") or ""),
-            )
-            slots.emit_contract_event(
-                node="react_finalize", result=slots.ContractResult(summary), tier="scalar"
-            )
-            return summary
+    # 多次执行时最终答案可能要综合各轮结果,最后一次即使为标量也不得覆盖;
+    # 模板占位未渲染的终稿不得被标量门覆盖(门单源在 finalize_pipeline)
+    if len(scopes) <= 1 and "{{" not in raw_answer:
+        scalar = scalar_gate(
+            columns=execution.columns,
+            rows=execution.rows,
+            question=question,
+            unit_question=str(state.get("question") or ""),
+            aggregate_sql=str(state.get("last_sql") or ""),
+            node="react_finalize",
+        )
+        if scalar is not None:
+            return scalar
     registry: slots.SlotRegistry | slots.ScopedSlotRegistry
     if scopes:
         registries = [

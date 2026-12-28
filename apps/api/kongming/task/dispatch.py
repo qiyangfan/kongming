@@ -12,8 +12,8 @@ from kongming.chat.agent_client import AgentClient
 from kongming.config import get_settings
 from kongming.db import get_sessionmaker
 from kongming.task import models as m
-from kongming.task.collab_repo import SqlCollabLedgerRepo
-from kongming.task.service import TaskConflict, TaskInvalidTransition, TaskService
+from kongming.task.dependencies import get_task_service
+from kongming.task.errors import TaskConflict, TaskInvalidTransition
 from kongming.task.system_repo import SqlTaskSystemRepo
 
 log = logging.getLogger(__name__)
@@ -150,7 +150,9 @@ class _Collector:
             return
         async with get_sessionmaker()() as session:
             try:
-                await TaskService(SqlCollabLedgerRepo(session)).finish(
+                # 组合根工厂装配(携 graph_repo):缺 graph_repo 时终态收口
+                # 不清理图级快照(purge 静默空转),与内部端点行为分叉
+                await get_task_service(session).finish(
                     task_id=self._task_id,
                     tenant_id=str(fresh["tenant_id"]),
                     status=status,

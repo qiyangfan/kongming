@@ -31,10 +31,12 @@ from kongming.app_registry import bind_app
 from kongming.attachment.router import chat_router as attachment_chat_router
 from kongming.attachment.router import internal_router as attachment_internal_router
 from kongming.audit.context import ClientIpMiddleware
+from kongming.audit.http_api import register_audit_error_handlers
 from kongming.audit.router import router as audit_router
 from kongming.auth.router import register_auth_error_handlers
 from kongming.auth.router import router as auth_router
 from kongming.auth.seed import seed_all
+from kongming.bot.http_api import register_bot_error_handlers
 from kongming.bot.router import public_router as bot_public_router
 from kongming.bot.router import router as bot_router
 from kongming.chat.dependencies import install_turn_canceler
@@ -60,6 +62,7 @@ from kongming.internal.router import router as internal_router
 from kongming.llmusage.router import internal_router as llmusage_internal_router
 from kongming.llmusage.router import router as llmusage_router
 from kongming.logging_setup import setup_logging
+from kongming.mcp.http_api import register_mcp_error_handlers
 from kongming.mcp.inbound import McpInboundProxy
 from kongming.mcp.router import router as mcp_router
 from kongming.memory.router import router as memory_router
@@ -81,6 +84,7 @@ from kongming.system.router import router as system_router
 from kongming.task.http_api import register_task_error_handlers
 from kongming.task.router import internal_router as task_internal_router
 from kongming.task.router import router as task_router
+from kongming.team.http_api import register_team_error_handlers
 from kongming.team.router import router as team_router
 from kongming.toolcall import registry as tool_registry
 from kongming.toolcall.router import chat_router as toolcall_chat_router
@@ -92,6 +96,7 @@ from kongming.trigger.dependencies import stop_scheduler as stop_trigger_schedul
 from kongming.trigger.router import router as trigger_router
 from kongming.trigger.router import webhook_router as trigger_webhook_router
 from kongming.voice.router import router as voice_router
+from kongming.workflow.http_api import register_workflow_error_handlers
 from kongming.workflow.router import router as workflow_router
 
 log = logging.getLogger(__name__)
@@ -224,13 +229,13 @@ def _self_check_and_configure_sqlguard() -> None:
 
 async def _mark_stale_tasks_interrupted() -> None:
     """重启扫描——存量 RUNNING/PLANNING 任务标记 INTERRUPTED(不谎称完成),
-    顺带清理挂起超 TTL 的审批步骤(必须经 service:repo 直调会漏掉审批清扫)。"""
+    顺带清理挂起超 TTL 的审批步骤与过期图内确认(必须经组合根工厂:缺
+    graph_repo 构造会漏掉审批与图内确认清扫)。"""
     from kongming.db import get_sessionmaker as _gsm
-    from kongming.task.collab_repo import SqlCollabLedgerRepo as SqlTaskRepo
-    from kongming.task.service import TaskService
+    from kongming.task.dependencies import get_task_service
 
     async with _gsm()() as s:
-        n = await TaskService(SqlTaskRepo(s)).mark_interrupted_stale()
+        n = await get_task_service(s).mark_interrupted_stale()
         await s.commit()
         if n:
             log.info("启动扫描:%d 个存量任务标记 INTERRUPTED(含超时审批清理)", n)
@@ -579,6 +584,11 @@ register_chat_error_handlers(app)
 register_task_error_handlers(app)
 register_report_error_handlers(app)
 register_rag_error_handlers(app)
+register_bot_error_handlers(app)
+register_team_error_handlers(app)
+register_audit_error_handlers(app)
+register_workflow_error_handlers(app)
+register_mcp_error_handlers(app)
 
 
 @app.get("/healthz", tags=["ops"])

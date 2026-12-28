@@ -14,6 +14,8 @@ from kongming.auth.seed import seed_all
 from kongming.chat.agent_client import AgentReply
 from kongming.chat.dependencies import get_agent_client
 from kongming.config import get_settings
+from kongming.guardrail import service as guardrail_service
+from kongming.guardrail.service import GuardrailService
 from kongming.main import app
 from tests.conftest import MakeUser
 from tests.test_chat_query import _auth, _bind, _default_tenant_id, _login
@@ -515,3 +517,150 @@ async def test_r1_l9_sql_field_filtered(
     assert "你是 PostgreSQL" not in body.get("sql", "")
     audits = await _guard_audits(session, gtype="output")
     assert any(a["rule_name"] == "out_sysprompt_leak" for a in audits)
+
+
+# ============ fail-closed 故障分支(判定不确定一律从严,spec 铁律;单测直注故障) ============
+
+
+class _EmptyStore:
+    """无覆盖配置的内存配置存储。"""
+
+    async def list_overrides(self) -> dict[str, dict[str, Any]]:
+        return {}
+
+    async def upsert_override(self, **kw: Any) -> None:
+        return None
+
+
+class _RecordingAudit:
+    """记录审计调用的假写入器。"""
+
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    async def record(self, **kw: Any) -> None:
+        self.records.append(kw)
+
+
+def _svc() -> tuple[GuardrailService, _RecordingAudit]:
+    audit = _RecordingAudit()
+    return GuardrailService(_EmptyStore(), audit), audit
+
+
+async def test_input_engine_fail_closed_blocks_and_audits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """输入判定引擎异常:fail-closed 拦截 + __fail_closed__ 审计落一条。"""
+    svc, audit = _svc()
+
+    def _boom(*args: Any, **kw: Any) -> str:
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(guardrail_service, "evaluate_text", _boom)
+    verdict = await svc.evaluate_input(
+        trace_id="t-fc1", user_id="u1", tenant_id="t1", texts=["任意问句"]
+    )
+    assert verdict.blocked is True
+    assert [h.rule_name for h in verdict.hits] == ["__fail_closed__"]
+    assert audit.records == [
+        {
+            "trace_id": "t-fc1",
+            "user_id": "u1",
+            "tenant_id": "t1",
+            "guardrail_type": "input",
+            "rule_name": "__fail_closed__",
+            "action": "blocked",
+            "content_digest": "输入护栏判定异常(fail-closed)",
+        }
+    ]
+
+
+async def test_output_config_fail_closed_replaces_and_audits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """输出配置读取异常:全部替换安全文案(空白原文保留)+ 审计。"""
+    svc, audit = _svc()
+
+    async def _boom(tenant_id: str) -> list[object]:
+        raise RuntimeError("config down")
+
+    monkeypatch.setattr(svc, "_configs", _boom)
+    out = await svc.evaluate_outputs(
+        trace_id="t-fc2",
+        user_id="u1",
+        tenant_id="t1",
+        texts=["答案甲", "  "],
+        safe_replacement="SAFE",
+    )
+    assert out == ["SAFE", "  "]
+    assert [a["guardrail_type"] for a in audit.records] == ["output"]
+    assert audit.records[0]["rule_name"] == "__fail_closed__"
+
+
+async def test_output_engine_fail_closed_replaces_per_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """输出判定逐条异常:异常条替换安全文案,其余条不受牵连。"""
+    svc, audit = _svc()
+
+    def _boom(text: str, configs: list[object], gtype: str) -> str:
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(guardrail_service, "evaluate_text", _boom)
+    out = await svc.evaluate_outputs(
+        trace_id="t-fc3",
+        user_id="u1",
+        tenant_id="t1",
+        texts=["答案甲", "  "],
+        safe_replacement="SAFE",
+    )
+    assert out == ["SAFE", "  "]
+    assert len(audit.records) == 1
+    assert audit.records[0]["guardrail_type"] == "output"
+
+
+async def test_intent_config_fail_closed_rejects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """意图审核配置异常:fail-closed 拒绝写工具 + 审计。"""
+    svc, audit = _svc()
+
+    async def _boom(tenant_id: str) -> list[object]:
+        raise RuntimeError("config down")
+
+    monkeypatch.setattr(svc, "_configs", _boom)
+    allowed = await svc.review_tool_intent(
+        trace_id="t-fc4", user_id="u1", tenant_id="t1", tool_write=True, write_attempts=1
+    )
+    assert allowed is False
+    assert [a["guardrail_type"] for a in audit.records] == ["tool_intent"]
+    assert audit.records[0]["rule_name"] == "__fail_closed__"
+
+
+async def test_intent_non_write_tool_passes_without_config() -> None:
+    """非写工具不触发意图审核:零审计直接放行。"""
+    svc, audit = _svc()
+    allowed = await svc.review_tool_intent(
+        trace_id="t-fc5", user_id="u1", tenant_id="t1", tool_write=False, write_attempts=99
+    )
+    assert allowed is True
+    assert audit.records == []
+
+
+class _BoomStore:
+    """读取即故障的配置存储(降级注册表缺省路径)。"""
+
+    async def list_overrides(self) -> dict[str, dict[str, Any]]:
+        raise RuntimeError("store down")
+
+    async def upsert_override(self, **kw: Any) -> None:
+        return None
+
+
+async def test_config_read_failure_falls_back_to_registry() -> None:
+    """配置读失败:按注册表缺省从严合并,干净问句不误拦。"""
+    audit = _RecordingAudit()
+    svc = GuardrailService(_BoomStore(), audit)
+    verdict = await svc.evaluate_input(
+        trace_id="t-fc6", user_id="u1", tenant_id="t1", texts=["今天天气如何"]
+    )
+    assert verdict.blocked is False
+    assert audit.records == []

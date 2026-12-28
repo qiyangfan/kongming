@@ -6,6 +6,7 @@ import { BookOpen, GitBranch } from "lucide-react";
 
 import { EChart, themedTooltip } from "@kongming/api-client/echarts";
 import { STAGE_LABELS } from "@kongming/ui/stream-card";
+import { CHART_HEIGHT } from "@kongming/ui/chart-height";
 import {
   Dialog,
   DialogContent,
@@ -92,7 +93,7 @@ export function QualityTrendChart({ points }: { points: QualityTrendPoint[] }) {
       ],
     };
   }, [points]);
-  return <EChart option={option} notMerge style={{ height: 240 }} />;
+  return <EChart option={option} notMerge style={{ height: CHART_HEIGHT.md }} />;
 }
 
 /** 时间线抽屉(trace_id 跳转;与 UsagePage 复用同一 usageTimeline 端点) */

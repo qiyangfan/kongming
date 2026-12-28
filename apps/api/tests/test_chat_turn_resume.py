@@ -9,7 +9,7 @@
 import asyncio
 import json
 import re
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
 from typing import Any, cast
 
 import pytest
@@ -207,8 +207,15 @@ async def test_redis_replay_roundtrip_and_ttl() -> None:
     frames = await store.read(trace_id, None)
     assert [json.loads(p)["type"] for _, p in frames] == ["stage", "result"]
     after_first = frames[0][0]
-    tailed = [entry async for entry in store.tail(trace_id, after_first)]
-    payloads = [entry[1] for entry in tailed if entry is not None]
+    # tail 的设计终止条件是「空读且键消失」;本用例没有生产写入者,键始终在,
+    # 续读只会按粒度心跳下去——按帧数有界收口,只断言剩余帧及时送达
+    tail_iter = cast("AsyncGenerator[tuple[str, str] | None]", store.tail(trace_id, after_first))
+    payloads: list[str] = []
+    while len(payloads) < 1:
+        entry = await asyncio.wait_for(tail_iter.__anext__(), timeout=2)
+        if entry is not None:
+            payloads.append(entry[1])
+    await tail_iter.aclose()
     assert [json.loads(p)["type"] for p in payloads] == ["result"]
     await store.finish(trace_id)
     ttl = await redis.ttl(f"chat:replay:{trace_id}")

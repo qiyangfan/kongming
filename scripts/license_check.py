@@ -29,6 +29,7 @@ PY_ALLOWED = {
     "3-CLAUSE BSD LICENSE",
     "APACHE",
     "APACHE-2.0",
+    "APACHE 2.0",
     "APACHE SOFTWARE LICENSE",
     "ISC",
     "ISCL",

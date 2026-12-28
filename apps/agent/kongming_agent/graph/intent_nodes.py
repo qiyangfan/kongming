@@ -37,7 +37,7 @@ from kongming_agent.graph.state import (
     fused_takes_over,
 )
 from kongming_agent.graph.streams import emit_event
-from kongming_agent.llm import LlmError
+from kongming_agent.llm import LlmError, prompt_budget_of
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -153,6 +153,15 @@ def parse_intent_route(raw: str) -> tuple[str, float, str, bool, str, tuple[str,
     )
 
 
+def _emit_route_trace(trace_id: str | None, **fields: object) -> None:
+    """route_intent 的 trace 下发单点:五分支共用 node/kind 口径,字段随分支携带
+    (新增字段只改调用点,不再复制字面 dict)。"""
+    emit_event(
+        "trace",
+        {"node": "route_intent", "fields": {"kind": "intent_route", **fields}},
+    )
+
+
 async def route_intent(state: AgentState) -> dict[str, object]:
     """检索前判定问句意图；失败或置信度不足时回退到规则词表。
 
@@ -182,16 +191,10 @@ async def route_intent(state: AgentState) -> dict[str, object]:
     if parsed is None or parsed[1] < settings.intent_route_min_confidence:
         with _intent_lock:
             _intent_stats["intent_route_fallback_total"] += 1
-        emit_event(
-            "trace",
-            {
-                "node": "route_intent",
-                "fields": {
-                    "kind": "intent_route",
-                    "source": "fallback",
-                    "reason": "llm_low_confidence" if parsed is not None else "llm_failed",
-                },
-            },
+        _emit_route_trace(
+            state.get("trace_id"),
+            source="fallback",
+            reason="llm_low_confidence" if parsed is not None else "llm_failed",
         )
         return {}
     intent, confidence, reason, ambiguous, clarify, subqueries = parsed
@@ -200,17 +203,11 @@ async def route_intent(state: AgentState) -> dict[str, object]:
     if intent == INTENT_CHITCHAT:
         with _intent_lock:
             _intent_stats["chitchat_semantic_total"] += 1
-        emit_event(
-            "trace",
-            {
-                "node": "route_intent",
-                "fields": {
-                    "kind": "intent_route",
-                    "source": "llm",
-                    "intent": INTENT_CHITCHAT,
-                    "confidence": confidence,
-                },
-            },
+        _emit_route_trace(
+            state.get("trace_id"),
+            source="llm",
+            intent=INTENT_CHITCHAT,
+            confidence=confidence,
         )
         return {
             "end_reason": END_NO_DATA,
@@ -222,48 +219,30 @@ async def route_intent(state: AgentState) -> dict[str, object]:
     # 指标词明确的 data 问句按全量默认口径作答;文档规则类并列问句先检索,
     # 由资料正文类别作答,均不早退。
     if ambiguous and clarify_suppressed(question, intent):
-        emit_event(
-            "trace",
-            {
-                "node": "route_intent",
-                "fields": {
-                    "kind": "intent_route",
-                    "source": "llm",
-                    "decision": "clarify_suppressed",
-                    "confidence": confidence,
-                },
-            },
+        _emit_route_trace(
+            state.get("trace_id"),
+            source="llm",
+            decision="clarify_suppressed",
+            confidence=confidence,
         )
     elif ambiguous and state.get("last_fallback") != FALLBACK_CLARIFY:
-        emit_event(
-            "trace",
-            {
-                "node": "route_intent",
-                "fields": {
-                    "kind": "intent_route",
-                    "source": "llm",
-                    "decision": "clarify",
-                    "confidence": confidence,
-                },
-            },
+        _emit_route_trace(
+            state.get("trace_id"),
+            source="llm",
+            decision="clarify",
+            confidence=confidence,
         )
         return {
             "end_reason": END_NO_DATA,
             "error": clarify,
             "fallback_type": FALLBACK_CLARIFY,
         }
-    emit_event(
-        "trace",
-        {
-            "node": "route_intent",
-            "fields": {
-                "kind": "intent_route",
-                "source": "llm",
-                "intent": intent,
-                "confidence": confidence,
-                "reason": reason,
-            },
-        },
+    _emit_route_trace(
+        state.get("trace_id"),
+        source="llm",
+        intent=intent,
+        confidence=confidence,
+        reason=reason,
     )
     out: dict[str, object] = {
         "intent": intent,
@@ -309,8 +288,7 @@ async def _fused_llm_answer(
     except LlmError:
         _note_fused_fallback(trace_id, "llm_failed")
         return None
-    budget_fn = getattr(llm, "prompt_budget", None)
-    budget = cast("int | None", budget_fn("FUSED_ANSWER")) if callable(budget_fn) else None
+    budget = prompt_budget_of(llm, "FUSED_ANSWER")
     try:
         user, cut, estimated = _fused_user(
             question,
@@ -437,9 +415,10 @@ def _fused_user(
     不丢是融合道契约),文档块按命中次序从尾部裁剪(首位最高相关命中最后裁)。
     返回(文本, cut, 估算 token);未裁剪时文本与无预算路径逐字一致。
     """
-    data_preview = (
-        f"列:{execution.columns}\n总行数:{len(execution.rows)}\n"
-        f"本地统计:{stats}\n前5行:{execution.rows[:5]}"
+    from kongming_agent.graph.summary_context import render_data_preview
+
+    data_preview = render_data_preview(
+        execution.columns, len(execution.rows), stats, execution.rows[:5]
     )
     head = f"问题:{question}"
     if hint:

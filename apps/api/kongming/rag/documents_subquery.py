@@ -11,7 +11,6 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from kongming.rag.documents_ingest import ENTITY_GRAPH_LIMITS, ENTITY_MIN_SHARED
 from kongming.rag.documents_multihop import embed_queries, split_compound_queries
 from kongming.rag.documents_recall import (
     EntityGraphState,
@@ -20,6 +19,7 @@ from kongming.rag.documents_recall import (
     fuse_paths,
     recall_vector_hits,
 )
+from kongming.rag.documents_refs import ENTITY_GRAPH_LIMITS, ENTITY_MIN_SHARED
 from kongming.rag.entity_extract import EntityExtractorPort
 from kongming.rag.ports import DocumentRepo, EmbeddingPort
 
@@ -101,7 +101,7 @@ async def _gated_neighbor_hits(
 
     # 多跳问句必然放行:先判定可省掉一次问句实体识别(LLM 出站)与一次 DB 覆盖判定
     if is_multihop_question(question):
-        bridge_needed = True
+        need_bridge = True
     else:
         names = await query_entity_names(
             repo,
@@ -110,14 +110,14 @@ async def _gated_neighbor_hits(
             datasource_key=datasource_key,
             question=question,
         )
-        bridge_needed = len(names) >= ENTITY_MIN_SHARED and await bridge_needed(
+        need_bridge = len(names) >= ENTITY_MIN_SHARED and await bridge_needed(
             repo,
             names,
             [*vector_hits, *fulltext_hits],
             tenant_id=tenant_id,
             datasource_key=datasource_key,
         )
-    if not bridge_needed:
+    if not need_bridge:
         return [], EntityGraphState(active=False, reason="not_triggered", coverage={}), ()
     return await recall_entity_graph(
         repo,
@@ -200,39 +200,67 @@ async def _collect_subquery_parents(
     limits: RecallLimits,
 ) -> tuple[list[list[str]], set[str]]:
     """子问走向量/全文并融合;返回父块序与命中文档集合。"""
-    from kongming.rag.documents_ingest import doc_name_from_ref
-
     raw: list[list[str]] = []
     docs: set[str] = set()
     for idx, subquery in enumerate(subqueries, start=1):
-        try:
-            sub_paths = await _recall_paths(
-                repo,
-                embedder,
-                tenant_id=tenant_id,
-                datasource_key=datasource_key,
-                question=subquery,
-                child_top_k=limits.child_top_k,
-                entity_extractor=None,
-                vector=vectors[idx],
-                embed=False,
-            )
-        except Exception:  # 子问异常按空路降级,原问结果不得被阻断
-            log.warning("文档子问召回失败(按空路处理, index=%d)", idx, exc_info=True)
-            raw.append([])
-            continue
-        for hit in [*sub_paths.vector_hits, *sub_paths.fulltext_hits]:
-            ref = str(hit.get("source_ref", ""))
-            if ref:
-                docs.add(doc_name_from_ref(ref))
-                break
-        _, _, sub_parent_ids = fuse_paths(
-            sub_paths,
-            fused_top=limits.parent_top_k * 2,
-            parent_top_k=limits.parent_top_k * 2,
+        sub_parent_ids, doc = await _collect_one_subquery(
+            repo,
+            embedder,
+            idx=idx,
+            subquery=subquery,
+            vectors=vectors,
+            limits=limits,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
         )
         raw.append(sub_parent_ids)
+        if doc:
+            docs.add(doc)
     return raw, docs
+
+
+async def _collect_one_subquery(
+    repo: DocumentRepo,
+    embedder: EmbeddingPort,
+    *,
+    idx: int,
+    subquery: str,
+    vectors: list[list[float] | None],
+    limits: RecallLimits,
+    tenant_id: str,
+    datasource_key: str,
+) -> tuple[list[str], str | None]:
+    """单条子问的召回与融合;异常按空路降级(原问结果不得被阻断)。
+    返回 (父块序, 首个命中文档名|None)。"""
+    from kongming.rag.documents_refs import doc_name_from_ref
+
+    try:
+        sub_paths = await _recall_paths(
+            repo,
+            embedder,
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
+            question=subquery,
+            child_top_k=limits.child_top_k,
+            entity_extractor=None,
+            vector=vectors[idx],
+            embed=False,
+        )
+    except Exception:  # 子问异常按空路降级,原问结果不得被阻断
+        log.warning("文档子问召回失败(按空路处理, index=%d)", idx, exc_info=True)
+        return [], None
+    doc: str | None = None
+    for hit in [*sub_paths.vector_hits, *sub_paths.fulltext_hits]:
+        ref = str(hit.get("source_ref", ""))
+        if ref:
+            doc = doc_name_from_ref(ref)
+            break
+    _, _, sub_parent_ids = fuse_paths(
+        sub_paths,
+        fused_top=limits.parent_top_k * 2,
+        parent_top_k=limits.parent_top_k * 2,
+    )
+    return sub_parent_ids, doc
 
 
 async def _expand_subquery_parents(

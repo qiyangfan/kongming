@@ -24,14 +24,7 @@ from kongming.tenant_http import require_tenant
 from kongming.workflow.adapters import AgentWorkflowRunner, InternalSqlRunner
 from kongming.workflow.http_runner import HttpNodeRunner
 from kongming.workflow.repository import SqlWorkflowRepo
-from kongming.workflow.service import (
-    WorkflowConflict,
-    WorkflowDisabled,
-    WorkflowForbidden,
-    WorkflowNotFound,
-    WorkflowService,
-    WorkflowValidationError,
-)
+from kongming.workflow.service import WorkflowService
 
 log = logging.getLogger(__name__)
 
@@ -155,23 +148,17 @@ async def save_workflow(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        out = await svc.save_definition(
-            tenant_id=tenant_id,
-            wf_key=body.wf_key,
-            name=body.name,
-            definition=body.definition,
-            created_by=user.user_id,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-        await svc.commit()
-    except WorkflowValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except WorkflowConflict:
-        raise HTTPException(status_code=409, detail="WORKFLOW_CONFLICT") from None
-    except WorkflowForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_ROLE_FORBIDDEN") from None
+    # 域异常经全局 handler 统一映射(Validation→400/Conflict→409/Forbidden→403)
+    out = await svc.save_definition(
+        tenant_id=tenant_id,
+        wf_key=body.wf_key,
+        name=body.name,
+        definition=body.definition,
+        created_by=user.user_id,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
+    await svc.commit()
     return out
 
 
@@ -203,15 +190,12 @@ async def get_workflow(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        out = await svc.get_workflow(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    out = await svc.get_workflow(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
     return {
         "latest": _def_out(out["latest"]),
         "versions": [
@@ -234,19 +218,14 @@ async def enable_workflow(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            enabled=True,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-        await svc.commit()
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except WorkflowForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_ROLE_FORBIDDEN") from None
+    await svc.set_enabled(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        enabled=True,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
+    await svc.commit()
     return {"ok": True}
 
 
@@ -259,19 +238,14 @@ async def disable_workflow(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            enabled=False,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-        await svc.commit()
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except WorkflowForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_ROLE_FORBIDDEN") from None
+    await svc.set_enabled(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        enabled=False,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
+    await svc.commit()
     return {"ok": True}
 
 
@@ -284,18 +258,13 @@ async def delete_workflow(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.delete(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-        await svc.commit()
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except WorkflowForbidden:
-        raise HTTPException(status_code=403, detail="TEAM_ROLE_FORBIDDEN") from None
+    await svc.delete(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
+    await svc.commit()
     return {"ok": True}
 
 
@@ -311,22 +280,18 @@ async def run_workflow(
     tenant_id, tenant_key = await require_tenant(
         session, user_id=user.user_id, tenant_key=x_tenant_id
     )
-    try:
-        return await svc.run(
-            tenant_id=tenant_id,
-            tenant_key=tenant_key,
-            wf_key=wf_key,
-            user_id=user.user_id,
-            inputs=body.inputs,
-            version=body.version,
-            trigger_source="MANUAL",  # v1 统一 JWT 通道;API 触发即外部系统持 JWT
-            trace_id=uuid.uuid4().hex,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except WorkflowDisabled:
-        raise HTTPException(status_code=409, detail="WORKFLOW_DISABLED") from None
+    # 域异常经全局 handler 统一映射(NotFound→404/Disabled→409)
+    return await svc.run(
+        tenant_id=tenant_id,
+        tenant_key=tenant_key,
+        wf_key=wf_key,
+        user_id=user.user_id,
+        inputs=body.inputs,
+        version=body.version,
+        trigger_source="MANUAL",  # v1 统一 JWT 通道;API 触发即外部系统持 JWT
+        trace_id=uuid.uuid4().hex,
+        member_roles=await _member_roles(session, user.user_id),
+    )
 
 
 @router.get(
@@ -344,17 +309,14 @@ async def page_runs(
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        total, rows = await svc.page_runs(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            page=page,
-            size=size,
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    total, rows = await svc.page_runs(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        page=page,
+        size=size,
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
     return {
         "total": total,
         "items": [
@@ -389,16 +351,13 @@ async def get_run(
 ) -> WorkflowRunItemOut:
     """返回工作流运行详情；可见范围与分页列表一致。"""
     tenant_id, _ = await require_tenant(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        r = await svc.get_run(
-            tenant_id=tenant_id,
-            wf_key=wf_key,
-            run_id=str(run_id),
-            user_id=user.user_id,
-            member_roles=await _member_roles(session, user.user_id),
-        )
-    except WorkflowNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    r = await svc.get_run(
+        tenant_id=tenant_id,
+        wf_key=wf_key,
+        run_id=str(run_id),
+        user_id=user.user_id,
+        member_roles=await _member_roles(session, user.user_id),
+    )
     if r is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     return WorkflowRunItemOut(

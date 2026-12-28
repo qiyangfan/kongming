@@ -17,14 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.seed import seed_all
 from kongming.config import RERANK_PROVIDERS, Settings, get_settings
-from kongming.rag.documents_ingest import (
-    derive_citation_key,
-    upload_document,
-)
+from kongming.rag.documents_ingest import upload_document
+from kongming.rag.documents_refs import derive_citation_key
 from kongming.rag.documents_repo import SqlDocumentRepo
 from kongming.rag.documents_retrieval import (
     rank_parents_by_score,
-    retrieve_docs,
+    retrieve_docs_with_plan,
 )
 from kongming.rag.ports import EmbeddingError
 from kongming.rag.rerank import (
@@ -37,6 +35,11 @@ from kongming.rag.rerank import (
 )
 
 # ── 构造助手 ──
+
+
+async def _docs_hints(repo: SqlDocumentRepo, embedder: Any, **kw: Any) -> list[dict[str, str]]:
+    """主检索的文档段视图(生产兼容壳已删,测试只取 doc_hints)。"""
+    return (await retrieve_docs_with_plan(repo, embedder, **kw)).doc_hints
 
 
 def _settings(**kw: str | int | float) -> Settings:
@@ -392,7 +395,7 @@ async def _fulltext_parent_refs(repo: SqlDocumentRepo, tid: str, question: str) 
 async def test_disabled_rerank_rrf_order_unchanged(session: AsyncSession) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    out = await retrieve_docs(
+    out = await _docs_hints(
         repo, _NoEmbed(), tenant_id=tid, datasource_key="default", question="delivery"
     )
     assert [h["source_ref"] for h in out] == await _fulltext_parent_refs(repo, tid, "delivery")
@@ -401,7 +404,7 @@ async def test_disabled_rerank_rrf_order_unchanged(session: AsyncSession) -> Non
 async def test_disabled_rerank_records_no_usage(session: AsyncSession) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    await retrieve_docs(
+    await retrieve_docs_with_plan(
         repo, _NoEmbed(), tenant_id=tid, datasource_key="default", question="delivery"
     )
     rows = (
@@ -418,12 +421,12 @@ async def test_disabled_rerank_records_no_usage(session: AsyncSession) -> None:
 async def test_enabled_rerank_reorders_and_keys_stable(session: AsyncSession) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    disabled = await retrieve_docs(
+    disabled = await _docs_hints(
         repo, _NoEmbed(), tenant_id=tid, datasource_key="default", question="delivery"
     )
     # 分数按文本标记给分:exchange 父块子块 0.9、refund 父块子块 0.1 → 精排后换位
     fake = _FakeReranker(lambda d: 0.9 if "beta" in d else 0.1)
-    enabled = await retrieve_docs(
+    enabled = await _docs_hints(
         repo,
         _NoEmbed(),
         tenant_id=tid,
@@ -460,7 +463,7 @@ async def test_pool_topk_truncates_documents_passed(session: AsyncSession) -> No
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
     fake = _FakeReranker(lambda d: 0.5, pool_topk=1)
-    await retrieve_docs(
+    await retrieve_docs_with_plan(
         repo,
         _NoEmbed(),
         tenant_id=tid,
@@ -477,11 +480,11 @@ async def test_rerank_failure_degrades_rrf_only_and_records_error(
 ) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    disabled = await retrieve_docs(
+    disabled = await _docs_hints(
         repo, _NoEmbed(), tenant_id=tid, datasource_key="default", question="delivery"
     )
     fake = _FakeReranker(error=RerankError(REASON_TIMEOUT, "持续超时"))
-    out = await retrieve_docs(
+    out = await _docs_hints(
         repo,
         _NoEmbed(),
         tenant_id=tid,
@@ -504,7 +507,7 @@ async def test_rerank_failure_degrades_rrf_only_and_records_error(
 async def test_rerank_success_records_usage(session: AsyncSession) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    await retrieve_docs(
+    await retrieve_docs_with_plan(
         repo,
         _NoEmbed(),
         tenant_id=tid,
@@ -527,7 +530,7 @@ async def test_rerank_success_records_usage(session: AsyncSession) -> None:
 async def test_threshold_filters_to_document_miss(session: AsyncSession) -> None:
     tid = await _seed_doc(session)
     repo = SqlDocumentRepo(session, ts_config="simple")
-    out = await retrieve_docs(
+    out = await _docs_hints(
         repo,
         _NoEmbed(),
         tenant_id=tid,

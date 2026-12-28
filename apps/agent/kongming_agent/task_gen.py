@@ -3,7 +3,6 @@
 每步的 ReAct 调用有轮次上限，任务状态由控制面保存；恢复时继续使用既有回调。
 """
 
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -18,8 +17,14 @@ from kongming_agent.graph.state import (
     VERDICT_PASS,
 )
 from kongming_agent.llm import LlmError
-from kongming_agent.llm_json import strip_fence
+from kongming_agent.llm_json import json_array
 from kongming_agent.llm_usage import collect_usage, usage_of
+from kongming_agent.react_final import (
+    react_execution_evidence,
+    react_sql,
+    react_summary,
+    react_verdict,
+)
 from kongming_agent.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -37,15 +42,12 @@ CollabRunner = Callable[[str, str, str, dict[str, object]], Awaitable[dict[str, 
 
 def _extract_steps(raw: str) -> list[dict[str, object]]:
     """规划输出 → 步骤清单(剥围栏(单源 llm_json)+ 首尾括号;畸形拒绝)。"""
-    text = strip_fence(raw)
-    start, end = text.find("["), text.rfind("]")
-    if start < 0 or end <= start:
-        raise ValueError("plan 输出无数组")
-    obj = json.loads(text[start : end + 1])
-    if not isinstance(obj, list):
-        raise TypeError("plan 输出非数组")
+    try:
+        obj = json_array(raw)
+    except (ValueError, TypeError) as e:
+        raise ValueError(f"plan 输出无效: {e}") from e
     out: list[dict[str, object]] = []
-    for item in cast("list[object]", obj[:_MAX_STEPS]):
+    for item in obj[:_MAX_STEPS]:
         itemd = cast("dict[str, object] | None", item if isinstance(item, dict) else None)
         if itemd is None:
             continue
@@ -437,32 +439,6 @@ class TaskOrchestrator:
         return {"final_status": status, "error": reason}
 
 
-def react_verdict(final: dict[str, object]) -> str:
-    """提取 ReAct 终态 verdict。测试替身可直接提供 verdict；真实调用从 execution 结果读取。"""
-    v = final.get("verdict")
-    if isinstance(v, str) and v:
-        return v
-    execution = final.get("execution")
-    if isinstance(execution, dict):
-        return str(cast("dict[str, object]", execution).get("verdict") or "")
-    return str(getattr(execution, "verdict", "") or "")
-
-
-def react_execution_evidence(final: dict[str, object]) -> bool:
-    """工具执行证据判定(证据口径,单一定义):真实 react 终态的 execution
-    载荷须带非空结果集(列或行)方构成完成证据——finalize 对纯文本直答会合成
-    空结果集 PASS(graph/react/nodes 兜底),语言模型自述不算数。剧本化假体
-    无 execution 键时不受此闸(verdict 即剧本结论)。"""
-    execution = final.get("execution")
-    if isinstance(execution, dict):
-        execd = cast("dict[str, object]", execution)
-        return bool(execd.get("columns") or execd.get("rows"))
-    if execution is not None:
-        result = cast("Any", execution)
-        return bool(result.columns or result.rows)
-    return True
-
-
 def _step_outcome(
     final: dict[str, object], trace_root: str
 ) -> tuple[str, dict[str, object], str | None]:
@@ -470,8 +446,8 @@ def _step_outcome(
     (证据=trace+summary+sql);其余 FAILED(原因如实)。无工具执行→FAILED
     (有证据才完成;规划应产出工具可支撑的步骤)。"""
     verdict = react_verdict(final)
-    summary = str(final.get("summary") or "")
-    sql = str(final.get("sql") or final.get("generated_sql") or "")
+    summary = react_summary(final)
+    sql = react_sql(final)
     evidence: dict[str, object] = {"trace_id": trace_root, "summary": summary[:2000]}
     if sql:
         evidence["sql"] = sql[:2000]

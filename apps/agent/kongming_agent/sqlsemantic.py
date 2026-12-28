@@ -84,6 +84,11 @@ _GUIDANCE = {
 }
 
 
+def category_guidance(category: str) -> str:
+    """类别修正指令单源访问器(selfheal 喂回等消费方不得再写第二份文案)。"""
+    return _GUIDANCE.get(category, "")
+
+
 @dataclass(frozen=True)
 class Violation:
     category: str

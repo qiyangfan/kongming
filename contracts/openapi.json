@@ -6743,7 +6743,7 @@
           "llm-usage"
         ],
         "summary": "Usage Timeline",
-        "description": "trace 时间线:LLM 调用+工具执行+SQL 执行三路事件按时间升序拼装;\ntrace_id 不存在返回空事件流(与审计查询惯例一致)。",
+        "description": "trace 时间线:三路事件按时间升序拼装(拼装单源在 service)。",
         "operationId": "usage_timeline_system_llm_usage_timeline_get",
         "parameters": [
           {
@@ -14233,7 +14233,7 @@
           "service-read"
         ],
         "summary": "Read Projection",
-        "description": "X-01 服务只读投影信封；锦官按节展示并做二次脱敏。",
+        "description": "X-01 服务只读投影单信封:一次请求返回 PROJECTIONS 中全部可读节,\n锦官按节展示并做二次脱敏。",
         "operationId": "read_projection_service_v1_read_projection_get",
         "parameters": [
           {
@@ -14400,6 +14400,7 @@
           "ops"
         ],
         "summary": "Healthz",
+        "description": "存活探针:附加 SQL 审计与护栏审计写入健康度(队列积压/累计丢弃)。",
         "operationId": "healthz_healthz_get",
         "responses": {
           "200": {
@@ -14408,7 +14409,14 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
                   },
                   "type": "object",
                   "title": "Response Healthz Healthz Get"

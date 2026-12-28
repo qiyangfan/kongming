@@ -1,23 +1,21 @@
 """llmusage 路由:agent 用量上报(内部通道)+ 管理面聚合查询(摘要/趋势/
-明细分页/trace 时间线)。时间线由本路由并行调 llmusage/toolcall/audit
-三 repo 只读查询拼装;观测查询与采集通道隔离。"""
+明细分页/trace 时间线)。可见租户解析与时间线拼装在 service;观测查询与
+采集通道隔离。"""
 
 import logging
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from kongming.audit.repository import AuditRepository
 from kongming.auth.deps import CurrentUser, require_perm
-from kongming.datascope.repository import SqlDataScopeRepo
 from kongming.db import get_session, uuid7
 from kongming.llmusage.events import enqueue_direct_llm_events
 from kongming.llmusage.repository import SqlLlmUsageRepo
-from kongming.toolcall.repository import SqlToolCallRepo
+from kongming.llmusage.service import trace_timeline, visible_tenant_ids
 
 log = logging.getLogger(__name__)
 
@@ -25,15 +23,6 @@ internal_router = APIRouter(prefix="/internal", tags=["internal"])
 router = APIRouter(prefix="/system/llm-usage", tags=["llm-usage"])
 
 MAX_RECORDS_PER_CALL = 64  # 单请求记录上限(防离谱请求体)
-
-
-async def _visible_tenant_ids(session: AsyncSession, user_id: str) -> list[str] | None:
-    """管理面可见租户集:ALL 权限=None(不过滤);其余=绑定 ACTIVE 租户集
-    (观测面越权可见性等同数据越权,quality/audit 同款口径)。"""
-    repo = SqlLlmUsageRepo(session)
-    if await SqlDataScopeRepo(session).user_has_scope_all(user_id=user_id):
-        return None
-    return await repo.list_bound_tenant_ids(user_id=user_id)
 
 
 class UsageRecordIn(BaseModel):
@@ -127,7 +116,7 @@ async def usage_summary(
         start=start,
         end=end,
         protocol=protocol,
-        tenant_ids=await _visible_tenant_ids(session, user.user_id),
+        tenant_ids=await visible_tenant_ids(session, user.user_id),
     )
     return UsageSummaryOut(
         items=[
@@ -231,7 +220,7 @@ async def usage_page(
         trace_id=trace_id,
         tenant_id=str(tenant_id) if tenant_id is not None else None,
         protocol=protocol,
-        tenant_ids=await _visible_tenant_ids(session, user.user_id),
+        tenant_ids=await visible_tenant_ids(session, user.user_id),
     )
     return UsagePageOut(
         total=total,
@@ -276,46 +265,8 @@ async def usage_timeline(
     session: Annotated[AsyncSession, Depends(get_session)],
     trace_id: Annotated[str, Query(min_length=1, max_length=64)],
 ) -> UsageTimelineOut:
-    """trace 时间线:LLM 调用+工具执行+SQL 执行三路事件按时间升序拼装;
-    trace_id 不存在返回空事件流(与审计查询惯例一致)。"""
-    events: list[dict[str, Any]] = [
-        {
-            "kind": "LLM",
-            "name": f"{r['model']}/{r['task']}",
-            "status": str(r["status"]),
-            "tokens": int(r["total_tokens"]),
-            "latency_ms": (int(r["latency_ms"]) if r["latency_ms"] is not None else None),
-            "ts": r["created_at"],
-        }
-        for r in await SqlLlmUsageRepo(session).list_by_trace(trace_id=trace_id)
-    ]
-    events.extend(
-        {
-            "kind": "TOOL",
-            "name": str(r["tool_name"]),
-            "status": str(r["status"]),
-            "tokens": None,
-            "latency_ms": (int(r["duration_ms"]) if r["duration_ms"] is not None else None),
-            "ts": r["created_at"],
-        }
-        for r in await SqlToolCallRepo(session).list_by_trace(trace_id)
-    )
-    events.extend(
-        {
-            "kind": "SQL",
-            # name=数据源(比 verdict 重复信息更有价值;status 承载 verdict)
-            "name": str(r["datasource_key"]),
-            "status": str(r["verdict"]),
-            "tokens": None,
-            "latency_ms": (int(r["duration_ms"]) if r["duration_ms"] is not None else None),
-            "ts": r["created_at"],
-        }
-        for r in await AuditRepository(session).list_sql_by_trace(trace_id)
-    )
-    # 同刻事件按 kind 次序(LLM<SQL<TOOL 字母序)保证输出确定——跨表 id
-    # 不可比,跨表因果序不存在,组间确定性只能由本键补足
-    events.sort(key=lambda e: (e["ts"], e["kind"]))
+    """trace 时间线:三路事件按时间升序拼装(拼装单源在 service)。"""
     return UsageTimelineOut(
         trace_id=trace_id,
-        events=[TimelineEvent(**e) for e in events],
+        events=[TimelineEvent(**e) for e in await trace_timeline(session, trace_id)],
     )

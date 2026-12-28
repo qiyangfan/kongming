@@ -1,7 +1,7 @@
 # pyright: reportPrivateUsage=false
 """覆盖图级检查点、审批挂起和恢复及过期清理。"""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from httpx import AsyncClient
@@ -303,6 +303,52 @@ async def test_suspend_rejects_when_task_not_running(
         },
     )
     assert r.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_dispatch_finish_purges_graph_checkpoint(
+    client: AsyncClient, session: AsyncSession, make_user: Any
+) -> None:
+    """P0 回归:后台派发终态收口必须清理图级快照。
+
+    派发链(orchestrator.finish_whitelisted)与内部 finish 端点同经组合根
+    工厂装配;曾因裸构造缺 graph_repo 导致 purge 静默空转、快照无界滞留。
+    """
+    from kongming.task import models as task_models
+    from kongming.task.dispatch import _Collector
+
+    _, token = await _user_with_task_perms(client, session, make_user)
+    tid = await _create_task(client, token)
+    sid = await _plan_one_step(client, tid, "default")
+    th = _thread(tid, sid)
+    r = await client.put(
+        "/internal/task/graph-checkpoint",
+        headers=INTERNAL,
+        json={
+            "tenant_key": "default",
+            "thread_id": th,
+            "checkpoint_ns": "",
+            "kind": "checkpoint",
+            "checkpoint_id": "ck-p0",
+            "task_id": tid,
+            "step_id": sid,
+            "payload_type": "msgpack",
+            "payload_b64": "AQIDBA==",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # 后台派发收口路径(不经 HTTP,不触 agent):RUNNING → CANCELLED 终态
+    collector = _Collector(agent=cast("Any", None), task_id=tid)
+    await collector.finish_whitelisted(task_models.T_CANCELLED, reason="P0 回归收口")
+    # 快照行已清:latest 同形 404
+    r = await client.get(
+        "/internal/task/graph-checkpoint/latest",
+        headers=INTERNAL,
+        params={"tenant_key": "default", "thread_id": th},
+    )
+    assert r.status_code == 404
+    r = await client.get(f"/tasks/{tid}", headers={"Authorization": f"Bearer {token}"})
+    assert r.json()["task"]["status"] == "CANCELLED"
 
 
 @pytest.mark.asyncio

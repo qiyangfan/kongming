@@ -38,6 +38,8 @@ class ImportStateError(Exception):
     """作业不存在、不属于调用者或状态迁移不允许。"""
 
 
+# 协议聚合面:导入域读写+源文件管理端口在此汇总,方法数=领域面清点
+# pylint: disable=too-many-public-methods
 class DocumentImportRepo:
     """作业表 SQL 仓储(tenant/datasource 过滤在读写两端都校验)。"""
 

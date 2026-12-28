@@ -13,6 +13,7 @@ from kongming.team.models import (
     TEAM_KEY_RE,
     TeamForbiddenError,
     TeamNotFound,
+    TeamStateConflict,
     TeamValidationError,
 )
 from kongming.team.ports import TeamRepo
@@ -149,7 +150,7 @@ class TeamService:
     async def _assert_not_last_owner(self, *, team_id: str) -> None:
         owners = await self._repo.count_owners(team_id=team_id)
         if owners <= 1:
-            raise TeamForbiddenError("团队至少保留一名 OWNER")
+            raise TeamStateConflict("团队至少保留一名 OWNER")
 
     async def attach(
         self,

@@ -12,7 +12,7 @@ from kongming_agent.apiclient import (
 )
 from kongming_agent.graph import nodes, semantic_guard
 from kongming_agent.graph.build import get_graph
-from kongming_agent.graph.state import AgentState
+from kongming_agent.graph.state import AgentState, ValidationResult
 from kongming_agent.schemagraph import (
     GraphColumn,
     GraphForeignKey,
@@ -756,7 +756,7 @@ def test_guard_trace_records_categories_without_sql(
             "schema_graph": _graph().to_dict(),
         }
     )
-    validation = cast("nodes.ValidationResult", out["validation"])
+    validation = cast("ValidationResult", out["validation"])
     assert validation.passed is False and validation.permission_block is False
     assert sql not in validation.reason
     guard = [data for _event, data in events if data.get("node") == "guard"]
@@ -823,7 +823,7 @@ def test_validate_autofixes_distinct_order() -> None:
             "generated_sql": sql,
         }
     )
-    assert cast("nodes.ValidationResult", out["validation"]).passed is True
+    assert cast("ValidationResult", out["validation"]).passed is True
     fixed = cast("str", out["generated_sql"])
     assert "ORDER BY" not in fixed
 
@@ -929,7 +929,7 @@ def test_validate_uses_full_graph_for_unrecalled_columns() -> None:
             "schema_graph": _graph().to_dict(),
         }
     )
-    validation = cast("nodes.ValidationResult", out["validation"])
+    validation = cast("ValidationResult", out["validation"])
     assert validation.passed is False
     assert "COLUMN_NOT_IN_GRAPH" in (validation.reason or "")
 

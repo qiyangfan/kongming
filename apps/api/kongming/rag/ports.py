@@ -400,6 +400,9 @@ class DocumentStoreError(Exception):
     """文档存储读路径失败(连接/查询层错误;写路径语义由调用方按驱动异常处理)。"""
 
 
+# 协议聚合面:文档读写+实体图+链接四端口在此汇总供用例层单点依赖,
+# 方法数=领域面清点,拆分反而增加用例层装配成本
+# pylint: disable=too-many-public-methods
 class DocumentRepo(EntityGraphPort, Protocol):
     """文档检索/上传/实体伴表的持久化窄端口(实现=documents_repo.SqlDocumentRepo)。
 

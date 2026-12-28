@@ -25,7 +25,11 @@ class TeamNotFound(TeamError):
 
 
 class TeamForbiddenError(TeamError):
-    """403(成员但角色不足/末位 OWNER 保护/目标团队非 OWNER)。"""
+    """403(成员但角色不足/目标团队非 OWNER 等权限不足)。"""
+
+
+class TeamStateConflict(TeamError):
+    """409(末位 OWNER 保护等状态冲突,非权限问题)。"""
 
 
 def visible(*, team_id: str | None, creator_id: str, user_id: str, member_role: str | None) -> bool:

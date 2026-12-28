@@ -19,6 +19,7 @@ from kongming_agent.apiclient import (
 )
 from kongming_agent.graph import nodes
 from kongming_agent.graph.doc_subject import same_subject_docs
+from kongming_agent.graph.selfheal import selfheal_guidance
 from kongming_agent.graph.state import AgentState, ExecutionResult, ValidationResult
 from kongming_agent.llm import LlmError
 from kongming_agent.schemagraph import GraphColumn, GraphTable, SchemaGraph
@@ -417,7 +418,7 @@ async def test_generate_selfheal_dne_error_appends_table_guidance(
 
 def test_selfheal_guidance_missing_from_clause() -> None:
     """未定义别名(missing FROM-clause)→ 补 JOIN/改别名指令(事故形态)。"""
-    g = nodes._selfheal_guidance('missing FROM-clause entry for table "s"')
+    g = selfheal_guidance('missing FROM-clause entry for table "s"')
     assert "s" in g
     assert "JOIN" in g or "别名" in g
     assert "NO_RELEVANT_TABLE" not in g  # 别名错可修,不是弃答出口
@@ -426,9 +427,7 @@ def test_selfheal_guidance_missing_from_clause() -> None:
 def test_selfheal_guidance_distinct_order_by() -> None:
     """DISTINCT 约束错→投影/排序修正指令(multiturn turn2 事故形态:
     同因连败两轮,泛化喂回修不动——引导必须给出可执行的替代策略)。"""
-    g = nodes._selfheal_guidance(
-        "for SELECT DISTINCT, ORDER BY expressions must appear in select list"
-    )
+    g = selfheal_guidance("for SELECT DISTINCT, ORDER BY expressions must appear in select list")
     assert "DISTINCT" in g
     assert "投影" in g
     assert "子查询" in g  # gold 同款策略:先取前 N 再关联
@@ -439,15 +438,15 @@ def test_selfheal_guidance_distinct_order_by() -> None:
 
 def test_selfheal_guidance_column_vs_relation() -> None:
     """列不存在→列纪律(不引向表哨兵);表不存在→哨兵出口;其余→空。"""
-    col = nodes._selfheal_guidance('column "email" does not exist')
+    col = selfheal_guidance('column "email" does not exist')
     assert "列" in col
     assert "只输出 NO_RELEVANT_TABLE" not in col  # 表存在,出口是改列不是弃答
-    rel = nodes._selfheal_guidance('relation "public.staff" does not exist')
+    rel = selfheal_guidance('relation "public.staff" does not exist')
     assert "NO_RELEVANT_TABLE" in rel
     # 函数/类型等关系以外的 does-not-exist:泛化喂回,不误引弃答出口
-    assert nodes._selfheal_guidance('function "foo(integer)" does not exist') == ""
-    assert nodes._selfheal_guidance('type "q Quarter" does not exist') == ""
-    assert nodes._selfheal_guidance("syntax error at or near") == ""
+    assert selfheal_guidance('function "foo(integer)" does not exist') == ""
+    assert selfheal_guidance('type "q Quarter" does not exist') == ""
+    assert selfheal_guidance("syntax error at or near") == ""
 
 
 async def test_generate_selfheal_alias_error_gets_targeted_guidance(

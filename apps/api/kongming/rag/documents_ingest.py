@@ -9,13 +9,18 @@ import hashlib
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
 from kongming.config import get_settings
 from kongming.rag.chunker import chunk_document, index_text
 from kongming.rag.documents_linker import title_aliases
 from kongming.rag.documents_recall import EntityGraphState
+from kongming.rag.documents_refs import (
+    ENTITY_MIN_SHARED,
+    EntityGraphLimits,
+    doc_name_from_ref,
+)
 from kongming.rag.entity_extract import (
     EntityExtractError,
     EntityExtractorPort,
@@ -35,24 +40,8 @@ from kongming.rag.ports import (
 
 log = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True)
-class EntityGraphLimits:
-    """实体图邻居路的上限(随代码固化,不做运行时配置)。"""
-
-    seed_limit: int = 5
-    entity_seed_max: int = 8
-    # 邻居候选上限:200 与 40 在 NTSB/K8s/默认/multihop 四套题集(1,410 题)上逐字
-    # 相同,取 40 降低主路被挤占与邻居查询成本;若某语料出现召回回落,回退到 200
-    neighbor_quota: int = 40
-    min_coverage: float = 0.3
-
-
-ENTITY_GRAPH_LIMITS = EntityGraphLimits()
 _PROFILE_CHARS = 800  # 画像只取文档名+首父块,控制一次额外 embedding 的输入体量
-ENTITY_LEXICAL_LIMIT = 20  # 词法兜底实体名上限(防高频词刷爆 join 键集)
 _ENTITY_NAME_MAX = 200  # 伴表 name/name_normalized 列宽;超限名跳过防整批落库失败
-ENTITY_MIN_SHARED = 1  # 单个稀有锚点实体(运营商/注册号)即可构成跨文档桥接
 _PROBE_NAME_LIMIT = 20  # 试跑观测里的锚点名/桥接文档条数上限(有界,防响应膨胀)
 # 同一子块内归并键重复时保留角色更明确的一行(权重与邻居路 SQL 同源)
 _ROLE_PRIORITY = ROLE_WEIGHTS
@@ -677,25 +666,3 @@ async def enrich_document(
         chunks=chunks,
         strict=strict,
     )
-
-
-def doc_name_from_ref(ref: str) -> str:
-    """source_ref → 文档名:按「 §」章节分隔符取首段。
-
-    「 §」是 source_ref 的隐式拼接契约(doc_upload.py 拒绝文档名自带,
-    保反解恒可取回原名);取文档名的入口收此处单源。"""
-    return ref.split(" §")[0]
-
-
-def derive_citation_key(*, parent_id: str, doc_name: str) -> str:
-    """稳定引用键(确定性派生;纯函数)。
-
-    形态=可读前缀(文档名去扩展名)+ `-` + 定长哈希后缀(父块主键 SHA-256
-    前 8 位十六进制)。同一父块任何一次召回派生结果恒定(与命中名次/路数/
-    请求次序无关);由主键派生故改名/重切块不改变键(历史引用不腐坏)。
-    后缀取 8 位(32bit):4 位(16bit)在 200 父块的文档上碰撞概率约 25%,
-    碰撞会让下游按引用键建字典时静默丢证据。
-    """
-    hasher = hashlib.sha256(parent_id.encode("utf-8")).hexdigest()[:8].upper()
-    prefix = re.sub(r"\.[^.]+$", "", doc_name).strip() or "文档"
-    return f"{prefix}-{hasher}"

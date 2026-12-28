@@ -93,6 +93,23 @@ class RagAdminService:
             return
         await self._suggestion_evictor.delete_by_datasource(datasource_key)
 
+    async def _finalize_write(
+        self,
+        *,
+        actor_id: str,
+        action: str,
+        target: str,
+        detail: dict[str, object],
+        tenant_id: str,
+        datasource_key: str,
+    ) -> None:
+        """管理写收口:审计→建议缓存级联失效(同事务)→commit→检索缓存失效。
+        漏任一步即脏缓存/缺审计,收在单点供断言;新增写用例一律走此收口。"""
+        await self._repo.log_oper(actor_id, action, target, detail)
+        await self._evict_suggestions(datasource_key)
+        await self._repo.commit()
+        await self._cache.evict(tenant_id, datasource_key)
+
     async def _assert_entry_writable(
         self, target: KnowledgeEntry, actor_id: str, tenant_id: str
     ) -> None:
@@ -205,20 +222,19 @@ class RagAdminService:
                 team_id=team_id,
                 set_team_id=team_id is not None,  # 显式归属才写,缺省保留既有
             )
-        await self._repo.log_oper(
-            actor_id,
-            "rag.upload",
-            datasource_key,
-            {
+        await self._finalize_write(
+            actor_id=actor_id,
+            action="rag.upload",
+            target=datasource_key,
+            detail={
                 "schema_name": schema_name,
                 "tables": [b.table_name for b in blocks],
                 "datasource_key": datasource_key,
                 "team_id": team_id,
             },
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
         )
-        await self._evict_suggestions(datasource_key)  # 级联失效(同事务)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, datasource_key)
         return [b.table_name for b in blocks]
 
     # ============ 管理面:列表/删除 ============
@@ -256,12 +272,14 @@ class RagAdminService:
         if not deleted:
             await self._repo.rollback()
             return None
-        await self._repo.log_oper(
-            actor_id, "rag.delete", table_id, {"table_name": target.table_name}
+        await self._finalize_write(
+            actor_id=actor_id,
+            action="rag.delete",
+            target=table_id,
+            detail={"table_name": target.table_name},
+            tenant_id=tenant_id,
+            datasource_key=target.datasource_key,
         )
-        await self._evict_suggestions(target.datasource_key)  # 级联失效(同事务)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, target.datasource_key)
         return target
 
     async def set_ownership(
@@ -287,19 +305,18 @@ class RagAdminService:
         ):
             await self._repo.rollback()
             return None
-        await self._repo.log_oper(
-            actor_id,
-            "rag.set_ownership",
-            table_id,
-            {
+        await self._finalize_write(
+            actor_id=actor_id,
+            action="rag.set_ownership",
+            target=table_id,
+            detail={
                 "table_name": target.table_name,
                 "from_team_id": target.team_id,
                 "to_team_id": team_id,
             },
+            tenant_id=tenant_id,
+            datasource_key=target.datasource_key,
         )
-        await self._evict_suggestions(target.datasource_key)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, target.datasource_key)
         return await self._repo.entries.find_table(tenant_id=tenant_id, table_id=table_id)
 
     async def edit_table(
@@ -347,19 +364,18 @@ class RagAdminService:
             # 人工精修=内容显式覆盖,归属非本面意图——原位保留
             # (归属变更走受控 set_ownership 面,不经编辑夹带)
         )
-        await self._repo.log_oper(
-            actor_id,
-            "rag.edit_table",
-            table_id,
-            {
+        await self._finalize_write(
+            actor_id=actor_id,
+            action="rag.edit_table",
+            target=table_id,
+            detail={
                 "table_name": target.table_name,
                 "alias": alias,
                 "table_comment": table_comment[:200],
             },
+            tenant_id=tenant_id,
+            datasource_key=target.datasource_key,
         )
-        await self._evict_suggestions(target.datasource_key)  # 级联失效(同事务)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, target.datasource_key)
         return await self._repo.entries.find_table(tenant_id=tenant_id, table_id=table_id)
 
     # ============ fetch-metadata / reindex(knowledge 域) ============
@@ -512,20 +528,19 @@ class RagAdminService:
             ],
             vectors=vectors,
         )
-        await self._repo.log_oper(
-            actor_id,
-            "rag.reindex",
-            datasource_key,
-            {
+        await self._finalize_write(
+            actor_id=actor_id,
+            action="rag.reindex",
+            target=datasource_key,
+            detail={
                 "deleted": deleted,
                 "rebuilt": len(tables),
                 "enriched": enriched_count,
                 "datasource_key": datasource_key,
             },
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
         )
-        await self._evict_suggestions(datasource_key)  # 级联失效(同事务)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, datasource_key)
         return ReindexResult(deleted=deleted, rebuilt=len(tables), enriched=enriched_count)
 
     async def _ingest(
@@ -546,11 +561,11 @@ class RagAdminService:
                 tenant_id=tenant_id, datasource_key=datasource_key, keep=[]
             )
             self._warn_manual_orphans(manual_orphans, tenant_id, datasource_key)
-            await self._repo.log_oper(
-                actor_id,
-                action,
-                datasource_key,
-                {
+            await self._finalize_write(
+                actor_id=actor_id,
+                action=action,
+                target=datasource_key,
+                detail={
                     "found": 0,
                     "enriched": 0,
                     "skipped": 0,
@@ -558,10 +573,9 @@ class RagAdminService:
                     "manual_orphans": manual_orphans,
                     "datasource_key": datasource_key,
                 },
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
             )
-            await self._evict_suggestions(datasource_key)  # 级联失效(同事务)
-            await self._repo.commit()
-            await self._cache.evict(tenant_id, datasource_key)
             return FetchResult(found=0, enriched=0, skipped=0, removed=removed)
 
         # 逐表润色(并发上限;单表失败降级纯结构不阻断整批)
@@ -589,11 +603,11 @@ class RagAdminService:
             tenant_id=tenant_id, datasource_key=datasource_key, keep=keep
         )
         self._warn_manual_orphans(manual_orphans, tenant_id, datasource_key)
-        await self._repo.log_oper(
-            actor_id,
-            action,
-            datasource_key,
-            {
+        await self._finalize_write(
+            actor_id=actor_id,
+            action=action,
+            target=datasource_key,
+            detail={
                 "found": len(tables),
                 "enriched": enriched_count,
                 "skipped": skipped,
@@ -601,10 +615,9 @@ class RagAdminService:
                 "manual_orphans": manual_orphans,
                 "datasource_key": datasource_key,
             },
+            tenant_id=tenant_id,
+            datasource_key=datasource_key,
         )
-        await self._evict_suggestions(datasource_key)  # 级联失效(同事务)
-        await self._repo.commit()
-        await self._cache.evict(tenant_id, datasource_key)
         return FetchResult(
             found=len(tables), enriched=enriched_count, skipped=skipped, removed=removed
         )

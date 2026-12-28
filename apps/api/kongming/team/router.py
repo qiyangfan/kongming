@@ -16,11 +16,6 @@ from kongming.auth.deps import CurrentUser, require_perm
 from kongming.auth.models import AuthenticatedUser
 from kongming.auth.repository import SqlOperLogRepo
 from kongming.db import get_session
-from kongming.team.models import (
-    TeamForbiddenError,
-    TeamNotFound,
-    TeamValidationError,
-)
 from kongming.team.repository import SqlTeamRepo
 from kongming.team.service import TeamService
 from kongming.tenant_http import require_tenant_id
@@ -163,16 +158,14 @@ async def create_team(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        tid = await _svc(session, user.user_id).create(
-            tenant_id=tenant_id,
-            team_key=body.team_key,
-            name=body.name,
-            created_by=user.user_id,
-        )
-        await session.commit()
-    except TeamValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    # 域异常经全局 handler 统一映射(TeamValidationError→400 等)
+    tid = await _svc(session, user.user_id).create(
+        tenant_id=tenant_id,
+        team_key=body.team_key,
+        name=body.name,
+        created_by=user.user_id,
+    )
+    await session.commit()
     return {"id": tid}
 
 
@@ -211,10 +204,7 @@ async def get_team(
     role = await SqlTeamRepo(session).get_member_role(team_id=team_id, user_id=user.user_id)
     if role is None and MANAGE not in set(await SqlPermRepo(session).list_codes(user.user_id)):
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    try:
-        out = await svc.get_with_members(tenant_id=tenant_id, team_id=team_id)
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    out = await svc.get_with_members(tenant_id=tenant_id, team_id=team_id)
     return {
         "team": _team_out(out["team"]),
         "members": [
@@ -237,15 +227,8 @@ async def rename_team(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await _svc(session, user.user_id).rename(
-            tenant_id=tenant_id, team_id=team_id, name=body.name
-        )
-        await session.commit()
-    except TeamValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await _svc(session, user.user_id).rename(tenant_id=tenant_id, team_id=team_id, name=body.name)
+    await session.commit()
     return {"ok": True}
 
 
@@ -257,14 +240,11 @@ async def delete_team(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        # 挂知识公共化钩子(失败告警不阻塞删除;审计/缓存失效在钩子内)
-        await _svc(session, user.user_id, publicize_knowledge=True).delete(
-            tenant_id=tenant_id, team_id=team_id
-        )
-        await session.commit()
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    # 挂知识公共化钩子(失败告警不阻塞删除;审计/缓存失效在钩子内)
+    await _svc(session, user.user_id, publicize_knowledge=True).delete(
+        tenant_id=tenant_id, team_id=team_id
+    )
+    await session.commit()
     return {"ok": True}
 
 
@@ -278,15 +258,10 @@ async def add_member(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
-    try:
-        await _svc(session, user.user_id).add_member(
-            tenant_id=tenant_id, team_id=team_id, user_id=body.user_id, role=body.role
-        )
-        await session.commit()
-    except TeamValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await _svc(session, user.user_id).add_member(
+        tenant_id=tenant_id, team_id=team_id, user_id=body.user_id, role=body.role
+    )
+    await session.commit()
     return {"ok": True}
 
 
@@ -301,17 +276,10 @@ async def change_member_role(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
-    try:
-        await _svc(session, user.user_id).change_member_role(
-            tenant_id=tenant_id, team_id=team_id, user_id=member_id, role=body.role
-        )
-        await session.commit()
-    except TeamValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamForbiddenError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
+    await _svc(session, user.user_id).change_member_role(
+        tenant_id=tenant_id, team_id=team_id, user_id=member_id, role=body.role
+    )
+    await session.commit()
     return {"ok": True}
 
 
@@ -325,15 +293,10 @@ async def remove_member(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_owner_or_manage(user, session, team_id)
-    try:
-        await _svc(session, user.user_id).remove_member(
-            tenant_id=tenant_id, team_id=team_id, user_id=member_id
-        )
-        await session.commit()
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamForbiddenError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
+    await _svc(session, user.user_id).remove_member(
+        tenant_id=tenant_id, team_id=team_id, user_id=member_id
+    )
+    await session.commit()
     return {"ok": True}
 
 
@@ -352,20 +315,13 @@ async def attach_resource(
     )
     if creator is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    try:
-        await _svc(session, user.user_id).attach(
-            tenant_id=tenant_id,
-            team_id=team_id,
-            resource_type=body.resource_type,
-            resource_id=body.resource_id,
-            actor_id=user.user_id,
-            actor_role=role,
-        )
-        await session.commit()
-    except TeamValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TeamNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except TeamForbiddenError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
+    await _svc(session, user.user_id).attach(
+        tenant_id=tenant_id,
+        team_id=team_id,
+        resource_type=body.resource_type,
+        resource_id=body.resource_id,
+        actor_id=user.user_id,
+        actor_role=role,
+    )
+    await session.commit()
     return {"ok": True}

@@ -17,10 +17,15 @@ from kongming_agent.apiclient import ApiClient
 from kongming_agent.collab_gen import WorkerRunner, run_collab
 from kongming_agent.graph.state import VERDICT_PASS
 from kongming_agent.llm_usage import collect_usage, usage_of
+from kongming_agent.react_final import (
+    react_execution_evidence,
+    react_sql,
+    react_summary,
+    react_verdict,
+)
 from kongming_agent.roundtable_gen import ROLE_CHARTERS, run_roundtable
 from kongming_agent.settings import Settings
 from kongming_agent.task_context import TASK_CONTEXT_TOOL_SPEC
-from kongming_agent.task_gen import react_execution_evidence, react_verdict
 
 log = logging.getLogger(__name__)
 
@@ -63,52 +68,91 @@ def _declared_workers(cfg: dict[str, object]) -> list[dict[str, object]]:
     ]
 
 
-def _trim_roster(
-    declared: list[dict[str, object]], cap: int
+@dataclass(frozen=True)
+class MemberSpec:
+    """两形态共有的成员装配产物;形态专有字段(no/role/trace/发言账)由
+    各自的 entry 组装附加,授权 fail-closed 语义在此单点。"""
+
+    label: str
+    persona: str
+    tools: list[dict[str, object]]
+    bot_key: str | None
+
+
+def _trim_members(
+    declared: list[dict[str, object]],
+    cap: int,
+    trim_label: Callable[[dict[str, object], int], str],
 ) -> tuple[list[dict[str, object]], list[str]]:
-    """按执行面部署上限截断名册,超限条目转为剔除披露文案。"""
+    """按执行面部署上限截断成员声明,超限条目转为剔除披露文案(两形态共用;
+    截断序号按声明位置从 cap+1 起)。"""
     if len(declared) <= cap:
         return declared, []
-    excluded: list[str] = []
-    for idx, w in enumerate(declared[cap:], start=cap + 1):
-        bot = _as_bot(w.get("bot"))
-        label = str(bot.get("bot_key") or w.get("bot_key") or w.get("name") or f"#{idx}")
-        excluded.append(f"{label}(超执行面部署上限)")
-    return declared[:cap], excluded
+    return declared[:cap], [
+        f"{trim_label(w, idx)}(超执行面部署上限)" for idx, w in enumerate(declared[cap:], cap + 1)
+    ]
 
 
-def _roster_member(w: dict[str, object], tools: list[dict[str, object]]) -> dict[str, object] | str:
-    """装配单个名册成员;返回字符串表示 fail-closed 剔除的成员标签。"""
-    bot = _as_bot(w.get("bot"))
-    declared_bot_key = str(w.get("bot_key") or "")
-    identity = str(w.get("name") or "") or declared_bot_key
+def _resolve_spec(
+    raw: dict[str, object],
+    tools: list[dict[str, object]],
+    *,
+    member_label: Callable[[dict[str, object]], str],
+    zero_tool_label: Callable[[dict[str, object]], str],
+) -> MemberSpec | str:
+    """装配单个成员(fail-closed 单源):声明绑定但运行时解析失败 → 剔除;
+    交零工具 → 剔除;返回字符串即剔除披露文案。授权不提权由 _worker_tools
+    求交保证,两形态不得各自放宽。成员标签与零工具剔除标签的取值优先级
+    两形态不同(名册均为 name 优先;圆桌为解析 bot_key/role 优先),经回调注入。"""
+    bot = _as_bot(raw.get("bot"))
+    declared_bot_key = str(raw.get("bot_key") or "")
     if declared_bot_key and not bot:
         # 声明绑定但运行时解析失败:名册声明期锁定,收窄静默放宽即 fail-open
         return f"{declared_bot_key}(绑定解析失败)"
-    w_tools = _worker_tools(tools, {"bot": bot}) if bot else list(tools)
-    if not w_tools:
+    m_tools = _worker_tools(tools, {"bot": bot}) if bot else list(tools)
+    if not m_tools:
         # 零工具成员不派发(与 bot 域「零工具不可运行」同口径)
-        return identity
-    return {
-        "label": identity,
-        "persona": str(bot.get("system_prompt") or ""),
-        "tools": w_tools,
-        "bot_key": str(bot.get("bot_key") or "") or None,
-    }
+        return zero_tool_label(bot)
+    return MemberSpec(
+        label=member_label(bot),
+        persona=str(bot.get("system_prompt") or ""),
+        tools=m_tools,
+        bot_key=str(bot.get("bot_key") or "") or None,
+    )
+
+
+def _roster_trim_label(w: dict[str, object], idx: int) -> str:
+    """名册超限披露标签:解析 bot_key > 声明 bot_key > name > 声明序号。"""
+    return (
+        str(_as_bot(w.get("bot")).get("bot_key") or "")
+        or str(w.get("bot_key") or "")
+        or str(w.get("name") or "")
+        or f"#{idx}"
+    )
 
 
 def _assemble_roster(
     tools: list[dict[str, object]], cfg: dict[str, object], cap: int
-) -> tuple[list[dict[str, object]], dict[str, dict[str, object]], list[str]]:
-    """装配名册:返回截断后的声明列表、成员映射与剔除披露。"""
-    declared, excluded = _trim_roster(_declared_workers(cfg), cap)
-    roster: dict[str, dict[str, object]] = {}
+) -> tuple[list[dict[str, object]], dict[str, MemberSpec], list[str]]:
+    """装配名册:返回截断后的声明列表、成员映射与剔除披露。
+    成员与零工具剔除标签同口径(name 优先,身份即账本槽位)。"""
+    declared, excluded = _trim_members(_declared_workers(cfg), cap, _roster_trim_label)
+    roster: dict[str, MemberSpec] = {}
     for w in declared:
-        member = _roster_member(w, tools)
-        if isinstance(member, str):
-            excluded.append(member)
+        declared_bot_key = str(w.get("bot_key") or "")
+
+        def member_label(
+            _bot: dict[str, object],
+            w: dict[str, object] = w,
+            k: str = declared_bot_key,
+        ) -> str:
+            return str(w.get("name") or "") or k
+
+        spec = _resolve_spec(w, tools, member_label=member_label, zero_tool_label=member_label)
+        if isinstance(spec, str):
+            excluded.append(spec)
         else:
-            roster[str(member["label"])] = member
+            roster[spec.label] = spec
     return declared, roster, excluded
 
 
@@ -142,47 +186,24 @@ def _declared_participants(
     return declared or _participants_fallback(topo)
 
 
-def _trim_participants(
-    declared: list[dict[str, object]], cap: int
-) -> tuple[list[dict[str, object]], list[str]]:
-    """按执行面部署上限截断参与者,超限条目转为剔除披露文案。"""
-    if len(declared) <= cap:
-        return declared, []
-    excluded: list[str] = []
-    for idx, p in enumerate(declared[cap:], start=cap + 1):
-        bot = _as_bot(p.get("bot"))
-        label = str(bot.get("bot_key") or p.get("bot_key") or p.get("role") or f"#{idx}")
-        excluded.append(f"{label}(超执行面部署上限)")
-    return declared[:cap], excluded
+def _participant_member_label(bot: dict[str, object], *, no: int, role: str) -> str:
+    """成员标签:解析 bot_key > 角色 > 生效序号(圆桌形态)。"""
+    return str(bot.get("bot_key") or "") or role or f"#{no}"
 
 
-def _participant_entry(
-    p: dict[str, object], idx: int, no: int, tools: list[dict[str, object]], trace_root: str
-) -> dict[str, object] | str:
-    """装配单个参与者;返回字符串表示 fail-closed 剔除的成员标签。"""
-    bot = _as_bot(p.get("bot"))
-    declared_bot_key = str(p.get("bot_key") or "")
-    if declared_bot_key and not bot:
-        # 声明绑定但运行时解析失败:按零工具同径剔除并披露
-        return f"{declared_bot_key}(绑定解析失败)"
-    p_tools = _worker_tools(tools, {"bot": bot}) if bot else list(tools)
-    role = str(p.get("role") or "")
-    if not p_tools:
-        return str(bot.get("bot_key") or role or f"#{idx}")
-    return {
-        "no": no,
-        "role": role,
-        "label": str(bot.get("bot_key") or "") or role or f"#{no}",
-        "persona": (
-            str(bot.get("system_prompt") or "") or ROLE_CHARTERS.get(role, ROLE_CHARTERS["analyst"])
-        ),
-        "tools": p_tools,
-        "bot_key": str(bot.get("bot_key") or "") or None,
-        "trace": f"{trace_root}-w{no}" if trace_root else f"roundtable-w{no}",
-        "usage": {"llm_calls": 0, "total_tokens": 0},
-        "speeches": 0,
-        "last": None,
-    }
+def _participant_zero_tool_label(bot: dict[str, object], *, idx: int, role: str) -> str:
+    """零工具剔除披露:解析 bot_key > 角色 > 声明序号(与既有口径一致)。"""
+    return str(bot.get("bot_key") or "") or role or f"#{idx}"
+
+
+def _participant_trim_label(p: dict[str, object], idx: int) -> str:
+    """圆桌超限披露标签:解析 bot_key > 声明 bot_key > 角色 > 声明序号。"""
+    return (
+        str(_as_bot(p.get("bot")).get("bot_key") or "")
+        or str(p.get("bot_key") or "")
+        or str(p.get("role") or "")
+        or f"#{idx}"
+    )
 
 
 def _assemble_participants(
@@ -192,16 +213,41 @@ def _assemble_participants(
     settings: Settings,
     trace_root: str,
 ) -> tuple[list[dict[str, object]], list[str]]:
-    """装配圆桌参与者:返回有效名册与剔除披露。"""
+    """装配圆桌参与者:返回有效名册与剔除披露。成员标签按生效序号,
+    零工具剔除披露按声明序号(与既有口径一致)。"""
     cap = max(2, settings.collab_max_workers)
-    declared, excluded = _trim_participants(_declared_participants(cfg, topo), cap)
+    declared, excluded = _trim_members(
+        _declared_participants(cfg, topo), cap, _participant_trim_label
+    )
     effective: list[dict[str, object]] = []
     for idx, p in enumerate(declared, start=1):
-        entry = _participant_entry(p, idx, len(effective) + 1, tools, trace_root)
-        if isinstance(entry, str):
-            excluded.append(entry)
-        else:
-            effective.append(entry)
+        role = str(p.get("role") or "")
+
+        spec = _resolve_spec(
+            p,
+            tools,
+            member_label=partial(_participant_member_label, no=len(effective) + 1, role=role),
+            zero_tool_label=partial(_participant_zero_tool_label, idx=idx, role=role),
+        )
+        if isinstance(spec, str):
+            excluded.append(spec)
+            continue
+        no = len(effective) + 1
+        effective.append(
+            {
+                "no": no,
+                "role": role,
+                "label": spec.label,
+                # 人格缺省回落角色章程(圆桌形态语义)
+                "persona": spec.persona or ROLE_CHARTERS.get(role, ROLE_CHARTERS["analyst"]),
+                "tools": spec.tools,
+                "bot_key": spec.bot_key,
+                "trace": f"{trace_root}-w{no}" if trace_root else f"roundtable-w{no}",
+                "usage": {"llm_calls": 0, "total_tokens": 0},
+                "speeches": 0,
+                "last": None,
+            }
+        )
     return effective, excluded
 
 
@@ -213,16 +259,6 @@ def _normalize_verdict(final: dict[str, object]) -> str:
     if verdict in ("", "UNKNOWN"):
         return "ERROR"
     return verdict
-
-
-def _result_summary(final: dict[str, object]) -> str:
-    """取结论摘要,缺失时回落到错误文案。"""
-    return str(final.get("summary") or "") or str(final.get("error") or "")
-
-
-def _result_sql(final: dict[str, object]) -> str:
-    """取执行 SQL(兼容 generated_sql 旧键)。"""
-    return str(final.get("sql") or final.get("generated_sql") or "")
 
 
 def _merge_reservation(result: dict[str, object], prefix: str) -> None:
@@ -259,7 +295,7 @@ class _Session:
     persona: str
     bot_key: str | None
     worker_tools: list[dict[str, object]]
-    roster_map: dict[str, dict[str, object]]
+    roster_map: dict[str, MemberSpec]
     roster_reservation: str
     workers_cap: int
     usage_totals: dict[str, int]
@@ -280,10 +316,10 @@ class _Session:
         if slot and slot in self.roster_map:
             member = self.roster_map[slot]
             return (
-                str(member["persona"]),
-                str(member["bot_key"] or "") or None,
-                list(cast("list[dict[str, object]]", member["tools"])),
-                str(member["label"]),
+                member.persona,
+                member.bot_key,
+                list(member.tools),
+                member.label,
             )
         return self.persona, self.bot_key, self.worker_tools, None
 
@@ -373,8 +409,8 @@ class _Session:
         """回写 worker 结果并返回终态三元组(verdict/summary/sql)。"""
         final, usage = result
         verdict = _normalize_verdict(final)
-        summary = _result_summary(final)
-        sql = _result_sql(final)
+        summary = react_summary(final)
+        sql = react_sql(final)
         await self.wiring.api.collab_worker_result(
             task_id=self.wiring.task_id,
             tenant_key=self.wiring.tenant_key,
@@ -405,8 +441,8 @@ class _Session:
         )
         return {
             "verdict": _normalize_verdict(final),
-            "summary": _result_summary(final),
-            "sql": _result_sql(final),
+            "summary": react_summary(final),
+            "sql": react_sql(final),
             "has_execution": bool(react_execution_evidence(final)),
             "trace_id": str(p["trace"]),
             "usage": usage,
@@ -654,7 +690,7 @@ def _make_session(
     wiring: _Wiring,
     run_id: str,
     topo: dict[str, object],
-    roster_map: dict[str, dict[str, object]],
+    roster_map: dict[str, MemberSpec],
     excluded: list[str],
     cfg: dict[str, object],
 ) -> _Session:

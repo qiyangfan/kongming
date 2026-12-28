@@ -208,6 +208,41 @@ class _ApiBase:
     async def _post_once(self, path: str, payload: dict[str, object]) -> httpx.Response:
         return await self._http().post(path, json=payload)
 
+    async def _send_post(
+        self,
+        path: str,
+        payload: dict[str, object],
+        *,
+        once: bool = False,
+        label: str,
+        catch: type[BaseException] = httpx.HTTPError,
+    ) -> httpx.Response | None:
+        """统一出站 POST:once=副作用不可重发(单次语义);连接层异常收敛
+        None 并按 label 记日志(各回调的降级契约由此单点承载)。"""
+        try:
+            return await (self._post_once(path, payload) if once else self._post(path, payload))
+        except catch as e:
+            log.warning("%s 回调异常: %s", label, e)
+            return None
+
+    async def _send_get(
+        self,
+        path: str,
+        params: dict[str, str],
+        *,
+        once: bool = False,
+        label: str,
+        catch: type[BaseException] = httpx.HTTPError,
+    ) -> httpx.Response | None:
+        """统一出站 GET(与 _send_post 同口径)。"""
+        try:
+            return await (
+                self._get_once(path, params) if once else self._get_retryable(path, params)
+            )
+        except catch as e:
+            log.warning("%s 回调异常: %s", label, e)
+            return None
+
     async def _get_retryable(self, path: str, params: dict[str, str]) -> httpx.Response:
         """控制面 GET(附件取用;同 _post 的连接层分层重试口径)。"""
         return await call_with_retry(
@@ -243,44 +278,39 @@ class _CheckpointApi(_ApiBase):
         部分写入重复会造成恢复期重复观察,单次语义最诚实。"""
         import base64 as _b64
 
-        try:
-            resp = await self._post_once(
-                INT_TASK_GRAPH_CHECKPOINT,
-                {
-                    "tenant_key": tenant_key,
-                    "thread_id": thread_id,
-                    "checkpoint_ns": checkpoint_ns,
-                    "kind": kind,
-                    "checkpoint_id": checkpoint_id,
-                    "task_id": task_id,
-                    "step_id": step_id,
-                    "payload_type": payload_type,
-                    "payload_b64": _b64.b64encode(payload).decode("ascii"),
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("检查点写入回调异常: %s", e)
-            return False
-        return resp.status_code == 200
+        resp = await self._send_post(
+            INT_TASK_GRAPH_CHECKPOINT,
+            {
+                "tenant_key": tenant_key,
+                "thread_id": thread_id,
+                "checkpoint_ns": checkpoint_ns,
+                "kind": kind,
+                "checkpoint_id": checkpoint_id,
+                "task_id": task_id,
+                "step_id": step_id,
+                "payload_type": payload_type,
+                "payload_b64": _b64.b64encode(payload).decode("ascii"),
+            },
+            once=True,
+            label="检查点写入",
+        )
+        return resp is not None and resp.status_code == 200
 
     async def graph_checkpoint_latest(
         self, *, tenant_key: str, thread_id: str, checkpoint_ns: str
     ) -> dict[str, object] | None:
         """取线程最新快照;404(缺席)与其他失败同形 None(回退整步重跑)。"""
 
-        try:
-            resp = await self._get_retryable(
-                INT_TASK_GRAPH_CHECKPOINT_LATEST,
-                params={
-                    "tenant_key": tenant_key,
-                    "thread_id": thread_id,
-                    "checkpoint_ns": checkpoint_ns,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("检查点读取回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
+        resp = await self._send_get(
+            INT_TASK_GRAPH_CHECKPOINT_LATEST,
+            params={
+                "tenant_key": tenant_key,
+                "thread_id": thread_id,
+                "checkpoint_ns": checkpoint_ns,
+            },
+            label="检查点读取",
+        )
+        if resp is None or resp.status_code != 200:
             return None
         data = _json_of(resp)
         if data is None:
@@ -295,20 +325,17 @@ class _CheckpointApi(_ApiBase):
         self, *, tenant_key: str, thread_id: str, checkpoint_ns: str, checkpoint_id: str
     ) -> list[dict[str, object]] | None:
 
-        try:
-            resp = await self._get_retryable(
-                INT_TASK_GRAPH_CHECKPOINT_WRITES,
-                params={
-                    "tenant_key": tenant_key,
-                    "thread_id": thread_id,
-                    "checkpoint_ns": checkpoint_ns,
-                    "checkpoint_id": checkpoint_id,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("检查点写入行读取回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
+        resp = await self._send_get(
+            INT_TASK_GRAPH_CHECKPOINT_WRITES,
+            params={
+                "tenant_key": tenant_key,
+                "thread_id": thread_id,
+                "checkpoint_ns": checkpoint_ns,
+                "checkpoint_id": checkpoint_id,
+            },
+            label="检查点写入行读取",
+        )
+        if resp is None or resp.status_code != 200:
             return None
         data = _json_of(resp)
         if data is None:
@@ -327,15 +354,13 @@ class _CheckpointApi(_ApiBase):
         return out
 
     async def graph_checkpoint_delete_thread(self, *, tenant_key: str, thread_id: str) -> bool:
-        try:
-            resp = await self._post_once(
-                INT_TASK_GRAPH_CHECKPOINT_DELETE,
-                {"tenant_key": tenant_key, "thread_id": thread_id},
-            )
-        except httpx.HTTPError as e:
-            log.warning("检查点清理回调异常: %s", e)
-            return False
-        return resp.status_code == 200
+        resp = await self._send_post(
+            INT_TASK_GRAPH_CHECKPOINT_DELETE,
+            {"tenant_key": tenant_key, "thread_id": thread_id},
+            once=True,
+            label="检查点清理",
+        )
+        return resp is not None and resp.status_code == 200
 
 
 class ApiClient(_CheckpointApi):
@@ -382,16 +407,13 @@ class ApiClient(_CheckpointApi):
         self, *, tenant_key: str, datasource_key: str = DEFAULT_DATASOURCE_KEY
     ) -> SchemaMeta | None:
         """租户 schema 内省;任何失败返回 None(retrieve 降级空提示,不抛错)。"""
-        try:
-            resp = await self._post(
-                INT_META_SCHEMA,
-                {"tenant_key": tenant_key, "datasource_key": datasource_key},
-            )
-        except httpx.HTTPError as e:
-            log.warning("fetch_schema 回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("fetch_schema 被拒(HTTP %s)", resp.status_code)
+        resp = await self._send_post(
+            INT_META_SCHEMA,
+            {"tenant_key": tenant_key, "datasource_key": datasource_key},
+            label="fetch_schema",
+        )
+        if resp is None or resp.status_code != 200:
+            log.warning("fetch_schema 被拒或不可达")
             return None
         data = cast("dict[str, object]", resp.json())
         tables = [
@@ -435,13 +457,9 @@ class ApiClient(_CheckpointApi):
             payload["history"] = history
         if user_id:
             payload["user_id"] = user_id
-        try:
-            resp = await self._post(INT_RAG_RETRIEVE, payload)
-        except httpx.HTTPError as e:
-            log.warning("rag_retrieve 回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
-            log.warning("rag_retrieve 被拒(HTTP %s)", resp.status_code)
+        resp = await self._send_post(INT_RAG_RETRIEVE, payload, label="rag_retrieve")
+        if resp is None or resp.status_code != 200:
+            log.warning("rag_retrieve 被拒或不可达")
             return None
         try:
             data = cast("dict[str, object]", resp.json())
@@ -479,12 +497,11 @@ class ApiClient(_CheckpointApi):
     async def report_usage(self, records: list[dict[str, object]]) -> None:
         """LLM 用量上报:fire-and-forget;任何失败仅日志(统计口径非计费)。
         不走 _post 重试包装——重复落库,任何失败都不重发。"""
-        try:
-            resp = await self._post_once(INT_LLM_USAGE, {"records": records})
-            if resp.status_code != 200:
-                log.warning("usage 上报非 200: HTTP %s(丢弃)", resp.status_code)
-        except Exception as e:  # noqa: BLE001  # 用量上报失败只记录日志，不影响请求。
-            log.warning("usage 上报失败(丢弃): %s", e)
+        resp = await self._send_post(
+            INT_LLM_USAGE, {"records": records}, once=True, label="usage 上报", catch=Exception
+        )
+        if resp is not None and resp.status_code != 200:
+            log.warning("usage 上报非 200: HTTP %s(丢弃)", resp.status_code)
 
     async def tool_execute(
         self,
@@ -537,13 +554,14 @@ class ApiClient(_CheckpointApi):
     async def task_context(self, *, task_id: str, tenant_key: str) -> dict[str, object] | None:
         """worker 续读回调:GET /internal/task/context。降级契约:不可达/
         非 200/坏报文返回 None 永不抛(调用侧按错误观察喂回 LLM)。"""
-        try:
-            resp = await self._get_once(
-                INT_TASK_CONTEXT, {"task_id": task_id, "tenant_key": tenant_key}
-            )
-        except Exception:  # noqa: BLE001  # 续读失败收敛错误观察,不裸抛
-            return None
-        if resp.status_code != 200:
+        resp = await self._send_get(
+            INT_TASK_CONTEXT,
+            {"task_id": task_id, "tenant_key": tenant_key},
+            once=True,
+            label="任务续读",
+            catch=Exception,
+        )
+        if resp is None or resp.status_code != 200:
             return None
         try:
             data = json.loads(resp.text)
@@ -555,13 +573,13 @@ class ApiClient(_CheckpointApi):
         self, *, task_id: str, tenant_key: str, steps: list[dict[str, object]]
     ) -> list[dict[str, object]] | None:
         """计划回写:返回落库后的步骤清单(含 id);被拒返回 None。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_PLAN,
-                {"task_id": task_id, "tenant_key": tenant_key, "steps": steps},
-            )
-        except httpx.HTTPError as e:
-            log.warning("task_plan 回调异常: %s", e)
+        resp = await self._send_post(
+            INT_TASK_PLAN,
+            {"task_id": task_id, "tenant_key": tenant_key, "steps": steps},
+            once=True,
+            label="task_plan",
+        )
+        if resp is None:
             return None
         if resp.status_code == 409:
             return []  # 步骤已存在(续跑):编排器改读既有清单
@@ -577,15 +595,13 @@ class ApiClient(_CheckpointApi):
 
     async def task_steps(self, *, task_id: str, tenant_key: str) -> list[dict[str, object]] | None:
         """步骤清单读取(续跑路径;任何失败返回 None)。"""
-        try:
-            resp = await self._get_once(
-                INT_TASK_STEPS,
-                params={"task_id": task_id, "tenant_key": tenant_key},
-            )
-        except httpx.HTTPError as e:
-            log.warning("task_steps 回调异常: %s", e)
-            return None
-        if resp.status_code != 200:
+        resp = await self._send_get(
+            INT_TASK_STEPS,
+            params={"task_id": task_id, "tenant_key": tenant_key},
+            once=True,
+            label="task_steps",
+        )
+        if resp is None or resp.status_code != 200:
             return None
         data = _json_of(resp)
         items = (data or {}).get("steps")
@@ -599,29 +615,25 @@ class ApiClient(_CheckpointApi):
         self, *, task_id: str, tenant_key: str, step_id: str, epoch: int = 0
     ) -> dict[str, object] | None:
         """步骤启动决策(execute/await_approval/pause/skip/abort);HTTP 层异常=None。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_STEP_START,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "step_id": step_id,
-                    "epoch": epoch,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("task_step_start 回调异常: %s", e)
-            return None
-        return _json_of(resp) if resp.status_code == 200 else None
+        resp = await self._send_post(
+            INT_TASK_STEP_START,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "step_id": step_id,
+                "epoch": epoch,
+            },
+            once=True,
+            label="task_step_start",
+        )
+        return _json_of(resp) if resp is not None and resp.status_code == 200 else None
 
     async def task_step_result(self, **kw: object) -> dict[str, object] | None:
         """步骤结果回写(证据驱动;控制面返回 continue/reject 决策)。"""
-        try:
-            resp = await self._post_once(INT_TASK_STEP_RESULT, dict(kw))
-        except httpx.HTTPError as e:
-            log.warning("task_step_result 回调异常: %s", e)
-            return None
-        return _json_of(resp) if resp.status_code == 200 else None
+        resp = await self._send_post(
+            INT_TASK_STEP_RESULT, dict(kw), once=True, label="task_step_result"
+        )
+        return _json_of(resp) if resp is not None and resp.status_code == 200 else None
 
     async def task_finish(
         self,
@@ -633,22 +645,19 @@ class ApiClient(_CheckpointApi):
         epoch: int = 0,
     ) -> bool:
         """任务终态回写(DONE/FAILED);失败仅日志(终态另有兜底路径)。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_FINISH,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "epoch": epoch,
-                    "status": status,
-                    "fail_reason": fail_reason,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("task_finish 回调异常: %s", e)
-            return False
-        else:
-            return resp.status_code == 204
+        resp = await self._send_post(
+            INT_TASK_FINISH,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "epoch": epoch,
+                "status": status,
+                "fail_reason": fail_reason,
+            },
+            once=True,
+            label="task_finish",
+        )
+        return resp is not None and resp.status_code == 204
 
     # ── 协作账本回调(开账 fail-closed,worker 行/终态尽力而为)──
 
@@ -657,20 +666,18 @@ class ApiClient(_CheckpointApi):
     ) -> dict[str, object] | None:
         """协作开账:返回 {run_id, topology}(拓扑以控制面库内声明为准);
         开账失败返回 None(调用方 fail-closed——无账不执行,防游离协作面)。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_COLLAB_START,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "step_id": step_id,
-                    "depth": depth,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("collab_start 回调异常: %s", e)
-            return None
-        return _json_of(resp) if resp.status_code == 200 else None
+        resp = await self._send_post(
+            INT_TASK_COLLAB_START,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "step_id": step_id,
+                "depth": depth,
+            },
+            once=True,
+            label="collab_start",
+        )
+        return _json_of(resp) if resp is not None and resp.status_code == 200 else None
 
     async def collab_worker_start(
         self,
@@ -684,24 +691,21 @@ class ApiClient(_CheckpointApi):
         trace_id: str,
     ) -> bool:
         """worker 派发落账;失败仅日志(账本尽力而为,执行照常)。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_COLLAB_WORKER_START,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "run_id": run_id,
-                    "worker_no": worker_no,
-                    "subgoal": subgoal[:2000],
-                    "bot_key": bot_key,
-                    "trace_id": trace_id[:64],
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("collab_worker_start 回调异常: %s", e)
-            return False
-        else:
-            return resp.status_code == 204
+        resp = await self._send_post(
+            INT_TASK_COLLAB_WORKER_START,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "run_id": run_id,
+                "worker_no": worker_no,
+                "subgoal": subgoal[:2000],
+                "bot_key": bot_key,
+                "trace_id": trace_id[:64],
+            },
+            once=True,
+            label="collab_worker_start",
+        )
+        return resp is not None and resp.status_code == 204
 
     async def collab_worker_result(
         self,
@@ -717,26 +721,23 @@ class ApiClient(_CheckpointApi):
         trace_id: str,
     ) -> bool:
         """worker 终态回写(用量按 worker 归集);失败仅日志。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_COLLAB_WORKER_RESULT,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "run_id": run_id,
-                    "worker_no": worker_no,
-                    "status": status,
-                    "conclusion": conclusion,
-                    "evidence": evidence,
-                    "usage": usage,
-                    "trace_id": trace_id[:64],
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("collab_worker_result 回调异常: %s", e)
-            return False
-        else:
-            return resp.status_code == 204
+        resp = await self._send_post(
+            INT_TASK_COLLAB_WORKER_RESULT,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "run_id": run_id,
+                "worker_no": worker_no,
+                "status": status,
+                "conclusion": conclusion,
+                "evidence": evidence,
+                "usage": usage,
+                "trace_id": trace_id[:64],
+            },
+            once=True,
+            label="collab_worker_result",
+        )
+        return resp is not None and resp.status_code == 204
 
     async def collab_finish(
         self,
@@ -750,23 +751,21 @@ class ApiClient(_CheckpointApi):
         summary: str,
     ) -> dict[str, object] | None:
         """协作运行终态回写;失败仅日志(重跑/取消路径收敛账本)。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_COLLAB_FINISH,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "run_id": run_id,
-                    "verdict": verdict,
-                    "pending_count": pending_count,
-                    "dissent": dissent,
-                    "summary": summary[:8000],
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("collab_finish 回调异常: %s", e)
-            return None
-        return _json_of(resp) if resp.status_code == 200 else None
+        resp = await self._send_post(
+            INT_TASK_COLLAB_FINISH,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "run_id": run_id,
+                "verdict": verdict,
+                "pending_count": pending_count,
+                "dissent": dissent,
+                "summary": summary[:8000],
+            },
+            once=True,
+            label="collab_finish",
+        )
+        return _json_of(resp) if resp is not None and resp.status_code == 200 else None
 
     async def collab_turn(
         self,
@@ -783,27 +782,24 @@ class ApiClient(_CheckpointApi):
         trace_id: str,
     ) -> bool:
         """圆桌轮次上账(追加只写);失败仅日志(账本尽力而为)。"""
-        try:
-            resp = await self._post_once(
-                INT_TASK_COLLAB_TURN,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "run_id": run_id,
-                    "round_no": round_no,
-                    "worker_no": worker_no,
-                    "kind": kind,
-                    "content": content,
-                    "evidence": evidence,
-                    "usage": usage,
-                    "trace_id": trace_id[:64],
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("collab_turn 回调异常: %s", e)
-            return False
-        else:
-            return resp.status_code == 204
+        resp = await self._send_post(
+            INT_TASK_COLLAB_TURN,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "run_id": run_id,
+                "round_no": round_no,
+                "worker_no": worker_no,
+                "kind": kind,
+                "content": content,
+                "evidence": evidence,
+                "usage": usage,
+                "trace_id": trace_id[:64],
+            },
+            once=True,
+            label="collab_turn",
+        )
+        return resp is not None and resp.status_code == 204
 
     async def task_step_suspended(
         self,
@@ -818,22 +814,21 @@ class ApiClient(_CheckpointApi):
         thread_id: str,
     ) -> dict[str, object] | None:
         """创建或复用确认记录，并将任务和步骤置为 AWAITING_APPROVAL；409 状态冲突按幂等结果处理。"""
-        try:
-            resp = await self._post(
-                INT_TASK_STEP_SUSPENDED,
-                {
-                    "task_id": task_id,
-                    "tenant_key": tenant_key,
-                    "step_id": step_id,
-                    "epoch": epoch,
-                    "confirm_id": confirm_id,
-                    "tool_name": tool_name,
-                    "summary": summary,
-                    "thread_id": thread_id,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("挂起上账回调异常: %s", e)
+        resp = await self._send_post(
+            INT_TASK_STEP_SUSPENDED,
+            {
+                "task_id": task_id,
+                "tenant_key": tenant_key,
+                "step_id": step_id,
+                "epoch": epoch,
+                "confirm_id": confirm_id,
+                "tool_name": tool_name,
+                "summary": summary,
+                "thread_id": thread_id,
+            },
+            label="挂起上账",
+        )
+        if resp is None:
             return None
         if resp.status_code == 409:
             return {"status": "conflict"}
@@ -846,18 +841,18 @@ class ApiClient(_CheckpointApi):
         self, *, tenant_key: str, user_id: str | None, confirm_id: str, decision: str
     ) -> dict[str, object] | None:
         """任务通道确认兑现:决策 → 动作执行/拒绝观察(全量复校在控制面)。"""
-        try:
-            resp = await self._post_once(
-                INT_TOOL_RESOLVE_CONFIRM,
-                {
-                    "tenant_key": tenant_key,
-                    "user_id": user_id,
-                    "confirm_id": confirm_id,
-                    "decision": decision,
-                },
-            )
-        except httpx.HTTPError as e:
-            log.warning("确认兑现回调异常: %s", e)
+        resp = await self._send_post(
+            INT_TOOL_RESOLVE_CONFIRM,
+            {
+                "tenant_key": tenant_key,
+                "user_id": user_id,
+                "confirm_id": confirm_id,
+                "decision": decision,
+            },
+            once=True,
+            label="确认兑现",
+        )
+        if resp is None:
             return None
         if resp.status_code != 200:
             return {"status": "error", "reason": f"控制面拒绝(HTTP {resp.status_code})"}
@@ -868,15 +863,15 @@ class ApiClient(_CheckpointApi):
         self, *, report_id: str, phase: str, tenant_key: str = DEFAULT_TENANT_KEY
     ) -> None:
         """回写报告生成进度。失败只记录日志，不影响报告生成。"""
-        try:
-            resp = await self._post_once(
-                INT_REPORT_PROGRESS,
-                {"report_id": report_id, "phase": phase, "tenant_key": tenant_key},
-            )
-            if resp.status_code != 204 and resp.status_code != 200:
-                log.warning("report_progress 非 2xx: HTTP %s", resp.status_code)
-        except Exception as e:  # noqa: BLE001  # 进度回写失败只记录日志，不影响报告生成。
-            log.warning("report_progress 失败(忽略): %s", e)
+        resp = await self._send_post(
+            INT_REPORT_PROGRESS,
+            {"report_id": report_id, "phase": phase, "tenant_key": tenant_key},
+            once=True,
+            label="report_progress",
+            catch=Exception,
+        )
+        if resp is not None and resp.status_code not in (200, 204):
+            log.warning("report_progress 非 2xx: HTTP %s", resp.status_code)
 
     async def attachment_content(
         self, att_id: str, *, tenant_key: str, user_id: str
@@ -884,14 +879,11 @@ class ApiClient(_CheckpointApi):
         """一次性取附件内容(内部端点绑定复校+消费语义);
         404/异常 → None(由调用方 fail-closed 文案化)。同 _post 的
         连接层分层重试口径(读超时=已送达,不重发)。"""
-        try:
-            resp = await self._get_retryable(
-                INT_ATTACHMENT_CONTENT,
-                params={"tenant_key": tenant_key, "user_id": user_id},
-            )
-        except httpx.HTTPError as e:
-            log.warning("附件取用异常: %s", e)
-            return None
-        if resp.status_code != 200:
+        resp = await self._send_get(
+            INT_ATTACHMENT_CONTENT,
+            params={"tenant_key": tenant_key, "user_id": user_id},
+            label="附件取用",
+        )
+        if resp is None or resp.status_code != 200:
             return None
         return resp.headers.get("content-type", "image/png").split(";")[0], resp.content

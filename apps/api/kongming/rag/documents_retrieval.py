@@ -13,11 +13,7 @@ from typing import Any, cast
 
 from kongming.rag.doc_links import normalize_link_key, normalize_match_text
 from kongming.rag.documents_ingest import (
-    ENTITY_LEXICAL_LIMIT,
-    EntityGraphLimits,
     coverage_with_ratios,
-    derive_citation_key,
-    doc_name_from_ref,
     graph_neighbor_hits,
 )
 from kongming.rag.documents_link_resolution import apply_entity_links as _apply_entity_links
@@ -32,6 +28,12 @@ from kongming.rag.documents_recall import (
     fuse_paths,
     merge_bridge_parent_ids,
     probe_paths,
+)
+from kongming.rag.documents_refs import (
+    ENTITY_LEXICAL_LIMIT,
+    EntityGraphLimits,
+    derive_citation_key,
+    doc_name_from_ref,
 )
 from kongming.rag.documents_subquery import is_multihop_question, recall_with_decomposition
 from kongming.rag.entity_extract import (
@@ -465,7 +467,7 @@ async def _recall_stage(
 ) -> dict[str, Any]:
     """共享召回段:两路召回(+门控后的邻居路)→RRF 融合→(可选精排)父块序。
 
-    主检索(retrieve_docs)与试跑(probe_docs)同源:同配置同输入时父块序
+    主检索(retrieve_docs_with_plan)与试跑(probe_docs)同源:同配置同输入时父块序
     一致。两路命中行携带原生分(score:向量路=余弦距离、全文路=ts_rank,
     量纲互异,仅试跑逐路展示消费,主检索不读)。邻居路未生效时列表为空,
     RRF 融合结果与未引入该机制一致(逐字零回归)。
@@ -632,30 +634,6 @@ async def retrieve_docs_with_plan(
         return DocRetrieval([])
 
 
-async def retrieve_docs(
-    repo: DocumentRepo,
-    embedder: EmbeddingPort,
-    *,
-    tenant_id: str,
-    datasource_key: str,
-    question: str,
-    reranker: RerankPort | None = None,
-    entity_extractor: EntityExtractorPort | None = None,
-) -> list[dict[str, str]]:
-    """兼容入口:只返回文档段(既有调用方零改动)。"""
-    return (
-        await retrieve_docs_with_plan(
-            repo,
-            embedder,
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            question=question,
-            reranker=reranker,
-            entity_extractor=entity_extractor,
-        )
-    ).doc_hints
-
-
 def _probe_parent_rows(
     parent_ids: list[str], parents: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -695,7 +673,7 @@ async def probe_docs(
 ) -> dict[str, Any]:
     """检索试跑(只读零副作用):逐路命中+融合名次+父块回填,与主检索同源。
 
-    与 retrieve_docs 共享 _recall_stage(同配置同输入父块序一致);异常不吞
+    与主检索共享 _recall_stage(同配置同输入父块序一致);异常不吞
     (区别于主检索的降级空收口,试跑失败应显式暴露);不落业务数据不失效
     缓存(出站级用量留痕 sys_llm_usage 与主检索同口径)。邻居路仅在实体图
     门禁通过时出现在逐路面,门禁原因与覆盖计数随 entity_graph 一并返回。"""

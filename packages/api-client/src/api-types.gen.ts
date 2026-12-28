@@ -1857,8 +1857,7 @@ export interface paths {
         };
         /**
          * Usage Timeline
-         * @description trace 时间线:LLM 调用+工具执行+SQL 执行三路事件按时间升序拼装;
-         *     trace_id 不存在返回空事件流(与审计查询惯例一致)。
+         * @description trace 时间线:三路事件按时间升序拼装(拼装单源在 service)。
          */
         get: operations["usage_timeline_system_llm_usage_timeline_get"];
         put?: never;
@@ -3668,7 +3667,8 @@ export interface paths {
         };
         /**
          * Read Projection
-         * @description X-01 服务只读投影信封；锦官按节展示并做二次脱敏。
+         * @description X-01 服务只读投影单信封:一次请求返回 PROJECTIONS 中全部可读节,
+         *     锦官按节展示并做二次脱敏。
          */
         get: operations["read_projection_service_v1_read_projection_get"];
         put?: never;
@@ -3752,7 +3752,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Healthz */
+        /**
+         * Healthz
+         * @description 存活探针:附加 SQL 审计与护栏审计写入健康度(队列积压/累计丢弃)。
+         */
         get: operations["healthz_healthz_get"];
         put?: never;
         post?: never;
@@ -16975,7 +16978,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        [key: string]: string;
+                        [key: string]: string | number;
                     };
                 };
             };

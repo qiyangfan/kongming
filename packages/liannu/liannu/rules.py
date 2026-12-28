@@ -1,8 +1,10 @@
-"""防火墙判定规则——保留表/只读根/危险函数清单的**唯一定义处**。
+"""防火墙判定规则——保留表/只读根/危险函数清单(本包第 1 代引擎自用)。
 
-原则:AST 白名单而非正则黑名单。引擎判定(原生核心)经门面注入消费本清单,
-消费方(kongming sqlfw / agent sqlguard)一律 import 本模块常量,
-禁止第二处字面值定义(对象恒等断言守护,见 test_reserved_single_source)。
+原则:AST 白名单而非正则黑名单。本清单仅喂本包引擎的 Python 门面判定与
+自检(tests/test_rules.py 锁定);kongming 运行时的策略单源在其自身
+`sqlfw/liannu_policy.py`,与本清单互不 import——改 kongming 侧防线
+不要动这里。READONLY_ROOTS 与原生核心 src/model.rs 的 RootKind 是同一
+口径的两处表达,增删根类型时必须两处同步(测试见 test_root_kind_parity)。
 """
 
 from sqlglot import exp

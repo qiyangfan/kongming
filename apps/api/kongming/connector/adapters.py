@@ -27,7 +27,7 @@ class ConnectorGuardrailAdapter:
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> tuple[bool, list[str]]:
         from kongming.db import get_sessionmaker
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         async with get_sessionmaker()() as s:
             svc = open_guardrail_service(s)

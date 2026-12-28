@@ -13,9 +13,8 @@ from kongming.config import get_settings
 from kongming.datasource.cipher import get_cipher
 from kongming.db import get_session
 from kongming.mcp.breaker import build_mcp_caller, get_mcp_breaker
-from kongming.mcp.models import McpServerExists, McpServerNotFound
 from kongming.mcp.repository import SqlMcpRepo
-from kongming.mcp.service import McpService, McpValidationError
+from kongming.mcp.service import McpService
 from kongming.tenant_http import require_tenant_id
 
 log = logging.getLogger(__name__)
@@ -264,21 +263,17 @@ async def create_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        sid = await svc.create(
-            tenant_id=tenant_id,
-            server_key=body.server_key,
-            name=body.name,
-            endpoint=body.endpoint,
-            headers=body.headers,
-        )
-        # 创建即同步(spec「保存即同步」);失败不炸创建(降级记错误)
-        await svc.sync(server_id=sid, tenant_id=tenant_id)
-        await svc.commit()
-    except McpValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except McpServerExists:
-        raise HTTPException(status_code=409, detail="MCP_SERVER_EXISTS") from None
+    # 域异常经全局 handler 统一映射(Validation→400/Exists→409/NotFound→404)
+    sid = await svc.create(
+        tenant_id=tenant_id,
+        server_key=body.server_key,
+        name=body.name,
+        endpoint=body.endpoint,
+        headers=body.headers,
+    )
+    # 创建即同步(spec「保存即同步」);失败不炸创建(降级记错误)
+    await svc.sync(server_id=sid, tenant_id=tenant_id)
+    await svc.commit()
     row = await svc.get(server_id=sid, tenant_id=tenant_id)
     if row is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
@@ -299,20 +294,15 @@ async def update_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpServerOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.update(
-            server_id=server_id,
-            tenant_id=tenant_id,
-            name=body.name,
-            endpoint=body.endpoint,
-            headers=body.headers,
-        )
-        await svc.sync(server_id=server_id, tenant_id=tenant_id)
-        await svc.commit()
-    except McpValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.update(
+        server_id=server_id,
+        tenant_id=tenant_id,
+        name=body.name,
+        endpoint=body.endpoint,
+        headers=body.headers,
+    )
+    await svc.sync(server_id=server_id, tenant_id=tenant_id)
+    await svc.commit()
     row = await svc.get(server_id=server_id, tenant_id=tenant_id)
     if row is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
@@ -328,11 +318,8 @@ async def enable_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=True)
-        await svc.commit()
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=True)
+    await svc.commit()
     return {"ok": True}
 
 
@@ -345,11 +332,8 @@ async def disable_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=False)
-        await svc.commit()
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(server_id=server_id, tenant_id=tenant_id, enabled=False)
+    await svc.commit()
     return {"ok": True}
 
 
@@ -362,11 +346,8 @@ async def delete_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.delete(server_id=server_id, tenant_id=tenant_id)
-        await svc.commit()
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.delete(server_id=server_id, tenant_id=tenant_id)
+    await svc.commit()
     return {"ok": True}
 
 
@@ -383,10 +364,7 @@ async def test_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpTestOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        return McpTestOut(**await svc.test_connection(server_id=server_id, tenant_id=tenant_id))
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    return McpTestOut(**await svc.test_connection(server_id=server_id, tenant_id=tenant_id))
 
 
 @router.post(
@@ -402,11 +380,8 @@ async def sync_server(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> McpSyncOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        out = McpSyncOut(**await svc.sync(server_id=server_id, tenant_id=tenant_id))
-        await svc.commit()
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    out = McpSyncOut(**await svc.sync(server_id=server_id, tenant_id=tenant_id))
+    await svc.commit()
     return out
 
 
@@ -426,14 +401,11 @@ async def preview_prompt(
     """模板只读内容预览:按名实时拉取渲染结果,注入检测+大小上限;
     禁止注入任何提示词、非运行时提示来源(spec「模板只读边界」)。"""
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        return McpPromptPreviewOut(
-            **await svc.preview_prompt(
-                server_id=server_id,
-                tenant_id=tenant_id,
-                name=body.name,
-                arguments=body.arguments,
-            )
+    return McpPromptPreviewOut(
+        **await svc.preview_prompt(
+            server_id=server_id,
+            tenant_id=tenant_id,
+            name=body.name,
+            arguments=body.arguments,
         )
-    except McpServerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    )

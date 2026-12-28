@@ -1,6 +1,17 @@
-"""SQL 自愈错误的分类与修正指令生成。"""
+"""SQL 自愈错误的分类与修正指令生成。
+
+语义预检类别的修正指令单源在 sqlsemantic.category_guidance;本模块只做
+「场景骨架句 + 单源指令」的模板组装,不写第二份类别文案。
+"""
 
 import re
+
+from kongming_agent.sqlsemantic import (
+    CATEGORY_BRIDGE_JOIN,
+    CATEGORY_COLUMN,
+    CATEGORY_TABLE,
+    category_guidance,
+)
 
 
 def selfheal_guidance(error: str) -> str:
@@ -55,19 +66,16 @@ def selfheal_guidance(error: str) -> str:
 
 
 def _semantic_guidance(error: str) -> str:
-    """语义预检分类对应的修正指令。"""
-    if "COLUMN_NOT_IN_GRAPH" in error:
+    """语义预检分类对应的修正指令(类别指令单源,骨架句留本侧)。"""
+    if CATEGORY_COLUMN in error:
         return (
-            "语义预检指出列不存在：只能使用表中真实存在的列。问句里的业务称谓"
-            "不等于列名，不得臆造表中没有的字段；若没有对应列，按主键/编号"
-            "分组与排序，或省略该名称列。"
+            "语义预检指出列不存在——"
+            f"{category_guidance(CATEGORY_COLUMN)};问句里的业务称谓不等于列名,"
+            "不得臆造表中没有的字段;若没有对应列,按主键/编号分组与排序,"
+            "或省略该名称列。"
         )
-    if "TABLE_NOT_IN_GRAPH" in error:
-        return "语义预检指出表不存在:只使用『可用表结构』中列出的表,不得臆造表名。"
-    if "BRIDGE_JOIN_LOSS" in error:
-        return (
-            "语义预检指出内连接桥接会丢基表行:基表到目标维度已有直接外键时,"
-            "直接 JOIN 该维度;不要经另一事件/金额表桥接。确需保留无匹配行时"
-            "改用 LEFT JOIN,并在结果中披露空维度。"
-        )
+    if CATEGORY_TABLE in error:
+        return f"语义预检指出表不存在——{category_guidance(CATEGORY_TABLE)};不得臆造表名。"
+    if CATEGORY_BRIDGE_JOIN in error:
+        return f"语义预检指出内连接桥接会丢基表行——{category_guidance(CATEGORY_BRIDGE_JOIN)}"
     return ""

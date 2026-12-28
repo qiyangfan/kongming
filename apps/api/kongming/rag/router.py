@@ -669,22 +669,20 @@ async def _ingest_doc_upload(
 ) -> tuple[str, int, bool]:
     """分块+embedding+覆盖落库;空文档/超块数/并发同名冲突映射为对应状态码。"""
     from kongming.rag.documents_factory import build_document_repo
-    from kongming.rag.documents_ingest import DocumentConflict, upload_document
+    from kongming.rag.documents_ingest import upload_document
     from kongming.rag.entity_extract import build_doc_entity_extractor
 
-    try:
-        return await upload_document(
-            build_document_repo(session),
-            get_agent_rag_client(get_redis()),
-            tenant_id=tenant_id,
-            datasource_key=datasource_key,
-            doc_name=doc_name,
-            text=text,
-            enqueue_entities=build_doc_entity_extractor() is not None,
-            sentence_boundary=get_settings().doc_chunk_sentence_boundary,
-        )
-    except DocumentConflict:
-        raise HTTPException(status_code=409, detail="同名文档并发上传冲突,请重试") from None
+    # DocumentConflict 经全局 handler 统一映射 409
+    return await upload_document(
+        build_document_repo(session),
+        get_agent_rag_client(get_redis()),
+        tenant_id=tenant_id,
+        datasource_key=datasource_key,
+        doc_name=doc_name,
+        text=text,
+        enqueue_entities=build_doc_entity_extractor() is not None,
+        sentence_boundary=get_settings().doc_chunk_sentence_boundary,
+    )
 
 
 @doc_router.post("/upload", response_model=DocUploadOut)
@@ -767,7 +765,7 @@ async def enrich_doc(
                 strict=True,
             )
         except DocNotFound:
-            raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+            raise  # 全局 handler → 404 NOT_FOUND(兜底 except Exception 之前放行)
         except SQLAlchemyError:
             # 本地落库失败不是网关错误:与上游抽取失败区分,便于定位(同样不清作业)
             log.warning("手动补抽落库失败(保留排队作业,doc=%s)", doc_id, exc_info=True)

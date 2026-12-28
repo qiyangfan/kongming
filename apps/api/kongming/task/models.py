@@ -59,6 +59,10 @@ STEP_TRANSITIONS: dict[str, frozenset[str]] = {
 STEP_EXECUTABLE = frozenset({S_PENDING})
 # 步骤终态(无出边;任务 DONE 的前置条件=全部步骤终态)
 STEP_TERMINAL = frozenset({S_DONE, S_FAILED, S_SKIPPED, S_CANCELLED})
+# 步骤开放态(未终态;取消收敛谓词的单源口径)
+STEP_OPEN = frozenset({S_PENDING, S_RUNNING, S_AWAITING_APPROVAL})
+# 可回队/在途(恢复回队、协作账收敛的活动集)
+STEP_REQUEUE = frozenset({S_PENDING, S_RUNNING})
 # 任务的活动态(执行循环可推进)
 TASK_ACTIVE = frozenset({T_PLANNING, T_RUNNING})
 # 任务终态(无出边;迟到步骤回写只留证据,不再追加步骤/预算)
@@ -69,6 +73,14 @@ APPROVAL_TTL_HOURS = 24
 
 class InvalidTransition(Exception):
     """状态迁移不在白名单(fail-closed;调用方落审计并拒绝)。"""
+
+
+def sql_in(values: frozenset[str] | tuple[str, ...]) -> str:
+    """状态集的 SQL IN 字面量(仅本模块常量插值,禁拼外部输入)。
+
+    SQL 文本不可参数化 IN 列表,仓储谓词经本函数从集合常量生成,
+    与 frozenset 定义保持单一事实源。"""
+    return "(" + ", ".join(f"'{v}'" for v in sorted(values)) + ")"
 
 
 def transition(current: str, target: str) -> str:

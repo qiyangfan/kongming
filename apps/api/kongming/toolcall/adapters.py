@@ -190,7 +190,7 @@ class GuardrailIntentReviewer:
         tool_write: bool,
         write_attempts: int,
     ) -> bool:
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         svc = open_guardrail_service(self._s)
         return await svc.review_tool_intent(

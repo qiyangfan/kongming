@@ -33,6 +33,9 @@ __all__ = [
 ]
 
 
+# 用例门面:方法面=三子服务(生命周期/编排/图内确认)用例的白名单汇总,
+# 方法数随能力面增长;与 rag SqlDocumentRepo 门面同一豁免口径
+# pylint: disable=too-many-public-methods
 class TaskService:
     def __init__(
         self,

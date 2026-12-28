@@ -15,8 +15,9 @@ concurrency:
 jobs:
   # ── 增量门控:按路径裁剪作业 ─────────────────────────────
   # 文档/openspec-only 的推送不值得跑全量构建类作业。判定失败一律放行
-  # (fail-open),宁可多跑不漏跑。liannu 被api/agent 以 path 依赖引入,
-  # 其变更会连带触发 api/agent/contracts/images。
+  # (fail-open),宁可多跑不漏跑。packages/liannu 为一代引擎留存与对拍
+  # 基线宿主(生产消费独立仓 PyPI 包),其变更仍连带触发
+  # api/agent/contracts/images 门禁。
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5

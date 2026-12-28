@@ -21,10 +21,11 @@ def test_reserved_constants_are_policy_objects() -> None:
 
 def test_toolcall_readonly_roots_are_policy_object() -> None:
     """toolcall 的只读根清单必须直接引用 Liannu 策略对象,禁止复制值。"""
-    import kongming.toolcall.service as service
+    import kongming.toolcall.handlers as handlers
     from kongming.sqlfw import liannu_policy
 
-    assert service._READONLY_ROOTS is liannu_policy.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
+    # L4 参数校验(SQL 语义预检)已随 handlers 拆分;清单仍单源直引策略对象
+    assert handlers._READONLY_ROOTS is liannu_policy.READONLY_ROOTS  # pyright: ignore[reportPrivateUsage]
 
 
 def test_reserved_list_covers_skill_and_user_prefs() -> None:

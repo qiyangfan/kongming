@@ -5,9 +5,10 @@
 与导出一律不计(observability spec「已取消轮次的观测口径」);按消息标识取的
 节点轨迹不在此列,已取消轮仍可追溯。"""
 
+from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.datascope.repository import SqlDataScopeRepo
@@ -181,24 +182,61 @@ class SqlQualityRepo:
         page: int,
         size: int,
     ) -> tuple[int, list[dict[str, Any]]]:
+        where, params = self._round_page_scope(
+            tenant_ids=tenant_ids,
+            status=status,
+            datasource_key=datasource_key,
+            fallback=fallback,
+            start=start,
+            end=end,
+        )
+        total = await self._count_rounds(where, params)
+        rows = await self._page_round_rows(where, params, page=page, size=size)
+        return total, [dict(r) for r in rows]
+
+    def _round_page_scope(
+        self,
+        *,
+        tenant_ids: list[str] | None,
+        status: str | None,
+        datasource_key: str | None,
+        fallback: str | None,
+        start: object | None,
+        end: object | None,
+    ) -> tuple[str, dict[str, object]]:
+        """分页过滤面(租户/状态/源/兜底/时间窗)的单一装配点。"""
         where, params = _scope(tenant_ids, start, end)
         conds, extra_params = _round_filters(status, datasource_key, fallback)
         params = {**params, **extra_params}
         extra = f" AND {' AND '.join(conds)}" if conds else ""
-        total = int(
+        return f"{where}{extra}", params
+
+    async def _count_rounds(self, where: str, params: dict[str, object]) -> int:
+        """分页计数(与行查询同过滤面)。"""
+        return int(
             (
                 await self._s.execute(
                     text(
                         f"SELECT count(*) FROM {_ROUNDS} m"  # noqa: S608
                         " JOIN public.chat_session s ON s.id = m.session_id"
-                        f" WHERE {where}{extra}"
+                        f" WHERE {where}"
                     ),
                     params,
                 )
             ).scalar()
             or 0
         )
-        rows = (
+
+    async def _page_round_rows(
+        self,
+        where: str,
+        params: dict[str, object],
+        *,
+        page: int,
+        size: int,
+    ) -> Sequence[RowMapping]:
+        """分页行查询(与计数同过滤面;排序与窗口在此单点)。"""
+        return (
             (
                 await self._s.execute(
                     text(
@@ -210,7 +248,7 @@ class SqlQualityRepo:
                         f" FROM {_ROUNDS} m"
                         " JOIN public.chat_session s ON s.id = m.session_id"
                         " LEFT JOIN public.chat_turn_score sc ON sc.message_id = m.id"
-                        f" WHERE {where}{extra}"
+                        f" WHERE {where}"
                         " ORDER BY m.created_at DESC LIMIT :lim OFFSET :off"
                     ),
                     {**params, "lim": size, "off": (page - 1) * size},
@@ -219,7 +257,6 @@ class SqlQualityRepo:
             .mappings()
             .all()
         )
-        return total, [dict(r) for r in rows]
 
     async def score_detail(
         self, *, tenant_ids: list[str] | None, message_id: str

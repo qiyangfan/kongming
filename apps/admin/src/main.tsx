@@ -1,13 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { lazy, type ReactNode, StrictMode, Suspense } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { lazy, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 
 import { configureAuthBase } from "@kongming/api-client/api";
+import { createQueryClient, withRouteSuspense as el } from "@kongming/ui/app-shell";
 import { PermRoute } from "@kongming/ui/perm-route";
 import { Protected } from "@kongming/ui/protected";
 import { NotFoundPage } from "@kongming/ui/error-pages";
-import { Skeleton } from "@kongming/ui/skeleton";
 
 import Login from "@/pages/Login";
 import OAuthCallback from "@/pages/OAuthCallback";
@@ -39,29 +39,7 @@ const UsagePage = lazy(() => import("@/pages/UsagePage"));
 const QualityPage = lazy(() => import("@/pages/QualityPage"));
 const ControlPage = lazy(() => import("@/pages/ControlPage"));
 
-function RouteSuspenseFallback() {
-  return (
-    <div className="p-4">
-      <Skeleton className="h-96 w-full" />
-    </div>
-  );
-}
-
-function el(node: ReactNode): ReactNode {
-  return <Suspense fallback={<RouteSuspenseFallback />}>{node}</Suspense>;
-}
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: (failureCount, error) => {
-        const status = (error as Error & { status?: number }).status;
-        if (status !== undefined && status < 500) return false;
-        return failureCount < 2;
-      },
-    },
-  },
-});
+const queryClient = createQueryClient();
 
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },

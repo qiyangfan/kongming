@@ -22,7 +22,6 @@ from kongming.rag.document_imports import (
     PARSER_PROFILES,
     DocumentImportRepo,
     DocumentImportStorage,
-    ImportConflict,
 )
 
 router = APIRouter(prefix="/system/document", tags=["document"])
@@ -106,20 +105,18 @@ async def create_import(  # pylint: disable=too-many-locals  # 请求字段与�
     await assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
     doc_name, content = await read_doc_upload(file, max_bytes=settings.doc_import_max_bytes)
     repo = DocumentImportRepo(session)
-    try:
-        job = await repo.create_job(
-            tenant_id=tid,
-            datasource_key=datasource_key,
-            doc_name=doc_name,
-            content_hash=hashlib.sha256(content).hexdigest(),
-            mime=(file.content_type or "application/octet-stream")[:128],
-            size_bytes=len(content),
-            source_path="",
-            parser_profile=parse_profile,
-            created_by=user.user_id,
-        )
-    except ImportConflict:
-        raise HTTPException(status_code=409, detail="同一文档已有导入作业") from None
+    # ImportConflict 经全局 handler 统一映射 409
+    job = await repo.create_job(
+        tenant_id=tid,
+        datasource_key=datasource_key,
+        doc_name=doc_name,
+        content_hash=hashlib.sha256(content).hexdigest(),
+        mime=(file.content_type or "application/octet-stream")[:128],
+        size_bytes=len(content),
+        source_path="",
+        parser_profile=parse_profile,
+        created_by=user.user_id,
+    )
     job_id = str(job["id"])
     storage = DocumentImportStorage(Path(settings.doc_import_storage_dir))
     rel: str | None = None
@@ -233,20 +230,18 @@ async def retry_import(
         content = await storage.read_source(str(old["source_path"]))
     except (OSError, ValueError, FileNotFoundError):
         raise HTTPException(status_code=400, detail="SOURCE_MISSING") from None
-    try:
-        new = await repo.create_job(
-            tenant_id=tid,
-            datasource_key=datasource_key,
-            doc_name=str(old["doc_name"]),
-            content_hash=str(old["content_hash"]),
-            mime=str(old["mime"]),
-            size_bytes=int(old["size_bytes"]),
-            source_path="",
-            parser_profile=str(old["parser_profile"]),
-            created_by=user.user_id,
-        )
-    except ImportConflict:
-        raise HTTPException(status_code=409, detail="同一文档已有导入作业") from None
+    # ImportConflict 经全局 handler 统一映射 409
+    new = await repo.create_job(
+        tenant_id=tid,
+        datasource_key=datasource_key,
+        doc_name=str(old["doc_name"]),
+        content_hash=str(old["content_hash"]),
+        mime=str(old["mime"]),
+        size_bytes=int(old["size_bytes"]),
+        source_path="",
+        parser_profile=str(old["parser_profile"]),
+        created_by=user.user_id,
+    )
     new_id = str(new["id"])
     rel: str | None = None
     try:

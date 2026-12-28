@@ -22,6 +22,7 @@ dev = [
   "pytest>=9.1",
   "pytest-asyncio>=0.25",
   "pytest-cov>=7.0",
+  "pytest-timeout>=2.3",
   "ruff>=0.16",
   "mypy>=2.3",
   "import-linter>=2.2",
@@ -101,7 +102,8 @@ python_version = "3.13"
 
 [tool.pytest.ini_options]
 # 严格模式:未登记 marker、未知 ini 配置项直接报错
-addopts = "--strict-markers --strict-config"
+# 单用例 120s 上限:偶发竞态挂死超时即失败并打栈,不让整轮门禁静默挂住数小时
+addopts = "--strict-markers --strict-config --timeout=120"
 # 警告即错误(agent 侧无 socket/GC 噪声,无需过滤)
 filterwarnings = ["error"]
 asyncio_mode = "auto"

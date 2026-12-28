@@ -6,6 +6,7 @@
   "sideEffects": false,
   "exports": {
     "./theme.css": "./theme.css",
+    "./chart-height": "./src/chart-height.ts",
     "./use-copy-feedback": "./src/use-copy-feedback.ts",
     "./use-debounced": "./src/use-debounced.ts",
     "./workflow/*": "./src/workflow/*.tsx",

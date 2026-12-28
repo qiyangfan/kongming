@@ -83,6 +83,14 @@ def _same_target(a: ResolvedTarget, b: ResolvedTarget) -> bool:
     return a[0] is not None and b[0] is not None and a[0] is b[0] and a[1] == b[1] and a[2] == b[2]
 
 
+def prompt_budget_of(llm: object, task: str) -> int | None:
+    """duck-typed 预算解析单点:客户端无预算能力(测试替身)时返回 None。
+
+    四生成通道(chat/doc/fused/summarize)统一经此取装配预算,不再各写 getattr 样板。"""
+    budget_fn = getattr(llm, "prompt_budget", None)
+    return int(cast("int", budget_fn(task))) if callable(budget_fn) else None
+
+
 class LlmClient:
     """薄封装:chat 文本问答 + tool_calls + embeddings;
     多模型注册表池 + 任务级路由(缺省主模型)+ 用量采集上报;
@@ -338,7 +346,7 @@ class LlmClient:
         protocol: str,
         *,
         model: str,
-        messages: list[dict[str, object]],
+        messages: list[object],
         tools: list[dict[str, object]],
         temperature: float,
         max_tokens: int | None = None,
@@ -351,7 +359,10 @@ class LlmClient:
                 raise LlmError("anthropic 协议条目的客户端形态异常(配置/池不一致)")
             # temperature 语义不适用于 anthropic(SDK 1.8.0 类型面已移除该参数)
             return await client.create(
-                model=model, messages=messages, tools=tools, max_tokens=max_tokens
+                model=model,
+                messages=cast("list[dict[str, object]]", messages),
+                tools=tools,
+                max_tokens=max_tokens,
             )
         if protocol == PROTOCOL_RESPONSES:
             if not isinstance(client, AsyncOpenAI):
@@ -359,67 +370,12 @@ class LlmClient:
             return await responses_create(
                 client,
                 model=model,
-                messages=messages,
+                messages=cast("list[dict[str, object]]", messages),
                 tools=tools,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
         raise LlmError(f"未知出站协议: {protocol}")
-
-    async def _chat_via_protocol(
-        self,
-        client: AsyncOpenAI | AnthropicClient,
-        protocol: str,
-        *,
-        model: str,
-        system: str,
-        user: object,  # str(chat)或 vision content-parts 列表
-        temperature: float,
-        max_tokens: int | None,
-        task: str,
-        trace_id: str | None,
-        tenant_key: str | None,
-        via: str,
-    ) -> str:
-        """anthropic / responses 条目的 chat / chat_vision 通道(ADR-008):
-        翻译出站 → usage 归一回 _report;调用失败/应答畸形收敛 LlmError 并按
-        既有 ERROR 采集口径落记录。每次尝试一条 usage(由外层重试
-        循环逐次调用本函数,模型名与出口归因取当次目标)。"""
-        t0 = time.monotonic()
-        try:
-            reply = await self._protocol_create(
-                client,
-                protocol,
-                model=model,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                tools=[],
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-        except Exception as e:
-            self._report(
-                task=task,
-                model=model,
-                trace_id=trace_id,
-                tenant_key=tenant_key,
-                usage=None,
-                status="ERROR",
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=protocol,
-                via=via,
-            )
-            raise LlmError(f"LLM 调用失败: {e}") from e
-        self._report(
-            task=task,
-            model=model,
-            trace_id=trace_id,
-            tenant_key=tenant_key,
-            usage=reply.usage,
-            latency_ms=int((time.monotonic() - t0) * 1000),
-            protocol=protocol,
-            via=via,
-        )
-        return reply.content or ""
 
     def _report(
         self,
@@ -448,7 +404,92 @@ class LlmClient:
             via=via,
         )
 
-    async def _openai_chat_and_report(
+    async def _outbound_call_and_report[T](
+        self,
+        *,
+        task: str,
+        model: str,
+        trace_id: str | None,
+        tenant_key: str | None,
+        protocol: str,
+        via: str,
+        invoke: Callable[[], Awaitable[object]],
+        extract_usage: Callable[[object], object | None],
+        map_reply: Callable[[object], T],
+    ) -> T:
+        """出站三态上报单原语(四通道共用):出站失败 ERROR+原样上抛(最终
+        LlmError 收敛在公开入口);应答畸形 ERROR+LlmError 原样上抛;成功
+        SUCCESS 后返回映射结果。每尝试一条 usage(外层重试循环逐次进入);
+        分类/重试裁决统一在 _resilient_call。"""
+        t0 = time.monotonic()
+        try:
+            raw = await invoke()
+        except Exception:
+            self._report(
+                task=task,
+                model=model,
+                trace_id=trace_id,
+                tenant_key=tenant_key,
+                usage=None,
+                status="ERROR",
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                protocol=protocol,
+                via=via,
+            )
+            raise
+        usage = extract_usage(raw)
+        try:
+            out = map_reply(raw)
+        except LlmError:
+            # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
+            self._report(
+                task=task,
+                model=model,
+                trace_id=trace_id,
+                tenant_key=tenant_key,
+                usage=usage,
+                status="ERROR",
+                latency_ms=int((time.monotonic() - t0) * 1000),
+                protocol=protocol,
+                via=via,
+            )
+            raise
+        self._report(
+            task=task,
+            model=model,
+            trace_id=trace_id,
+            tenant_key=tenant_key,
+            usage=usage,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+            protocol=protocol,
+            via=via,
+        )
+        return out
+
+    def _chat_text_reply(self, protocol: str) -> Callable[[object], str]:
+        """chat 通道应答→文本映射:协议分支取 content 属性,openai 分支取
+        choices 首消息(畸形收敛 LlmError 供原语 ERROR 采集)。"""
+
+        def _protocol_text(reply: object) -> str:
+            return str(getattr(reply, "content", "") or "")
+
+        def _openai_text(reply: object) -> str:
+            def _pick(r: object) -> str:
+                msg = cast("ChatCompletion", r).choices[0].message
+                return (msg.content or "").strip()
+
+            return self._malformed_reply(reply, _pick)
+
+        return _protocol_text if protocol != PROTOCOL_OPENAI else _openai_text
+
+    def _malformed_reply[T](self, raw: object, pick: Callable[[object], T]) -> T:
+        """应答取值(空 choices 等=供应商协议错):畸形收敛 LlmError 供原语 ERROR 采集。"""
+        try:
+            return pick(raw)
+        except (IndexError, AttributeError, TypeError) as e:
+            raise LlmError(f"LLM 应答畸形: {e}") from e
+
+    def _openai_chat_invoke(
         self,
         oai: AsyncOpenAI,
         *,
@@ -456,72 +497,23 @@ class LlmClient:
         messages: list[ChatCompletionMessageParam],
         temperature: float,
         max_tokens: int | None,
-        default_task: str,
-        task: str | None,
-        trace_id: str | None,
-        tenant_key: str | None,
-        via: str,
-    ) -> str:
-        """OpenAI 协议 chat/chat_vision 共用核心:出站→三段上报(失败 ERROR、
-        畸形 ERROR+LlmError、成功 SUCCESS)→文本返回。
+    ) -> Callable[[], Awaitable[object]]:
+        """OpenAI 协议 chat 出站调用厂(max_tokens 缺省不传;openai 类型
+        None ≠ 省略,**kwargs 过不了 mypy 重载,故分支写法)。"""
 
-        max_tokens 缺省不传(供应商默认);分支写法:openai 类型 None ≠ 省略,
-        **kwargs 过不了 mypy 重载。每尝试一条 usage(外层重试循环逐次进入)。"""
-        t0 = time.monotonic()
-        try:
+        async def _invoke() -> object:
             if max_tokens is None:
-                resp = await oai.chat.completions.create(
+                return await oai.chat.completions.create(
                     model=model, messages=messages, temperature=temperature
                 )
-            else:
-                resp = await oai.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
-        except Exception:
-            # 每尝试一条 ERROR 记录,随后原异常上抛(分类/降级/重试由
-            # _resilient_call 统一裁决)——最终失败仍收敛 LlmError(见下)
-            self._report(
-                task=task or default_task,
+            return await oai.chat.completions.create(
                 model=model,
-                trace_id=trace_id,
-                tenant_key=tenant_key,
-                usage=None,
-                status="ERROR",
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=PROTOCOL_OPENAI,
-                via=via,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
             )
-            raise
-        try:
-            content = (resp.choices[0].message.content or "").strip()
-        except (IndexError, AttributeError, TypeError) as e:
-            # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
-            self._report(
-                task=task or default_task,
-                model=model,
-                trace_id=trace_id,
-                tenant_key=tenant_key,
-                usage=resp.usage,
-                status="ERROR",
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=PROTOCOL_OPENAI,
-                via=via,
-            )
-            raise LlmError(f"LLM 应答畸形: {e}") from e
-        self._report(
-            task=task or default_task,
-            model=model,
-            trace_id=trace_id,
-            tenant_key=tenant_key,
-            usage=resp.usage,
-            latency_ms=int((time.monotonic() - t0) * 1000),
-            protocol=PROTOCOL_OPENAI,
-            via=via,
-        )
-        return content
+
+        return _invoke
 
     async def chat(
         self,
@@ -541,35 +533,39 @@ class LlmClient:
             protocol: str,
             via: str,
         ) -> str:
-            if protocol != PROTOCOL_OPENAI:
-                return await self._chat_via_protocol(
-                    client,
-                    protocol,
-                    model=model,
-                    system=system,
-                    user=user,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    task=task or "CHAT",
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    via=via,
-                )
             messages: list[ChatCompletionMessageParam] = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ]
-            return await self._openai_chat_and_report(
-                cast("AsyncOpenAI", client),
+            return await self._outbound_call_and_report(
+                task=task or "CHAT",
                 model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                default_task="CHAT",
-                task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
+                protocol=protocol,
                 via=via,
+                invoke=(
+                    partial(
+                        self._protocol_create,
+                        client,
+                        protocol,
+                        model=model,
+                        messages=list(messages),
+                        tools=[],
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                    if protocol != PROTOCOL_OPENAI
+                    else self._openai_chat_invoke(
+                        cast("AsyncOpenAI", client),
+                        model=model,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                ),
+                extract_usage=lambda reply: getattr(reply, "usage", None),
+                map_reply=self._chat_text_reply(protocol),
             )
 
         try:
@@ -616,35 +612,39 @@ class LlmClient:
                         "image_url": {"url": f"data:{mime};base64,{b64}"},
                     }
                 )
-            if protocol != PROTOCOL_OPENAI:
-                return await self._chat_via_protocol(
-                    client,
-                    protocol,
-                    model=model,
-                    system=system,
-                    user=content_parts,
-                    temperature=0.2,
-                    max_tokens=None,
-                    task=task or "VISION",
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    via=via,
-                )
             messages: list[ChatCompletionMessageParam] = [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content_parts},  # type: ignore[list-item,misc]
             ]
-            return await self._openai_chat_and_report(
-                cast("AsyncOpenAI", client),
+            return await self._outbound_call_and_report(
+                task=task or "VISION",
                 model=model,
-                messages=messages,
-                temperature=0.2,
-                max_tokens=None,
-                default_task="VISION",
-                task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
+                protocol=protocol,
                 via=via,
+                invoke=(
+                    partial(
+                        self._protocol_create,
+                        client,
+                        protocol,
+                        model=model,
+                        messages=list(messages),
+                        tools=[],
+                        temperature=0.2,
+                        max_tokens=None,
+                    )
+                    if protocol != PROTOCOL_OPENAI
+                    else self._openai_chat_invoke(
+                        cast("AsyncOpenAI", client),
+                        model=model,
+                        messages=messages,
+                        temperature=0.2,
+                        max_tokens=None,
+                    )
+                ),
+                extract_usage=lambda reply: getattr(reply, "usage", None),
+                map_reply=self._chat_text_reply(protocol),
             )
 
         try:
@@ -663,91 +663,6 @@ class LlmClient:
         except Exception as e:
             raise LlmError(f"vision 调用失败: {e}") from e
 
-    async def _protocol_tool_reply(
-        self,
-        client: AsyncOpenAI | AnthropicClient,
-        protocol: str,
-        *,
-        system: str,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        tools: list[dict[str, object]],
-        temperature: float,
-        task: str | None,
-        trace_id: str | None,
-        tenant_key: str | None,
-        via: str,
-    ) -> ToolChatReply:
-        """非 OpenAI 协议的工具调用:消息史原样翻译出站,应答回既有结构。"""
-        t0 = time.monotonic()
-        try:
-            reply = await self._protocol_create(
-                client,
-                protocol,
-                model=model,
-                messages=[{"role": "system", "content": system}, *[dict(m) for m in messages]],
-                tools=tools,
-                temperature=temperature,
-                max_tokens=None,
-            )
-        except Exception as e:
-            self._report(
-                task=task or "CHAT_TOOLS",
-                model=model,
-                trace_id=trace_id,
-                tenant_key=tenant_key,
-                usage=None,
-                status="ERROR",
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                protocol=protocol,
-                via=via,
-            )
-            raise LlmError(f"LLM 调用失败: {e}") from e
-        self._report(
-            task=task or "CHAT_TOOLS",
-            model=model,
-            trace_id=trace_id,
-            tenant_key=tenant_key,
-            usage=reply.usage,
-            latency_ms=int((time.monotonic() - t0) * 1000),
-            protocol=protocol,
-            via=via,
-        )
-        return ToolChatReply(content=reply.content, tool_calls=reply.tool_calls)
-
-    async def _openai_tool_reply(
-        self,
-        client: AsyncOpenAI | AnthropicClient,
-        *,
-        system: str,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        tools: list[dict[str, object]],
-        temperature: float,
-        task: str | None,
-        trace_id: str | None,
-        tenant_key: str | None,
-        via: str,
-    ) -> ToolChatReply:
-        """OpenAI 协议的工具调用:tools 有无两分支,应答畸形归 ERROR 采集。"""
-        # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
-        t0 = time.monotonic()
-        try:
-            resp = await self._openai_create(
-                cast("AsyncOpenAI", client), model, system, messages, tools, temperature
-            )
-        except Exception:
-            self._report_tool_call(
-                task, model, trace_id, tenant_key, None, "ERROR", t0, PROTOCOL_OPENAI, via
-            )
-            raise
-        msg = self._tool_reply_message(resp, task, model, trace_id, tenant_key, t0, via)
-        self._report_tool_call(
-            task, model, trace_id, tenant_key, resp.usage, "SUCCESS", t0, PROTOCOL_OPENAI, via
-        )
-        content = (msg.content or "").strip() or None
-        return ToolChatReply(content=content, tool_calls=_parse_tool_calls(msg))
-
     async def _openai_create(
         self,
         oai: AsyncOpenAI,
@@ -756,7 +671,7 @@ class LlmClient:
         messages: list[ChatCompletionMessageParam],
         tools: list[dict[str, object]],
         temperature: float,
-    ) -> ChatCompletion:
+    ) -> object:
         """发起一次 OpenAI 协议工具调用出站(tools 空时省略工具参数)。"""
         full_messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": system},
@@ -776,50 +691,15 @@ class LlmClient:
             model=model, messages=full_messages, temperature=temperature
         )
 
-    def _tool_reply_message(
-        self,
-        resp: ChatCompletion,
-        task: str | None,
-        model: str,
-        trace_id: str | None,
-        tenant_key: str | None,
-        t0: float,
-        via: str,
-    ) -> ChatCompletionMessage:
-        """取应答首条消息;应答畸形时按 ERROR 上报并转为 LlmError。"""
-        try:
-            return resp.choices[0].message
-        except (IndexError, AttributeError, TypeError) as e:
-            # 应答畸形(空 choices 等)=供应商协议错,同样归 ERROR 采集
-            self._report_tool_call(
-                task, model, trace_id, tenant_key, resp.usage, "ERROR", t0, PROTOCOL_OPENAI, via
-            )
-            raise LlmError(f"LLM 应答畸形: {e}") from e
+    def _tool_chat_reply(self, raw: object) -> ToolChatReply:
+        """工具应答映射:畸形收敛 LlmError(原语 ERROR 采集),content 去尾空白。"""
 
-    def _report_tool_call(
-        self,
-        task: str | None,
-        model: str,
-        trace_id: str | None,
-        tenant_key: str | None,
-        usage: object,
-        status: Literal["SUCCESS", "ERROR"],
-        t0: float,
-        protocol: str,
-        via: str,
-    ) -> None:
-        """按已经过的时长上报一次工具调用(用量/状态/协议/出口)。"""
-        self._report(
-            task=task or "CHAT_TOOLS",
-            model=model,
-            trace_id=trace_id,
-            tenant_key=tenant_key,
-            usage=usage,
-            status=status,
-            latency_ms=int((time.monotonic() - t0) * 1000),
-            protocol=protocol,
-            via=via,
-        )
+        def _pick(r: object) -> ChatCompletionMessage:
+            return cast("ChatCompletion", r).choices[0].message
+
+        msg = self._malformed_reply(raw, _pick)
+        content = (msg.content or "").strip() or None
+        return ToolChatReply(content=content, tool_calls=_parse_tool_calls(msg))
 
     async def chat_with_tools(
         self,
@@ -842,31 +722,49 @@ class LlmClient:
             protocol: str,
             via: str,
         ) -> ToolChatReply:
-            if protocol != PROTOCOL_OPENAI:
-                return await self._protocol_tool_reply(
+            protocol_messages: list[object] = [
+                {"role": "system", "content": system},
+                *[dict(m) for m in messages],
+            ]
+
+            def protocol_invoke() -> Awaitable[object]:
+                return self._protocol_create(
                     client,
                     protocol,
-                    system=system,
                     model=model,
-                    messages=messages,
+                    messages=protocol_messages,
                     tools=tools,
                     temperature=temperature,
-                    task=task,
-                    trace_id=trace_id,
-                    tenant_key=tenant_key,
-                    via=via,
+                    max_tokens=None,
                 )
-            return await self._openai_tool_reply(
-                client,
-                system=system,
+
+            def openai_invoke() -> Awaitable[object]:
+                # protocol 分支已保证 openai 通道持 AsyncOpenAI(或测试替身);cast 仅收窄
+                return self._openai_create(
+                    cast("AsyncOpenAI", client), model, system, messages, tools, temperature
+                )
+
+            return await self._outbound_call_and_report(
+                task=task or "CHAT_TOOLS",
                 model=model,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                task=task,
                 trace_id=trace_id,
                 tenant_key=tenant_key,
+                protocol=protocol,
                 via=via,
+                invoke=protocol_invoke if protocol != PROTOCOL_OPENAI else openai_invoke,
+                extract_usage=lambda reply: getattr(reply, "usage", None),
+                map_reply=(
+                    (
+                        lambda reply: ToolChatReply(
+                            content=str(getattr(reply, "content", "") or "") or None,
+                            tool_calls=cast(
+                                "list[LlmToolCall]", getattr(reply, "tool_calls", []) or []
+                            ),
+                        )
+                    )
+                    if protocol != PROTOCOL_OPENAI
+                    else self._tool_chat_reply
+                ),
             )
 
         try:

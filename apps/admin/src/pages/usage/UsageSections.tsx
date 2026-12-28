@@ -6,6 +6,7 @@ import { EChart, themedTooltip } from "@kongming/api-client/echarts";
 import { useTheme } from "@kongming/api-client/theme-store";
 import { Badge } from "@kongming/ui/badge";
 import { DataView } from "@kongming/ui/data-view";
+import { CHART_HEIGHT } from "@kongming/ui/chart-height";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kongming/ui/select";
 import { StatCard } from "@kongming/ui/stat-card";
@@ -72,7 +73,7 @@ function UsageTrendChart({ points }: { points: UsageTrendPoint[] }) {
       ],
     };
   }, [points]);
-  return <EChart option={option} notMerge style={{ height: 240 }} />;
+  return <EChart option={option} notMerge style={{ height: CHART_HEIGHT.md }} />;
 }
 
 export function UsageStats({ totals, summary }: { totals: Totals; summary: SummarySource }) {

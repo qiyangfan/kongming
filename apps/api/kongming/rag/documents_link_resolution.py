@@ -19,6 +19,13 @@ from kongming.rag.ports import DocumentLinkRepo, EmbeddingPort
 
 log = logging.getLogger(__name__)
 
+# 词面证据门:首候选词面分达到此值即视为已有定位证据,不再走向量锚点/图兜底
+_LEXICAL_EVIDENCE_MIN = 0.10
+# 弱画像目标门:前一跳的画像/上下文目标链接分低于此值(且无词面证据)时,
+# 沿前一跳链接图寻找父块证据
+_WEAK_LINK_SCORE_MAX = 0.65
+
+
 _PROFILE_TOP_K = 3
 
 
@@ -323,7 +330,7 @@ async def _resolve_link_parent(
     if len(link.target_key) <= 4:
         parent_id = candidates[0][0] if context.active_link_count == 1 else ""
         return _LinkEvidence(parent_id, [], None, False)
-    if phrase and phrase[0][1] >= 0.10:
+    if phrase and phrase[0][1] >= _LEXICAL_EVIDENCE_MIN:
         return _LinkEvidence(phrase[0][0], [], None, False)
     parent_id, query, skip_graph_fallback = await _vector_anchor_parent(context, link)
     return _LinkEvidence(parent_id, [], query, skip_graph_fallback)
@@ -341,9 +348,9 @@ def _should_follow_graph(
         link_position > 0
         and link.document_id not in applied_documents
         and link.source in ("profile", "context")
-        and link.score < 0.65
+        and link.score < _WEAK_LINK_SCORE_MAX
     )
-    return weak_target and (not phrase or phrase[0][1] < 0.10)
+    return weak_target and (not phrase or phrase[0][1] < _LEXICAL_EVIDENCE_MIN)
 
 
 async def _load_graph_targets(
@@ -405,7 +412,7 @@ def _best_graph_parent(
     best: tuple[float, str, str] | None = None
     for graph_document in pending.graph_documents:
         graph_phrase = lexical_parent_scores(pending.link.text, by_document.get(graph_document, []))
-        if not graph_phrase or graph_phrase[0][1] < 0.10:
+        if not graph_phrase or graph_phrase[0][1] < _LEXICAL_EVIDENCE_MIN:
             continue
         candidate = (graph_phrase[0][1], graph_document, graph_phrase[0][0])
         if best is None or candidate > best:

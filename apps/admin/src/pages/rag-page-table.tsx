@@ -93,11 +93,7 @@ function RagFilters(props: RagTableProps) {
 
 function RagPager(props: Pick<RagTableProps, "page" | "totalPages" | "onPageChange">) {
   return (
-    <Pagination
-      page={props.page}
-      pageCount={props.totalPages}
-      onPageChange={props.onPageChange}
-    />
+    <Pagination page={props.page} pageCount={props.totalPages} onPageChange={props.onPageChange} />
   );
 }
 

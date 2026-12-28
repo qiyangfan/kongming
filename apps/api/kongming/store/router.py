@@ -49,7 +49,7 @@ class _StoreGuardrail:
         self, *, trace_id: str, user_id: str, tenant_id: str, texts: list[str]
     ) -> list[str]:
         from kongming.db import get_sessionmaker
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         async with get_sessionmaker()() as s:
             svc = open_guardrail_service(s)
@@ -66,7 +66,7 @@ class _StoreGuardrail:
     ) -> tuple[bool, list[str]]:
         """输入面判定(回滚重审系统提示词;与 bot 域同口径)。"""
         from kongming.db import get_sessionmaker
-        from kongming.guardrail.repository import open_guardrail_service
+        from kongming.guardrail.dependencies import open_guardrail_service
 
         async with get_sessionmaker()() as s:
             svc = open_guardrail_service(s)

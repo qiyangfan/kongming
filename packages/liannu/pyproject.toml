@@ -1,6 +1,6 @@
 [project]
 name = "liannu"
-version = "0.2.0"
+version = "0.2.0" # 本目录为一代引擎留存(对拍基线宿主),版本号不代表发布版本,勿据此发版;生产消费独立仓 PyPI 包
 description = "Kongming SQL 安全引擎:单遍解析产出防火墙判定/schema 作用域/保留表/行级改写结构(PG 方言,纯计算零 IO)"
 requires-python = ">=3.13"
 dependencies = [

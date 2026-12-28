@@ -67,6 +67,20 @@ def usage_of(collector: list[dict[str, object]]) -> dict[str, object]:
     }
 
 
+def usage_summary(collector: list[dict[str, object]], *, elapsed_ms: int) -> dict[str, object]:
+    """用量汇总(prompt/completion 分列 + 调用数 + 时长;报告面消费)。"""
+
+    def _num(key: str) -> int:
+        return sum(int(cast("int", r.get(key) or 0)) for r in collector)
+
+    return {
+        "llm_calls": len(collector),
+        "prompt_tokens": _num("prompt_tokens"),
+        "completion_tokens": _num("completion_tokens"),
+        "elapsed_ms": elapsed_ms,
+    }
+
+
 def report_usage(
     reporter: Reporter | None,
     *,

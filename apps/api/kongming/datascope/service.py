@@ -37,6 +37,13 @@ def unsupported_reason(ctx: ScopeContext) -> str | None:
     return None
 
 
+def _skip_no_column(col: str, scope: str) -> ScopeFilter:
+    """缺过滤列的降级 SKIP(reason 模板单点;fail-closed 判据另有 applier 二次守卫)。"""
+    return ScopeFilter(
+        type=FilterType.SKIP, skip_reason=f"目标表无 {col} 列,data_scope={scope} 降级为不过滤"
+    )
+
+
 def resolve(ctx: ScopeContext, column_exists: bool) -> ScopeFilter:
     """计算行级过滤意图。
 
@@ -54,17 +61,11 @@ def resolve(ctx: ScopeContext, column_exists: bool) -> ScopeFilter:
         result = (
             ScopeFilter(type=FilterType.DEPT_IN, column=COL_DEPT_ID, values=ctx.dept_ids)
             if column_exists
-            else ScopeFilter(
-                type=FilterType.SKIP,
-                skip_reason=f"目标表无 {COL_DEPT_ID} 列,data_scope=CUSTOM 降级为不过滤",
-            )
+            else _skip_no_column(COL_DEPT_ID, scope)
         )
     elif scope in ("DEPT", "DEPT_AND_BELOW"):
         if not column_exists:
-            result = ScopeFilter(
-                type=FilterType.SKIP,
-                skip_reason=f"目标表无 {COL_DEPT_ID} 列,data_scope={scope} 降级为不过滤",
-            )
+            result = _skip_no_column(COL_DEPT_ID, scope)
         elif not ctx.dept_ids:
             result = ScopeFilter(
                 type=FilterType.SKIP,
@@ -76,10 +77,7 @@ def resolve(ctx: ScopeContext, column_exists: bool) -> ScopeFilter:
         result = (
             ScopeFilter(type=FilterType.USER_EQ, column=COL_CREATE_BY, values=[ctx.user_id])
             if column_exists
-            else ScopeFilter(
-                type=FilterType.SKIP,
-                skip_reason=f"目标表无 {COL_CREATE_BY} 列,data_scope=SELF 降级为不过滤",
-            )
+            else _skip_no_column(COL_CREATE_BY, scope)
         )
     else:
         result = ScopeFilter(

@@ -1,4 +1,5 @@
 import { useMemo, useRef } from "react";
+import { CHART_HEIGHT } from "@kongming/ui/chart-height";
 import { ChartColumn, ChartLine, ChartPie, ChartScatter, ImageDown } from "lucide-react";
 
 import { Button } from "@kongming/ui/button";
@@ -171,7 +172,7 @@ export default function ChartViewImpl({
         notMerge
         lazyUpdate
         className="w-full"
-        style={{ height: 260 }}
+        style={{ height: CHART_HEIGHT.lg }}
         opts={{ renderer: "canvas" }}
       />
     </div>

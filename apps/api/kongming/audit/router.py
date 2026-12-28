@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.audit.archive import run_archive, run_restore
 from kongming.audit.repository import AuditRepository
-from kongming.audit.service import AuditNotFound, AuditService
+from kongming.audit.service import AuditService
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.column_policy.catalog import build_catalog
 from kongming.column_policy.repository import SqlColumnPolicyRepo
@@ -128,10 +128,8 @@ async def sql_detail(
     user: CurrentUser,
     svc: Annotated[AuditService, Depends(get_audit_service)],
 ) -> SqlAuditItemOut:
-    try:
-        row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
-    except AuditNotFound:
-        raise HTTPException(status_code=403, detail="AUDIT_FORBIDDEN") from None
+    # AuditNotFound 经全局 handler 统一映射 403 AUDIT_FORBIDDEN
+    row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
     return _sql_item(row)
 
 
@@ -207,10 +205,8 @@ async def sql_interpretation(
     svc: Annotated[AuditService, Depends(get_audit_service)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    try:
-        row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
-    except AuditNotFound:
-        raise HTTPException(status_code=403, detail="AUDIT_FORBIDDEN") from None
+    # AuditNotFound 经全局 handler 统一映射 403 AUDIT_FORBIDDEN
+    row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
     client, policy, catalog = await _understanding_context(session, row)
     try:
         return cast(
@@ -230,10 +226,8 @@ async def sql_advisory(
     svc: Annotated[AuditService, Depends(get_audit_service)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    try:
-        row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
-    except AuditNotFound:
-        raise HTTPException(status_code=403, detail="AUDIT_FORBIDDEN") from None
+    # AuditNotFound 经全局 handler 统一映射 403 AUDIT_FORBIDDEN
+    row = await svc.sql_detail(actor_id=user.user_id, audit_id=str(audit_id))
     client, policy, catalog = await _understanding_context(session, row)
     try:
         return cast("dict[str, Any]", client.engine.advisory(str(row["sql_text"]), policy, catalog))

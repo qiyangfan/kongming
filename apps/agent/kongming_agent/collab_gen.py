@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from kongming_agent.graph.state import VERDICT_PASS
-from kongming_agent.llm_json import json_object, strip_fence
+from kongming_agent.llm_json import json_array, json_object
 from kongming_agent.task_context import TASK_CONTEXT_HINT
 
 log = logging.getLogger(__name__)
@@ -117,16 +117,13 @@ def _parse_flagged(review: dict[str, object]) -> dict[str, str]:
 def _parse_topology(raw: str) -> list[dict[str, object]]:
     """规划输出 → worker 子目标清单(剥围栏(单源 llm_json)+首尾括号;畸形拒绝;
     空清单合法)。不在此截断:派发上限与预算截断在 run 统一施加,未派发项如实披露。"""
-    text = strip_fence(raw)
-    start, end = text.find("["), text.rfind("]")
-    if start < 0 or end <= start:
-        raise ValueError("topology 输出无数组")
-    obj = json.loads(text[start : end + 1])
-    if not isinstance(obj, list):
-        raise TypeError("topology 输出非数组")
+    try:
+        obj = json_array(raw)
+    except (ValueError, TypeError) as e:
+        raise ValueError(f"topology 输出无效: {e}") from e
 
     out: list[dict[str, object]] = []
-    for item in cast("list[object]", obj):
+    for item in obj:
         itemd = cast("dict[str, object] | None", item if isinstance(item, dict) else None)
         if itemd is None:
             continue
