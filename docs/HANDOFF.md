@@ -54,10 +54,19 @@
 
 - `make check` 全量门禁(api/agent/web pytest+e2e、liannu 1 代 cargo+python、
   静态/类型/导入/依赖/许可/安全/契约/配置 lint)+ `make admin-check`:
-  2026-12-26 结构腐化修复第二批后全量绿。`openspec validate --all --strict`
+  2026-12-28 结构腐化修复第三批后全量绿。`openspec validate --all --strict`
   为 67 passed / 0 failed(66 个主规格 + 1 个在册提案
   `2026-12-23-clarify-clickable-options`,0/10 待实施)。
   契约由 `make contracts` 生成,路由/模型改动后检查漂移。
+  pytest 双保险(api/agent):单用例 `--timeout=120`(挂死即红并打栈)+
+  redis 客户端显式套接字超时(`get_redis`:socket_timeout=30 /
+  socket_connect_timeout=5 / health_check_interval=30;全仓唯一阻塞命令=
+  replay 续读 XREAD BLOCK 15s,勿把 socket_timeout 调到 15s 以下)。
+  redis-py 8.x 的维护通知机制在 socket_timeout=None 时会给阻塞读强塞 5-10s
+  隐式超时——阻塞命令必须显式配大于 block 值的 socket_timeout,否则续读会
+  静默提前中断。security-cov 分模块地板现值:sqlfw ≥85、guardrail ≥79;
+  覆盖率对 guardrail 多行调用块有低估伪影(实测执行但行不记账,成因未明),
+  勿按 missing 行数推断死代码。
 - 结构腐化修复批次(2026-12-26,owner 直令全量修复,未走 openspec;第一批
   2026-12-25 已随 28963bb 入库):rag 三大文件拆分——`documents_service.py`
   (1701 行)拆入 service/router/域内模块后删除,`documents_repo.py`(约
@@ -82,8 +91,34 @@
   (finalize→turn_settle);audit/guardrail 写补偿的 `_DROPPED`/`_FLUSH_TASK`
   改小写(全大写全局被 pyright 视为常量禁重绑定);`documents_ingest.py`
   曾重复粘贴同一常量块两遍,已删一;再导出 import 一律 `X as X` 形式
-  (pyright 不认 flake8 noqa)。结构门禁现值:too-many-lines 仅剩
-  `chat/service.py`(1017/1000),拆分随下批收敛。
+  (pyright 不认 flake8 noqa)。结构门禁现值:too-many-lines 清零。
+- 结构腐化修复第三批(2026-12-27/28,owner 直令全量修复,未走 openspec):
+  组合根机检 `tests/test_architecture_composition_root.py`(AST 扫受管服务
+  裸构造,白名单 `_MANAGED_CONSTRUCTIONS`,新增受管服务须登记);task 后台
+  路径(dispatch/main 启动扫描)回归 `get_task_service` 工厂,purge 回归在
+  `test_task_graph_checkpoint`。异常→HTTP 收编补齐 bot/team/audit/workflow/
+  mcp/chat/rag 各域 `http_api.py`(team 增 TeamStateConflict 409 末位 OWNER
+  保护、TeamForbiddenError 403;chat 增 TurnNotFound/InvalidTitle 等);
+  guardrail 工厂 `open_guardrail_service` 迁 `guardrail/dependencies.py`
+  (领域纯净分层禁 service/repository 承载工厂,9 消费方同迁)。
+  mixin 收敛:toolcall 拆 `handlers.py`(分发执行)+ `confirm.py`(确认流;
+  ConfirmOutcome 再导出 `X as X`);chat 拆 `query_prep.py`/`turn_ops.py`
+  (chat/service.py 1017→536 行);mixin 宿主面用 TYPE_CHECKING 类内声明
+  (`if TYPE_CHECKING: _ports: ToolPorts` + 方法桩,签名与真实实现逐字一致,
+  pyright 拒 `self: 具体类` 注解)。SQL IN 谓词单源 `task/models.sql_in`
+  (常量插值,三仓储字面量收编;f-string SQL 的 S608 报在拼接首行,
+  noqa 按报告行落)。rag 增 `documents_refs.py`(引用键/实体图参数中立
+  单源)、`admin_service._finalize_write` 收口写路径(审计→缓存逐出→提交);
+  llmusage 拆 service 层。agent 侧:apiclient `_send_post/_send_get`
+  (once=True=副作用不可重发);llm.py `_outbound_call_and_report` 三态
+  原语(失败原样上抛保根因分类)+ `prompt_budget_of`;`graph/finalize_pipeline.py`
+  scalar_gate 为两代图共享单源;`react_final.py`/`llm_json.json_array`
+  归仓;memory 簇拆 `memory_api.py`+`internal_callback.py`;collab_wiring
+  MemberSpec 统一装配。前端:`packages/api-client` withReplay 单内核;
+  `@kongming/ui/app-shell`(RouteSuspenseFallback/withRouteSuspense/
+  createQueryClient)与 `chart-height.ts` 三档;web `components.json`
+  残留已删;`scripts/export_sqlguard_fixtures.py` 改用 `sqlfw.guard`
+  (HEAD 存量 pyright 基线清零)。
 - 第一批结构腐化修复(2026-12-25,随 28963bb 入库)遗留现值:task/rag/report
   三域异常→HTTP 映射收编到各域 `http_api.py` 全局处理器
   (领域模块禁框架依赖,import-linter 强制);租户解析+403 单点 `tenant_http.py`
@@ -94,8 +129,9 @@
   依赖 teardown,拒绝路径的审计事件必须在 service 层 commit 后再 raise
   (task/service.py 拒绝路径已如此);响应 detail 逐字对账时发现两处回归
   (rag delete_table 的 KNOWLEDGE_NOT_FOUND、report 编辑 ValueError→422)
-  均已在端点内/处理器恢复旧口径。跑 api 测试与 make check 须显式带
-  `KM_REDIS_URL`(db 15 + 真实密码),否则 redis 认证错全量报错。
+  均已在端点内/处理器恢复旧口径。api 测试与 make check 的 Redis 用 conftest
+  默认 `KM_REDIS_URL`(db 15 + redis123,与现役 env 栈口令一致)即可;口令
+  再变更时改 conftest 默认值,不逐命令带 env。
 - 测试隔离现值:conftest 用例级 TRUNCATE 回归**静态清单** `TRUNCATED`
   (动态枚举 pg_tables 会把测试 fixture 自建的证物表一并清掉,曾致
   `test_datasource_execute` 的 search_path 用例假红);清单漂移由
@@ -175,7 +211,7 @@
   语句 50。超限要拆模块或抽函数,不要用 disable 绕过(先例:`rag/router.py`
   拆出 `doc_paging.py` 与 `doc_upload.py`;`documents_repo.py` 拆六模块;
   多分支文案映射用规则表驱动收敛返回数,见 `chat/domain_errors.py`)。
-  现役超标:`chat/service.py` 1017/1000,下批拆分收敛。
+  现役超标:无(too-many-lines 清零)。
 - 新增用例异常→HTTP 映射时:入各域 `http_api.py` 的 register_*_error_handlers
   (main.py 统一注册),不要在 router 端点内重写 try/except 样板;端点内有
   历史特殊 detail 口径的(如 rag delete_table KNOWLEDGE_NOT_FOUND、
@@ -385,7 +421,7 @@
   `NO_PROXY=localhost,127.0.0.1` 必须固定(含 `[::1]` 会让 httpx 代理白名单解析失败)。
   harness 在图路径因 `jobs_pending` 停用时显式失败,不要拿降质数字当基线。
   仓库内可直跑的题集=ntsb_eval/默认/k8s/规模四套,另有内部手册
-  `foxess_eval.yaml`+`corpus_foxess/`(8 篇,自 kongming-lab 抢救回,**未入库,勿删**);
+  `foxess_eval.yaml`+`corpus_foxess/`(8 篇,自 kongming-lab 抢救回)已入库;
   SEC 8-K、MultiHop-RAG、巨潮的题集 yaml 曾只存 /tmp 已被清(语料仍在 dev 库,datasource
   `sec8k`/`multihop`/`cninfo`/`foxess`),要复跑先用 `evals/retrieval` 的
   prepare/采样脚本从外网重建题集。
