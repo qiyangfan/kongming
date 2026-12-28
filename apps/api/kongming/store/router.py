@@ -18,13 +18,7 @@ from kongming.bot.repository import SqlBotRepo
 from kongming.config import get_settings
 from kongming.db import get_session
 from kongming.store.repository import SqlStoreRepo
-from kongming.store.service import (
-    GuardrailRejected,
-    StoreForbidden,
-    StoreNotFound,
-    StoreService,
-    StoreValidationError,
-)
+from kongming.store.service import StoreService
 from kongming.team.models import can_manage as _can_manage
 from kongming.team.repository import SqlTeamRepo
 from kongming.tenant_http import require_tenant_id
@@ -292,23 +286,14 @@ async def publish_bot(
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
-    try:
-        out = await svc.publish(
-            bot_id=str(bot_id),
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            greeting=body.greeting,
-            suggestions=body.suggestions[:5],
-            can_manage=can,
-        )
-    except StoreForbidden as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except StoreValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except GuardrailRejected as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    out = await svc.publish(
+        bot_id=str(bot_id),
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        greeting=body.greeting,
+        suggestions=body.suggestions[:5],
+        can_manage=can,
+    )
     # 上架审计(bot.* 先例);幂等复用记「内容无变化」,
     # 新版本记版本号(spec「内容无变化幂等复用…审计记录内容无变化」)
     from kongming.auth.repository import SqlOperLogRepo
@@ -341,12 +326,7 @@ async def unpublish_bot(
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
-    try:
-        await svc.unpublish(bot_id=str(bot_id), tenant_id=tenant_id, can_manage=can)
-    except StoreForbidden as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.unpublish(bot_id=str(bot_id), tenant_id=tenant_id, can_manage=can)
     from kongming.auth.repository import SqlOperLogRepo
 
     await SqlOperLogRepo(session).add(user.user_id, "bot.unpublish", str(bot_id), {})
@@ -395,12 +375,7 @@ async def list_bot_versions(
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
-    try:
-        rows = await svc.list_versions(bot_id=str(bot_id), tenant_id=tenant_id, can_manage=can)
-    except StoreForbidden as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    rows = await svc.list_versions(bot_id=str(bot_id), tenant_id=tenant_id, can_manage=can)
     return [_version_out(r) for r in rows]
 
 
@@ -421,22 +396,13 @@ async def rollback_bot_version(
     row = await _BotReader(session).get_bot(bot_id=str(bot_id), tenant_id=tenant_id)
     can = await _can_manage_bot(user, session, row)
     svc = _svc(session)
-    try:
-        out = await svc.rollback(
-            bot_id=str(bot_id),
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            version_no=version_no,
-            can_manage=can,
-        )
-    except StoreForbidden as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except StoreValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except GuardrailRejected as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    out = await svc.rollback(
+        bot_id=str(bot_id),
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        version_no=version_no,
+        can_manage=can,
+    )
     from kongming.auth.repository import SqlOperLogRepo
 
     await SqlOperLogRepo(session).add(
@@ -486,12 +452,7 @@ async def store_detail(
 ) -> StoreBotDetailOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
-    try:
-        row = await _svc(session).get_detail(
-            tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id
-        )
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    row = await _svc(session).get_detail(tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id)
     base = _store_out(row)
     version_published_at = row.get("version_published_at")
     return StoreBotDetailOut(
@@ -515,12 +476,9 @@ async def add_favorite(
     「重复操作幂等」;取消走 DELETE 同路径)。"""
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
-    try:
-        favorited = await _svc(session).set_favorite(
-            tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id, favorited=True
-        )
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    favorited = await _svc(session).set_favorite(
+        tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id, favorited=True
+    )
     return {"favorited": favorited}
 
 
@@ -534,12 +492,9 @@ async def remove_favorite(
     """取消收藏(幂等:未收藏时重复 DELETE 同样返回 favorited=false)。"""
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
-    try:
-        favorited = await _svc(session).set_favorite(
-            tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id, favorited=False
-        )
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    favorited = await _svc(session).set_favorite(
+        tenant_id=tenant_id, bot_key=bot_key, user_id=user.user_id, favorited=False
+    )
     return {"favorited": favorited}
 
 
@@ -574,17 +529,12 @@ async def rate_bot(
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
     svc = _svc(session)
-    try:
-        await svc.rate(
-            tenant_id=tenant_id,
-            bot_key=bot_key,
-            user_id=user.user_id,
-            score=body.score,
-        )
-    except StoreValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.rate(
+        tenant_id=tenant_id,
+        bot_key=bot_key,
+        user_id=user.user_id,
+        score=body.score,
+    )
     return {"ok": True}
 
 
@@ -606,10 +556,7 @@ async def store_run(
 ) -> StoreRunOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     await _require_catalog(session, user_id=user.user_id, tenant_id=tenant_id, bot_key=bot_key)
-    try:
-        out = await _svc(session).run(tenant_id=tenant_id, bot_key=bot_key, question=body.question)
-    except StoreNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    out = await _svc(session).run(tenant_id=tenant_id, bot_key=bot_key, question=body.question)
     return StoreRunOut(
         success=bool(out["success"]),
         summary=str(out.get("summary") or ""),

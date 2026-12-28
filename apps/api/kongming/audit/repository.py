@@ -22,6 +22,87 @@ class AuditRepository:
         """单源判定,见 SqlDataScopeRepo.user_has_scope_all。"""
         return await SqlDataScopeRepo(self._s).user_has_scope_all(user_id=user_id)
 
+    async def workload_tenant_ids(self, *, user_id: str) -> list[str]:
+        """查询普通用户所属租户。"""
+        rows = await self._s.execute(
+            text("SELECT tenant_id FROM public.sys_user_tenant WHERE user_id=CAST(:u AS uuid)"),
+            {"u": user_id},
+        )
+        return [str(value) for value in rows.scalars()]
+
+    async def workload_sample_metadata(
+        self,
+        *,
+        datasource_key: str,
+        start_time: datetime,
+        end_time: datetime,
+        all_tenants: bool,
+        tenant_ids: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """读取样本标识、耗时和 SQL 编码大小。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id, tenant_id, duration_ms, "
+                        "octet_length(to_json(sql_text)::text) AS sql_json_bytes "
+                        "FROM public.sys_sql_audit "
+                        "WHERE datasource_key=:d AND verdict='PASS' AND duration_ms IS NOT NULL "
+                        "AND created_at >= :st AND created_at < :et "
+                        "AND (:all_tenants OR tenant_id = ANY(CAST(:tenant_ids AS uuid[]))) "
+                        "ORDER BY created_at, id LIMIT 1001"
+                    ),
+                    {
+                        "d": datasource_key,
+                        "st": start_time,
+                        "et": end_time,
+                        "all_tenants": all_tenants and tenant_ids is None,
+                        "tenant_ids": tenant_ids or [],
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(row) for row in rows]
+
+    async def workload_samples(
+        self,
+        *,
+        ids: list[str],
+        datasource_key: str,
+        start_time: datetime,
+        end_time: datetime,
+        all_tenants: bool,
+        tenant_ids: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """按给定标识和相同筛选条件读取完整样本。"""
+        rows = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT id, tenant_id, sql_text, duration_ms FROM public.sys_sql_audit "
+                        "WHERE id = ANY(CAST(:ids AS uuid[])) AND datasource_key=:d "
+                        "AND verdict='PASS' AND duration_ms IS NOT NULL "
+                        "AND created_at >= :st AND created_at < :et "
+                        "AND (:all_tenants OR tenant_id = ANY(CAST(:tenant_ids AS uuid[]))) "
+                        "ORDER BY array_position(CAST(:ids AS uuid[]), id)"
+                    ),
+                    {
+                        "ids": ids,
+                        "d": datasource_key,
+                        "st": start_time,
+                        "et": end_time,
+                        "all_tenants": all_tenants and tenant_ids is None,
+                        "tenant_ids": tenant_ids or [],
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(row) for row in rows]
+
     # ============ SQL 审计 ============
 
     _SQL_COLS = (

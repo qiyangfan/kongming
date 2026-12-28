@@ -152,6 +152,9 @@ class RagAdminService:
             for start in range(0, len(texts), EMBED_BATCH_LIMIT):
                 batch = texts[start : start + EMBED_BATCH_LIMIT]
                 vectors = await self._embedder.embed(batch)
+                if len(vectors) != len(batch):
+                    log.warning("embedding 返回数量与请求不符,该批不落向量")
+                    continue
                 for i, v in enumerate(vectors):
                     out[start + i] = v
         except EmbeddingError:
@@ -257,7 +260,7 @@ class RagAdminService:
             limit=limit,
             offset=offset,
             team_scope=team_scope,
-            visible_team_ids=await caller_team_ids(self._member_teams, caller_user_id),
+            visible_team_ids=await caller_team_ids(self._member_teams, tenant_id, caller_user_id),
         )
 
     async def delete_table(
@@ -489,7 +492,11 @@ class RagAdminService:
                 columns_comment=dict(t.columns_comment),
             )
             async with sem:
-                return await self._describer.describe(block, t.schema_name)
+                try:
+                    return await self._describer.describe(block, t.schema_name)
+                except Exception:
+                    log.warning("单表润色异常,降级纯结构: %s", t.table_name, exc_info=True)
+                    return False, block
 
         return await asyncio.gather(*(describe_one(t) for t in tables))
 
@@ -657,7 +664,7 @@ class RagAdminService:
         entries = await coverage.list_all_entries(
             tenant_id=tenant_id,
             datasource_key=datasource_key,
-            visible_team_ids=await caller_team_ids(self._member_teams, caller_user_id),
+            visible_team_ids=await caller_team_ids(self._member_teams, tenant_id, caller_user_id),
         )
         signals = await coverage.failure_signals(
             tenant_id=tenant_id,

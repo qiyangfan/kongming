@@ -198,7 +198,8 @@ class SqlTenantRepo:
                 await self._s.execute(
                     text(
                         "SELECT t.id, t.tenant_key, t.tenant_name FROM public.sys_tenant t"
-                        " JOIN public.sys_user_tenant ut ON ut.tenant_id=t.id WHERE ut.user_id=:u"
+                        " JOIN public.sys_user_tenant ut ON ut.tenant_id=t.id"
+                        " WHERE ut.user_id=:u AND t.status='ACTIVE'"
                         " ORDER BY t.tenant_key"
                     ),
                     {"u": user_id},

@@ -69,11 +69,13 @@ class FakeCheckpointApi:
         outcomes: list[ToolExecuteOutcome] | None = None,
         resolve_results: list[dict[str, object] | None] | None = None,
         put_should_fail: bool = False,
+        fail_first_put: bool = False,
     ) -> None:
-        self.store: dict[tuple[str, str, str], list[tuple[str, str, bytes]]] = {}
+        self.store: dict[tuple[str, str, str], list[dict[str, object]]] = {}
         self.outcomes = list(outcomes or [])
         self.resolve_results = list(resolve_results or [])
         self.put_should_fail = put_should_fail
+        self.fail_first_put = fail_first_put
         self.tool_calls: list[dict[str, object]] = []
         self.resolve_calls: list[dict[str, object]] = []
         self.put_failures = 0
@@ -82,8 +84,10 @@ class FakeCheckpointApi:
     # ── 检查点协议 ──
 
     async def graph_checkpoint_put(self, **kw: object) -> bool:
-        if self.put_should_fail:
+        if self.put_should_fail or self.fail_first_put:
             self.put_failures += 1
+            if self.fail_first_put:
+                self.fail_first_put = False
             return False
         key = (
             str(kw["thread_id"]),
@@ -91,11 +95,12 @@ class FakeCheckpointApi:
             str(kw["kind"]),
         )
         self.store.setdefault(key, []).append(
-            (
-                str(kw.get("checkpoint_id") or ""),
-                str(kw.get("payload_type") or ""),
-                bytes(kw.get("payload") or b""),  # type: ignore[arg-type]
-            )
+            {
+                "checkpoint_id": str(kw.get("checkpoint_id") or ""),
+                "write_task_id": str(kw.get("task_id") or ""),
+                "payload_type": str(kw.get("payload_type") or ""),
+                "payload": bytes(kw.get("payload") or b""),  # type: ignore[arg-type]
+            }
         )
         return True
 
@@ -105,23 +110,23 @@ class FakeCheckpointApi:
         )
         if not rows:
             return None
-        cid, ptype, payload = rows[-1]
+        row = rows[-1]
         return {
-            "checkpoint_id": cid,
-            "payload_type": ptype,
-            "payload_b64": base64.b64encode(payload).decode("ascii"),
+            "checkpoint_id": str(row["checkpoint_id"]),
+            "payload_type": str(row["payload_type"]),
+            "payload_b64": base64.b64encode(cast("bytes", row["payload"])).decode("ascii"),
         }
 
     async def graph_checkpoint_writes(self, **kw: object) -> list[dict[str, object]] | None:
         rows = self.store.get((str(kw["thread_id"]), str(kw.get("checkpoint_ns") or ""), "write"))
         return [
             {
-                "write_task_id": "t1",
-                "payload_type": ptype,
-                "payload_b64": base64.b64encode(payload).decode("ascii"),
+                "write_task_id": str(row["write_task_id"]),
+                "payload_type": str(row["payload_type"]),
+                "payload_b64": base64.b64encode(cast("bytes", row["payload"])).decode("ascii"),
             }
-            for cid, ptype, payload in (rows or [])
-            if cid == str(kw.get("checkpoint_id"))
+            for row in (rows or [])
+            if str(row["checkpoint_id"]) == str(kw.get("checkpoint_id"))
         ]
 
     async def graph_checkpoint_delete_thread(self, **kw: object) -> bool:
@@ -206,6 +211,7 @@ async def test_saver_roundtrip_and_writes(monkeypatch: pytest.MonkeyPatch) -> No
         await saver.aput_writes(out_config, [("messages", {"x": 1})], "task-abc")
         tup2 = await saver.aget_tuple(config)
         assert tup2 is not None and tup2.pending_writes is not None
+        assert tup2.pending_writes[0][0] == "task-abc"
         assert tup2.pending_writes[0][1] == "messages"
         await saver.adelete_thread("task:t-1:step:s-1")
         assert await saver.aget_tuple(config) is None
@@ -234,6 +240,39 @@ async def test_saver_write_failure_degrades_not_raises(monkeypatch: pytest.Monke
         assert cast("Any", out)["configurable"]["thread_id"] == "task:t-1:step:s-1"
         assert api.put_failures == 1
         assert await saver.aget_tuple(config) is None
+    finally:
+        reset_checkpoint_context()
+
+
+@pytest.mark.asyncio
+async def test_saver_writes_continue_after_single_channel_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """多通道部分写入首条失败后仍补写其余通道,并保留降级标记。"""
+    api = FakeCheckpointApi()
+    monkeypatch.setattr(deps, "get_api", lambda: api)
+    saver = InternalCheckpointSaver()
+    set_checkpoint_context(tenant_key="default", task_id="t-1", step_id="s-1", trace_id="tr")
+    try:
+        config = cast("Any", {"configurable": {"thread_id": "task:t-1:step:s-1"}})
+        checkpoint: dict[str, Any] = {
+            "v": 1,
+            "id": "ck-2",
+            "ts": "t",
+            "channel_values": {},
+            "channel_versions": {},
+            "versions_seen": {},
+        }
+        out = await saver.aput(config, checkpoint, {"source": "loop", "step": 1}, {})  # type: ignore[arg-type]
+        api.fail_first_put = True
+        await saver.aput_writes(
+            out, [("messages", {"x": 1}), ("extra", {"ok": True})], "task-abc", "path"
+        )
+        assert api.put_failures == 1
+        tup = await saver.aget_tuple(config)
+        assert tup is not None and tup.pending_writes is not None
+        assert [w[1] for w in tup.pending_writes] == ["extra"]
+        assert tup.pending_writes[0][0] == "task-abc"
     finally:
         reset_checkpoint_context()
 
@@ -424,3 +463,99 @@ async def test_resume_hint_mismatch_resuspends_without_executing(
     assert api.resolve_calls == []  # 失配提示未兑换
     assert len(api.tool_calls) == 1  # 动作仍未执行(重挂非重放)
     assert len(llm.calls) == 1  # 重挂不进入新执行轮(快照回放,零 LLM 消耗)
+
+
+@pytest.mark.asyncio
+async def test_resume_execution_error_does_not_restart_step() -> None:
+    """恢复图执行失败时不从初始状态重跑,避免重复执行已经完成的工具动作。"""
+    from kongming_agent.query_contract import QueryReactIn
+    from kongming_agent.react_resume import _invoke_react
+
+    class FailingGraph:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.side_effects = 0
+
+        async def ainvoke(self, _input: object, *, config: object) -> object:
+            self.calls += 1
+            self.side_effects += 1
+            raise RuntimeError("LLM failed after tool execution")
+
+    graph = FailingGraph()
+    request = QueryReactIn(
+        trace_id="tr",
+        tenant_key="default",
+        datasource_key="default",
+        question="发布公告",
+        tools=TOOLS,
+        channel="task",
+    )
+
+    with pytest.raises(RuntimeError, match="LLM failed after tool execution"):
+        await _invoke_react(
+            graph,
+            {"configurable": {"thread_id": "thread-1"}},
+            request,
+            has_thread=True,
+            effective_resume=None,
+        )
+
+    assert graph.calls == 1
+    assert graph.side_effects == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_continues_remaining_calls_after_confirm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同批工具调用中途挂起确认:恢复后兑现确认并执行剩余调用,所有 tool_call 均有回复。"""
+    llm = FakeLlm(
+        [
+            ToolChatReply(
+                tool_calls=[
+                    _call("create_system_announcement", {"title": "A"}, "c1"),
+                    _call("create_system_announcement", {"title": "B"}, "c2"),
+                    _call("create_system_announcement", {"title": "C"}, "c3"),
+                ]
+            ),
+            ToolChatReply(content="全部处理完成。"),
+        ]
+    )
+    api = FakeCheckpointApi(
+        outcomes=[
+            ToolExecuteOutcome(status="executed", result={"verdict": "PASS"}),
+            ToolExecuteOutcome(status="confirm_required", confirm_id="cf-batch", reason="需确认"),
+            ToolExecuteOutcome(status="executed", result={"verdict": "PASS"}),
+        ],
+        resolve_results=[_executed_result()],
+    )
+    monkeypatch.setattr(deps, "get_llm", lambda: llm)
+    monkeypatch.setattr(deps, "get_api", lambda: api)
+    graph = get_react_graph(checkpointed=True)
+    set_checkpoint_context(
+        tenant_key="default", task_id="t-batch", step_id="s-batch", trace_id="tr"
+    )
+    try:
+        config = {
+            "recursion_limit": react_recursion_limit(),
+            "configurable": {"thread_id": thread_id_for_task("t-batch", "s-batch")},
+        }
+        first = cast("dict[str, Any]", await graph.ainvoke(_state(), config=config))
+        assert "__interrupt__" in first
+        assert len(api.tool_calls) == 2  # A 已执行,B 待确认,C 暂缓
+        final = cast(
+            "dict[str, Any]",
+            await graph.ainvoke(
+                Command(resume={"decision": "approved", "confirm_id": "cf-batch"}), config=config
+            ),
+        )
+    finally:
+        reset_checkpoint_context()
+    assert "__interrupt__" not in final
+    assert final.get("summary") == "全部处理完成。"
+    assert len(api.tool_calls) == 3
+    assert len(api.resolve_calls) == 1
+    msgs = cast("list[dict[str, object]]", llm.calls[1]["messages"])
+    tool_ids = [str(m.get("tool_call_id")) for m in msgs if m.get("role") == "tool"]
+    assert tool_ids == ["c1", "c2", "c3"]
+    assert final.get("rounds") == 1

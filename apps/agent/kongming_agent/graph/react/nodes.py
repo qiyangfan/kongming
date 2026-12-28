@@ -279,23 +279,31 @@ async def _resolve_call(
     return await _execute_observation(call, state, sig, executed_sigs, compute_values, out)
 
 
+def _initial_todos(question: str) -> list[todo_mod.TodoItem]:
+    """按问句拆出多子目标清单,单目标返回空列表。"""
+    goals = todo_mod.split_goals(question)
+    return todo_mod.create_todos(goals) if goals else []
+
+
 async def tool_dispatch(state: ReactState) -> dict[str, object]:
     messages = list(state.get("messages") or [])
     calls = state.get("pending_tool_calls") or []
-    rounds = state.get("rounds", 0) + 1
+    rounds = state.get("rounds", 0) + (0 if state.get("batch_continuation") else 1)
     # 重复熔断(UI 冒烟):同 trace 内同工具同参数已成功过的调用,
     # 不回调控制面(零副作用零审计噪音),直接观察引导 LLM 基于已有信息作答
     executed_sigs: set[str] = set(state.get("executed_sigs") or [])
     compute_values: list[float] = list(state.get("compute_values") or [])
     compute_slots: dict[str, float] = dict(state.get("compute_slots") or {})
     todo_items = todo_mod.todos_from_dicts(state.get("todos") or [])
-    out: dict[str, object] = {"rounds": rounds, "pending_tool_calls": []}
+    out: dict[str, object] = {
+        "rounds": rounds,
+        "pending_tool_calls": [],
+        "batch_continuation": False,
+    }
     # 多子目标建单:问句可保守拆出 ≥2 目标时落账;单目标不建
     if not todo_items:
-        goals = todo_mod.split_goals(state.get("question") or "")
-        if goals:
-            todo_items = todo_mod.create_todos(goals)
-    for call in calls:
+        todo_items = _initial_todos(state.get("question") or "")
+    for index, call in enumerate(calls):
         emit_event(
             "tool_call",
             {"tool_name": call.name, "status": "running", "args_digest": _digest(call)},
@@ -304,11 +312,15 @@ async def tool_dispatch(state: ReactState) -> dict[str, object]:
             call, state, _call_signature(call), executed_sigs, compute_values, out
         )
         if resolved is None:
+            # 确认挂起只暂停当前调用,同批后续调用留待恢复后继续,
+            # 避免 assistant 的 tool_calls 缺少对应工具回复。
+            out["pending_tool_calls"] = calls[index + 1 :]
             break
         obs, outcome_status = resolved
         if outcome_status == "done" and call.name in ("compute_delta", "compute_share"):
-            new_slots = _compute_slots_of(obs, existing=compute_slots, call_id=call.call_id)
-            compute_slots.update(new_slots)
+            compute_slots.update(
+                _compute_slots_of(obs, existing=compute_slots, call_id=call.call_id)
+            )
             out["compute_slots"] = compute_slots
             obs = {
                 **obs,
@@ -388,16 +400,20 @@ async def tool_resolve(state: ReactState) -> dict[str, object]:
                 "status": status,
                 "reason": str(outcome.get("reason") or "确认未兑现"),
             }
+    pending = list(state.get("pending_tool_calls") or [])
+    messages = list(state.get("messages") or [])
+    messages.append(
+        {
+            "role": "tool",
+            "tool_call_id": str(inflight.get("call_id") or ""),
+            "content": json.dumps(obs, ensure_ascii=False)[:_OBSERVE_TEXT_MAX],
+        }
+    )
     return {
-        "messages": [
-            {
-                "role": "tool",
-                "tool_call_id": str(inflight.get("call_id") or ""),
-                "content": json.dumps(obs, ensure_ascii=False)[:_OBSERVE_TEXT_MAX],
-            }
-        ],
+        "messages": messages,
         "confirm_inflight": None,
         "confirm_decision": None,
+        "batch_continuation": bool(pending),
     }
 
 

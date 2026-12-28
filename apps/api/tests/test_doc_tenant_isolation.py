@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.config import get_settings
+from kongming.datasource.cipher import get_cipher
 from tests.doc_helpers import admin_login
 from tests.test_toolcall import _bind
 
@@ -40,12 +41,30 @@ async def _other_tenant(session: AsyncSession) -> None:
     await _bind(session, "sys_user_tenant", admin_uid, other_tid)
 
 
-async def _upload_doc(client: AsyncClient, headers: dict[str, str]) -> str:
+async def _create_datasource(session: AsyncSession, key: str, tenant_id: str) -> None:
+    """为同租户创建第二个启用的数据源,用于文档跨数据源隔离测试。"""
+    enc = get_cipher(get_settings().datasource_encrypt_key).encrypt("kongming")
+    await session.execute(
+        text(
+            "INSERT INTO public.sys_datasource"
+            " (id, datasource_key, name, tenant_id, host, port, database, username,"
+            "  password_enc, default_schema, status)"
+            " VALUES (gen_random_uuid(), :k, :k, :t, '127.0.0.1', 5432, 'kongming_test',"
+            "         'kongming', :pe, 'public', 'ACTIVE')"
+        ),
+        {"k": key, "t": tenant_id, "pe": enc},
+    )
+    await session.commit()
+
+
+async def _upload_doc(
+    client: AsyncClient, headers: dict[str, str], datasource_key: str = "default"
+) -> str:
     r = await client.post(
         "/system/document/upload",
         headers=headers,
         files={"file": ("policy.md", DOC, "text/markdown")},
-        data={"datasource_key": "default"},
+        data={"datasource_key": datasource_key},
     )
     assert r.status_code == 200, r.text
     return str(r.json()["doc_id"])
@@ -180,3 +199,45 @@ async def test_document_lists_are_bounded_and_pageable(
             f"/system/document/documents/{doc_id}/chunks", headers=headers, params={"limit": 2001}
         )
     ).status_code == 422
+
+
+async def test_document_endpoints_isolated_by_datasource(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """同租户文档端点按数据源隔离:跨数据源列表为空、删除 404、省略 key 不能命中他源文档。"""
+    token = await admin_login(session, client)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-Id": "default"}
+    tid = str(
+        (
+            await session.execute(
+                text("SELECT id FROM public.sys_tenant WHERE tenant_key='default'")
+            )
+        ).scalar_one()
+    )
+    await _create_datasource(session, "ds_a", tid)
+    await _create_datasource(session, "ds_b", tid)
+    doc_id = await _upload_doc(client, headers, datasource_key="ds_a")
+
+    mine = await client.get(
+        f"/system/document/documents/{doc_id}/chunks",
+        headers=headers,
+        params={"datasource_key": "ds_a"},
+    )
+    assert mine.status_code == 200 and mine.json()
+
+    for params in ({"datasource_key": "ds_b"}, {}):
+        chunks = await client.get(
+            f"/system/document/documents/{doc_id}/chunks", headers=headers, params=params
+        )
+        assert chunks.status_code == 200 and chunks.json() == []
+        deleted = await client.delete(
+            f"/system/document/documents/{doc_id}", headers=headers, params=params
+        )
+        assert deleted.status_code == 404
+
+    gone = await client.delete(
+        f"/system/document/documents/{doc_id}",
+        headers=headers,
+        params={"datasource_key": "ds_a"},
+    )
+    assert gone.status_code == 204

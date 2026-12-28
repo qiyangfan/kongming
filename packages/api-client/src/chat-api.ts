@@ -2,6 +2,8 @@
 
 import type { components } from "./api-types.gen";
 import { api, type ChatQueryOut, type SessionItemOut } from "./api";
+import { downloadBlob } from "./download";
+import { throwIfJsonError } from "./response";
 
 type ExplainOut = components["schemas"]["ExplainOut"];
 export type ArtifactOut = components["schemas"]["ArtifactOut"];
@@ -76,18 +78,6 @@ function parseDispositionFilename(disposition: string | null): string | null {
   }
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  // (Safari 坑):锚点须入 DOM 且延迟回收——click 后同步 revoke 会取消下载
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 /** 本地兜底文件名:查询结果-YYYYMMDD-HHmmss.{format} */
 function exportFallbackName(format: "csv" | "xlsx"): string {
   const ts = new Date();
@@ -102,15 +92,7 @@ export async function exportResult(
   rows: unknown[][],
 ): Promise<void> {
   const resp = await api.postBlob("/chat/export", { format, columns, rows });
-  // JSON 应答即错误(直接落 blob 会下载垃圾文件),先转错误再走下载
-  if (resp.headers.get("content-type")?.includes("application/json")) {
-    const body: unknown = await resp.json();
-    const detail =
-      body && typeof body === "object" && "detail" in body
-        ? String(body.detail)
-        : "导出失败";
-    throw new Error(detail);
-  }
+  await throwIfJsonError(resp);
   const blob = await resp.blob();
   const filename =
     parseDispositionFilename(resp.headers.get("content-disposition")) ??

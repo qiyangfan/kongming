@@ -29,6 +29,7 @@ class ToolRepo(Protocol):
         *,
         clear_reason: bool = False,
         args_digest: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
         """状态推进;args_digest 非空时覆写参数摘要(创建结果回填,
         None=不触碰;语义详见仓储实现)。"""

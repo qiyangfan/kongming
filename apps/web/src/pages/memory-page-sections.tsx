@@ -39,7 +39,8 @@ export function TeamMemoryWrite() {
   const [teamId, setTeamId] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
-  const myTeams = useQuery({ queryKey: ["admin", "teams"], queryFn: listMyTeams });
+  const tenant = useTenant((s) => s.current);
+  const myTeams = useQuery({ queryKey: ["admin", "teams", tenant], queryFn: listMyTeams });
   const qc = useQueryClient();
 
   const write = useMutation({
@@ -52,7 +53,7 @@ export function TeamMemoryWrite() {
       setContent("");
       setNote(teamId ? "已写入团队记忆。" : "已写入个人记忆。");
       setError("");
-      void qc.invalidateQueries({ queryKey: ["memory"] });
+      void qc.invalidateQueries({ queryKey: ["memory", tenant] });
     },
     onError: (e) => {
       setNote("");

@@ -9,6 +9,7 @@ import { StatusBadge } from "@kongming/ui/status-badge";
 import { Skeleton } from "@kongming/ui/skeleton";
 import type { TaskDetailOut } from "@kongming/api-client/task-api";
 import { TASK_STATUS_META } from "@kongming/api-client/task-api";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 import { TaskCollabSection, TaskEventsSection } from "./task-collab-section";
 import { ConfirmOperationButton, OperationButton } from "./task-operation-buttons";
@@ -88,7 +89,7 @@ export default function TaskDetailPage() {
           <span className="flex flex-wrap items-center gap-2">
             <StatusBadge meta={TASK_STATUS_META} value={d.task.status} />
             <span className="text-xs text-muted-foreground">
-              创建于 {new Date(d.task.created_at).toLocaleString()}
+              创建于 {formatDateTime(d.task.created_at)}
             </span>
           </span>
         }

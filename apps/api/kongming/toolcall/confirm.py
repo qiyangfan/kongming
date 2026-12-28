@@ -23,6 +23,7 @@ from kongming.toolcall.models import (
     ToolStatus,
     args_digest,
 )
+from kongming.toolgateway.models import CONNECTOR_DOMAIN
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -109,9 +110,16 @@ class ConfirmFlowMixin:
             raise ConfirmNotFound(confirm_id)
         # 幂等:已推进过 → 返回首次决策结果(含首次执行结果反查)
         if row.status != "PENDING_CONFIRM":
-            result = await self._first_execution_result(row)
+            executing = row.status == "EXECUTING"
+            result = None if executing else await self._first_execution_result(row)
             return ConfirmOutcome(
-                status=_status_to_confirm_out(row.status), reason="已处理(幂等)", result=result
+                status="error" if executing else _status_to_confirm_out(row.status),
+                reason=(
+                    "上次执行已开始但结果未确认。请先核实外部操作，再决定是否重新发起。"
+                    if executing
+                    else "已处理(幂等)"
+                ),
+                result=result,
             )
         # 过期或用户拒绝:按拒绝语义收口并说明(spec)
         ended = await self._end_without_execution(
@@ -170,6 +178,16 @@ class ConfirmFlowMixin:
             tenant_id=row.tenant_id, user_id=user_id, domain=resolved.domain
         ):
             return _ConfirmDispatchOutcome(kind="quota")
+        if resolved.domain == CONNECTOR_DOMAIN or resolved.tool.name.startswith("mcp__"):
+            # 先提交执行标记再触发外部动作。进程若在动作后、结果回写前退出，
+            # 恢复请求会看到 EXECUTING 并停止重放，避免重复写入。
+            await self._ports.repo.mark_status(
+                row.id,
+                "EXECUTING",
+                clear_reason=True,
+                error_reason="执行已开始，结果尚未确认；请核实外部操作后再处理。",
+            )
+            await self._ports.repo.commit()
         try:
             result = await self._dispatch_confirmed(
                 resolved.tool, row, user_id=user_id, prefix=prefix
@@ -310,6 +328,11 @@ class ConfirmFlowMixin:
                 return None
             await self._ports.repo.mark_status(row.id, "CONFIRM_REJECTED", clear_reason=True)
             return ToolOutcome(status="REJECTED", reason="用户拒绝该动作,已跳过")
+        if row.status == "EXECUTING":
+            return ToolOutcome(
+                status="ERROR",
+                reason="上次执行已开始但结果未确认。请先核实外部操作，再决定是否重新发起。",
+            )
         result = await self._first_execution_result(row)
         return ToolOutcome(
             status=cast("ToolStatus", _status_to_confirm_out(row.status).upper()),
@@ -371,6 +394,7 @@ class ConfirmFlowMixin:
 def _status_to_confirm_out(status: str) -> str:
     return {
         "EXECUTED": "executed",
+        "EXECUTING": "error",
         "CONFIRM_REJECTED": "confirm_rejected",
         "CONFIRM_EXPIRED": "confirm_expired",
     }.get(status, "rejected")

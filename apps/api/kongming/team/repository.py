@@ -192,17 +192,29 @@ class SqlTeamRepo:
         ).scalar_one_or_none()
         return row is not None
 
-    async def role_map(self, *, user_id: str) -> dict[str, str]:
-        """用户→(team_id→role) 映射(列表过滤双支的单点查询,无 N+1)。"""
-        rows = (
-            await self._s.execute(
-                text(
-                    "SELECT team_id, role FROM public.sys_team_member"
-                    " WHERE user_id=CAST(:u AS uuid)"
-                ),
-                {"u": user_id},
-            )
-        ).all()
+    async def role_map(self, *, user_id: str, tenant_id: str | None = None) -> dict[str, str]:
+        """用户→(team_id→role) 映射;传 tenant_id 时仅返回该租户团队。"""
+        if tenant_id is None:
+            rows = (
+                await self._s.execute(
+                    text(
+                        "SELECT team_id, role FROM public.sys_team_member"
+                        " WHERE user_id=CAST(:u AS uuid)"
+                    ),
+                    {"u": user_id},
+                )
+            ).all()
+        else:
+            rows = (
+                await self._s.execute(
+                    text(
+                        "SELECT m.team_id, m.role FROM public.sys_team_member m"
+                        " JOIN public.sys_team t ON t.id = m.team_id"
+                        " WHERE m.user_id=CAST(:u AS uuid) AND t.tenant_id=CAST(:tn AS uuid)"
+                    ),
+                    {"u": user_id, "tn": tenant_id},
+                )
+            ).all()
         return {str(r[0]): str(r[1]) for r in rows}
 
     async def upsert_member(self, *, team_id: str, user_id: str, role: str) -> None:
@@ -271,21 +283,39 @@ class SqlTeamRepo:
         )
         return res.rowcount > 0
 
-    async def get_resource_creator(
+    async def get_resource_ownership(
         self, *, resource_type: str, resource_id: str, tenant_id: str
-    ) -> str | None:
-        """按资源类型反查创建者(带租户过滤,跨租户同形 None);bot/workflow 两表。"""
+    ) -> dict[str, str | None] | None:
+        """按资源类型查创建者与归属团队(带租户过滤,跨租户返回 None)。"""
         table = self._RESOURCE_TABLES[resource_type]
-        creator = (
+        row = (
             await self._s.execute(
                 text(
-                    f"SELECT created_by FROM {table}"  # noqa: S608  # 常量表名映射
+                    f"SELECT created_by, team_id FROM {table}"  # noqa: S608  # 常量表名映射
                     " WHERE id=CAST(:i AS uuid) AND tenant_id=CAST(:t AS uuid)"
                 ),
                 {"i": resource_id, "t": tenant_id},
             )
+        ).first()
+        if row is None:
+            return None
+        return {
+            "created_by": str(row[0]),
+            "team_id": None if row[1] is None else str(row[1]),
+        }
+
+    async def lock_team(self, *, tenant_id: str, team_id: str) -> bool:
+        """事务内锁团队行,串行化成员/OWNER 边界变更。"""
+        row = (
+            await self._s.execute(
+                text(
+                    "SELECT id FROM public.sys_team"
+                    " WHERE id=CAST(:t AS uuid) AND tenant_id=CAST(:tn AS uuid) FOR UPDATE"
+                ),
+                {"t": team_id, "tn": tenant_id},
+            )
         ).scalar_one_or_none()
-        return None if creator is None else str(creator)
+        return row is not None
 
     async def clear_team_on_resources(self, *, team_id: str) -> None:
         """团队删除时资源回个人(team_id 置 NULL,不丢资源);

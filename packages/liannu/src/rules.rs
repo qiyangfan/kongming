@@ -119,12 +119,10 @@ pub fn check_reserved_tables(artifact: &crate::artifact::ParsedArtifact) -> Verd
                 continue; // 表函数等无名节点
             }
             let name_lower = name.to_lowercase();
-            if cte_names.contains(&name_lower) {
-                continue; // 非保留 CTE 名引用(保留别名已在上方拒掉)
-            }
-            // 保留 schema:显式限定名不受 search_path 约束,按 schema 段拒
-            if parts.len() == 2 {
-                let (schema, _quoted) = &parts[0];
+            // 保留 schema:显式限定名不受 search_path 约束,按 schema 段拒;
+            // 该检查必须先于 CTE 豁免,否则 WITH t AS (...) SELECT * FROM rag.t 可绕过。
+            if parts.len() >= 2 {
+                let (schema, _quoted) = &parts[parts.len() - 2];
                 if consts
                     .reserved_schemas
                     .iter()
@@ -132,6 +130,9 @@ pub fn check_reserved_tables(artifact: &crate::artifact::ParsedArtifact) -> Verd
                 {
                     return block(format!("RESERVED_TABLE: {schema}.{name}"));
                 }
+            }
+            if cte_names.contains(&name_lower) {
+                continue; // 非保留 CTE 名引用(保留别名已在上方拒掉)
             }
             if prefixes_hit(consts, &name_lower) || consts.reserved_names.contains(&name_lower) {
                 return block(format!("RESERVED_TABLE: {name}"));

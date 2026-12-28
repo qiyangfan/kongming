@@ -19,6 +19,7 @@ import { Input } from "@kongming/ui/input";
 import { Label } from "@kongming/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kongming/ui/select";
 import { displayUser } from "@kongming/api-client/display-user";
+import { useAuth } from "@kongming/api-client/auth-store";
 import {
   handleFeedback,
   involvedTables,
@@ -36,6 +37,7 @@ export function FeedbackDetailDialog({
   onClose: () => void;
   onHandled: () => void;
 }) {
+  const canManageRag = useAuth((s) => Boolean(s.user?.perm_codes.includes("system:rag:manage")));
   const [status, setStatus] = useState(item.feedback_status);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +105,7 @@ export function FeedbackDetailDialog({
 
             <section>
               <h3 className="mb-1 text-xs font-medium text-muted-foreground">涉及表</h3>
-              <InvolvedTablesSection tables={tables} />
+              <InvolvedTablesSection tables={tables} canManageRag={canManageRag} />
             </section>
 
             {canHandle && (
@@ -160,8 +162,10 @@ export function FeedbackDetailDialog({
 /** 涉及表区:定位中/SQL 解析失败/未定位到表/表徽章(有知识时可跳转编辑)。 */
 function InvolvedTablesSection({
   tables,
+  canManageRag,
 }: {
   tables: ReturnType<typeof useQuery<Awaited<ReturnType<typeof involvedTables>>>>;
+  canManageRag: boolean;
 }) {
   if (tables.isLoading) {
     return (
@@ -181,7 +185,7 @@ function InvolvedTablesSection({
       {tables.data?.tables.map((t) => (
         <span key={t.table_name} className="inline-flex items-center gap-1.5">
           <Badge variant="outline">{t.table_name}</Badge>
-          {t.has_knowledge && (
+          {canManageRag && t.has_knowledge && (
             <Button variant="link" size="xs" asChild>
               <Link to={`/rag?table=${encodeURIComponent(t.table_name)}`}>编辑知识</Link>
             </Button>

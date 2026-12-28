@@ -1,6 +1,7 @@
 """Agent 内网服务入口(ADR-002):NL2SQL、ReAct、向量化、表元数据润色与
 报告生成端点;所有端点由内部令牌保护。"""
 
+import hmac
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
@@ -89,7 +90,7 @@ async def require_internal_token(
     if request.url.path == "/healthz":  # 存活探针豁免
         return await call_next(request)
     token = request.headers.get("X-Internal-Token", "")
-    if not _settings.internal_token or token != _settings.internal_token:
+    if not _settings.internal_token or not hmac.compare_digest(token, _settings.internal_token):
         # middleware 中抛 HTTPException 会变 500,必须返回响应
         return JSONResponse(status_code=403, content={"detail": "internal channel closed"})
     return await call_next(request)
@@ -549,19 +550,26 @@ async def query_stream(req: QueryIn) -> StreamingResponse:
     """问答图流式端点:custom 通道=节点过程事件,updates 通道累积终态;
     result 终态与同步 /query 同构(共用 _build_query_out);LLM 故障同同步
     口径走 result(success=false);意外异常收敛 error 终态不裸 500。"""
+    return StreamingResponse(
+        in_owned_task(_query_request_frames(req), req.trace_id),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _query_request_frames(req: QueryIn) -> AsyncIterator[str]:
+    """在自有任务内完成附件预处理与问答图流,保证预处理阶段也可被中止。"""
     from kongming_agent.multimodal import AttachmentError
 
     try:
         req.question = await _combine_with_attachments(req)
     except AttachmentError as e:
-        # 预处理失败:单 result 终态帧收敛(与 LLM 故障同口径,不裸 500)
         fail = _build_query_out({"error": str(e), "success": False})
-        return StreamingResponse(_single_result_frames(fail), media_type="text/event-stream")
-    return StreamingResponse(
-        in_owned_task(_query_stream_frames(_initial_state(req), req.trace_id), req.trace_id),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        async for frame in _single_result_frames(fail):
+            yield frame
+        return
+    async for frame in _query_stream_frames(_initial_state(req), req.trace_id):
+        yield frame
 
 
 class AbortQueryIn(BaseModel):
@@ -608,33 +616,18 @@ async def query_react(req: QueryReactIn) -> QueryOut:
     return out
 
 
-async def _react_graph_frames(
-    req: QueryReactIn, final: dict[str, object], collector: list[dict[str, object]]
-) -> AsyncIterator[str]:
-    """驱动 ReAct 图产出过程帧;异常按类给出终态帧后结束。"""
-    try:
-        graph = get_react_graph()
-        # langgraph 成员签名自带库侧 Unknown,访问点豁免;chunk 守卫后收窄
-        async for mode, chunk in graph.astream(  # pyright: ignore[reportUnknownMemberType]
-            _initial_react_state(req),
-            stream_mode=["updates", "custom"],
-            config={"recursion_limit": react_recursion_limit()},
-        ):
-            frame = _consume_chunk(mode, chunk, final)
-            if frame is not None:
-                yield frame
-    except LlmError:
-        unavailable = _build_query_out({"llm_unavailable": True})
-        unavailable.usage_records = collector  # 异常终态也返回已收集的用量。
-        yield _sse_frame("result", unavailable.model_dump_json())
-    except GraphRecursionError:
-        # 图步数兜底(与同步同口径的结构化错误,不走泛异常)
-        capped = _build_query_out({"error": "工具调用步数超限,请缩小问题范围后重试"})
-        capped.usage_records = collector  # 异常终态同携带
-        yield _sse_frame("result", capped.model_dump_json())
-    except Exception:
-        log.exception("ReAct 流式执行异常 trace_id=%s", req.trace_id)
-        yield _sse_frame("error", _internal_error_frame())
+async def _react_graph_frames(req: QueryReactIn, final: dict[str, object]) -> AsyncIterator[str]:
+    """驱动 ReAct 图产出过程帧;异常交由外层统一构造唯一终态帧。"""
+    graph = get_react_graph()
+    # langgraph 成员签名自带库侧 Unknown,访问点豁免;chunk 守卫后收窄
+    async for mode, chunk in graph.astream(  # pyright: ignore[reportUnknownMemberType]
+        _initial_react_state(req),
+        stream_mode=["updates", "custom"],
+        config={"recursion_limit": react_recursion_limit()},
+    ):
+        frame = _consume_chunk(mode, chunk, final)
+        if frame is not None:
+            yield frame
 
 
 async def _react_stream_frames(
@@ -658,8 +651,23 @@ async def _react_stream_frames(
             yield _sse_frame("result", fail.model_dump_json())
             return
         final: dict[str, object] = {}
-        async for frame in _react_graph_frames(req, final, collector):
-            yield frame
+        try:
+            async for frame in _react_graph_frames(req, final):
+                yield frame
+        except LlmError:
+            unavailable = _build_query_out({"llm_unavailable": True})
+            unavailable.usage_records = collector
+            yield _sse_frame("result", unavailable.model_dump_json())
+            return
+        except GraphRecursionError:
+            capped = _build_query_out({"error": "工具调用步数超限,请缩小问题范围后重试"})
+            capped.usage_records = collector
+            yield _sse_frame("result", capped.model_dump_json())
+            return
+        except Exception:
+            log.exception("ReAct 流式执行异常 trace_id=%s", req.trace_id)
+            yield _sse_frame("error", _internal_error_frame())
+            return
         out = _build_query_out(final)
         out.usage_records = collector  # bot 渠道流式化的同步入账口径
         yield _sse_frame("result", out.model_dump_json())

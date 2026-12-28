@@ -18,6 +18,31 @@ _EMB_CACHE_PREFIX = "km:emb:v2:"  # v2=Qwen3.7 2560 维(换模型必须 bump+评
 _EMB_TTL_SEC = 24 * 3600
 
 
+def _apply_describe_payload(data: object, block: TableBlock) -> tuple[bool, TableBlock]:
+    """解析表润色回调 JSON,形状异常时降级返回原表块。"""
+    payload = cast("dict[str, object]", data) if isinstance(data, dict) else None
+    if payload is None or not payload.get("enriched"):
+        return False, block
+    raw_columns = payload.get("columns_comment")
+    if raw_columns is not None and not isinstance(raw_columns, dict):
+        log.warning("describe-table columns_comment 形状非法,降级纯结构")
+        return False, block
+    raw_queries = payload.get("sample_queries")
+    if raw_queries is not None and not isinstance(raw_queries, list):
+        log.warning("describe-table sample_queries 形状非法,降级纯结构")
+        return False, block
+    return True, TableBlock(
+        table_name=block.table_name,
+        table_comment=str(payload.get("table_comment") or block.table_comment),
+        columns_comment={
+            str(k): str(v) for k, v in cast("dict[str, object]", raw_columns or {}).items()
+        },
+        sample_queries=[str(s) for s in cast("list[object]", raw_queries or [])],
+        # 透传即清洗(库内值与消费值一致)
+        alias=clean_alias(str(payload.get("alias") or "")),
+    )
+
+
 class AgentRagClient:
     """EmbeddingPort/TableDescriberPort 实现:httpx 回调 + Redis emb 缓存(fail-open)。
 
@@ -89,14 +114,24 @@ class AgentRagClient:
         if resp.status_code != 200:
             raise EmbeddingError(f"embedding 服务拒绝(HTTP {resp.status_code})")
         try:
-            data = resp.json()
+            data_obj: object = cast("object", resp.json())
         except ValueError as e:  # 200 但非 JSON(网关回 HTML 等)——同降级语义
             raise EmbeddingError(f"embedding 响应非 JSON: {e}") from e
+        data = cast("dict[str, object]", data_obj) if isinstance(data_obj, dict) else None
+        raw_vectors = data.get("vectors") if data is not None else None
+        if not isinstance(raw_vectors, list):
+            raise EmbeddingError("embedding 响应形状非法")
+        raw_items = cast("list[object]", raw_vectors)
+        if not all(isinstance(v, list) for v in raw_items):
+            raise EmbeddingError("embedding 响应形状非法")
         # agent 契约:vectors 为 list[list[float]];非数值元素由下方 float 原样报错
-        vectors = cast("list[list[float]]", data.get("vectors") or [])
+        vectors = cast("list[list[float]]", raw_items)
         if len(vectors) != len(texts):
             raise EmbeddingError("embedding 返回数量与请求不符")
-        out = [[float(x) for x in v] for v in vectors]
+        try:
+            out = [[float(x) for x in v] for v in vectors]
+        except (TypeError, ValueError) as e:
+            raise EmbeddingError("embedding 响应含非数值向量") from e
         if any(len(v) != self._dim for v in out):
             # 供应商侧换模型/维度漂移:降级(而非落库时报维度错 500)
             raise EmbeddingError(
@@ -124,23 +159,11 @@ class AgentRagClient:
             log.warning("describe-table 被拒(HTTP %s)", resp.status_code)
             return False, block
         try:
-            data = resp.json()
+            data: object = cast("object", resp.json())
         except ValueError:
             log.warning("describe-table 响应非 JSON,降级纯结构")
             return False, block
-        if not data.get("enriched"):
-            return False, block
-        return True, TableBlock(
-            table_name=block.table_name,
-            table_comment=str(data.get("table_comment") or block.table_comment),
-            columns_comment={
-                str(k): str(v)
-                for k, v in cast("dict[str, object]", data.get("columns_comment") or {}).items()
-            },
-            sample_queries=[str(s) for s in cast("list[object]", data.get("sample_queries") or [])],
-            # 透传即清洗(库内值与消费值一致)
-            alias=clean_alias(str(data.get("alias") or "")),
-        )
+        return _apply_describe_payload(data, block)
 
     # ---- Redis emb 缓存(fail-open:异常按未命中/放弃写入处理) ----
 

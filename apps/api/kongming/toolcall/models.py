@@ -17,6 +17,7 @@ ToolStatus = Literal[
     "ERROR",
     "RATE_LIMITED",
     "PENDING_CONFIRM",
+    "EXECUTING",
     "CONFIRM_REJECTED",
     "CONFIRM_EXPIRED",
 ]

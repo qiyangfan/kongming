@@ -4,6 +4,7 @@
 managed 且无任何有效快照时,受保护操作一律拒绝(由运行时层接该判定)。
 """
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -56,6 +57,7 @@ class SnapshotService:
         self._enabled = enabled
         self._current: ControlSnapshot | None = None
         self._loaded = False
+        self._load_lock = asyncio.Lock()
 
     @property
     def enabled(self) -> bool:
@@ -64,12 +66,15 @@ class SnapshotService:
     async def _ensure_loaded(self) -> ControlSnapshot | None:
         if self._loaded:
             return self._current
-        self._loaded = True
-        try:
-            self._current = await self._store.load(service_id=self._service_id)
-        except Exception:
-            log.exception("last-known 快照读取失败")
-            self._current = None
+        async with self._load_lock:
+            if self._loaded:
+                return self._current
+            try:
+                self._current = await self._store.load(service_id=self._service_id)
+                self._loaded = True
+            except Exception:
+                log.exception("last-known 快照读取失败")
+                self._current = None
         return self._current
 
     async def current(self) -> ControlSnapshot | None:
@@ -142,10 +147,13 @@ class SnapshotService:
             return "rejected"
         if current is not None and snapshot.version == current.version:
             return await self._reconcile_identity(snapshot, success="not_modified")
+        # 先收敛身份缓存再发布快照:应用失败时不把未生效快照暴露为安全上下文
+        if not await self._apply_identity(snapshot):
+            return "unavailable"
         persisted = await self._persist(snapshot)
         if persisted != "updated":
             return persisted
-        return await self._reconcile_identity(snapshot, success="updated")
+        return "updated"
 
     async def _reconcile_identity(self, snapshot: ControlSnapshot, *, success: str) -> str:
         if not await self._apply_identity(snapshot):

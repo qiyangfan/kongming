@@ -84,7 +84,12 @@ export function McpFormDialog({
               </p>
             )}
             <DialogFooter>
-              <Button type="submit" disabled={pending}>
+              <Button
+                type="submit"
+                disabled={
+                  pending || !form.serverKey.trim() || !form.name.trim() || !form.endpoint.trim()
+                }
+              >
                 {pending && <Loader2 className="animate-spin" aria-hidden />}
                 保存并同步
               </Button>

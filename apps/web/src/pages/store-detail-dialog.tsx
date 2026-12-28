@@ -13,6 +13,7 @@ import {
 } from "@kongming/ui/dialog";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import type { StoreBotDetail } from "@kongming/api-client/store-api";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 import { Stars } from "./store-bot-card";
 
@@ -42,7 +43,7 @@ function BotDetailBody({ detail, askBusy, answer, onAsk }: BotDetailBodyProps) {
         <p className="text-xs text-muted-foreground">
           上架版本 v{detail.version_no}
           {detail.version_published_at
-            ? ` · ${new Date(detail.version_published_at).toLocaleString()} 上架`
+            ? ` · ${formatDateTime(detail.version_published_at)} 上架`
             : ""}
         </p>
       )}

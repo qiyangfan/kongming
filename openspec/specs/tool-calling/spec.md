@@ -217,7 +217,7 @@ ReAct 请求 SHALL 纯增可选 bot_system_prompt(Bot 定义的系统提示,025)
 
 ### Requirement: 写工具人工确认
 
-标记 require_confirm 的写工具被调用时,系统 SHALL NOT 立即执行:控制面落待确认记录(status=PENDING_CONFIRM,含工具名/参数摘要/幂等键/过期时间),响应 confirm_required;Agent 面 SHALL 把「待确认」作为工具观察喂回 LLM,LLM 据此产出说明性最终答案(正常终态,不算失败)。问答响应 SHALL 纯增携带待确认调用信息(确认标识/工具名/参数摘要),供前端渲染确认卡片。用户确认 SHALL 经专用端点提交(归属校验:仅本会话发起人可操作),确认后控制面按幂等键执行同一工具并落执行回执消息;用户拒绝或确认过期 SHALL 落审计且不执行。同一幂等键的重复确认 SHALL NOT 产生重复写。
+标记 require_confirm 的写工具被调用时,系统 SHALL NOT 立即执行:控制面落待确认记录(status=PENDING_CONFIRM,含工具名/参数摘要/幂等键/过期时间),响应 confirm_required;Agent 面 SHALL 把「待确认」作为工具观察喂回 LLM,LLM 据此产出说明性最终答案(正常终态,不算失败)。问答响应 SHALL 纯增携带待确认调用信息(确认标识/工具名/参数摘要),供前端渲染确认卡片。用户确认 SHALL 经专用端点提交(归属校验:仅本会话发起人可操作),确认后控制面 SHALL 在执行外部写操作前持久记录执行已开始,再按幂等键执行同一工具并落执行回执消息;用户拒绝或确认过期 SHALL 落审计且不执行。同一确认标识的重复确认 SHALL NOT 重复写。执行已开始但结果未确认时,系统 SHALL 拒绝自动重放并提示先核实外部操作。
 
 #### Scenario: 写工具挂起待确认
 
@@ -243,6 +243,13 @@ ReAct 请求 SHALL 纯增可选 bot_system_prompt(Bot 定义的系统提示,025)
 - GIVEN 用户已对某待确认调用确认并执行成功
 - WHEN 同一确认标识再次提交确认
 - THEN 返回首次执行结果,不产生重复写
+
+#### Scenario: 恢复时不重放结果未知的写操作
+
+- GIVEN 确认记录已持久标记为 EXECUTING,但进程在保存结果前退出
+- WHEN chat 或任务恢复再次提交同一确认
+- THEN 不再次执行写操作
+- AND 返回结果未确认,提示先核实外部操作
 
 ### Requirement: 工具调用流式契约
 

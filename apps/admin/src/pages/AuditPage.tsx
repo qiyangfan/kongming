@@ -10,7 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from "@kongming/ui/toggle-group";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import { operLogPage, sqlAuditPage } from "@kongming/api-client/audit-api";
 import { systemApi } from "@kongming/api-client/system-api";
-import { endExclusive } from "@kongming/api-client/date-utils";
+import { endExclusive, startInclusive } from "@kongming/api-client/date-utils";
 
 import { AuditDetailDialog, type AuditDetail } from "./audit-detail-dialog";
 import { AuditFiltersBar, type AuditFilters } from "./audit-filters";
@@ -71,7 +71,7 @@ export default function AuditPage() {
         size: PAGE_SIZE,
         ...(traceId ? { trace_id: traceId } : {}),
         ...(verdict ? { verdict: verdict as "PASS" | "BLOCKED" | "ERROR" } : {}),
-        ...(startDate ? { start_time: `${startDate}T00:00:00Z` } : {}),
+        ...(startDate ? { start_time: startInclusive(startDate) } : {}),
         ...(endDate ? { end_time: endExclusive(endDate) } : {}),
         ...(tenantId ? { tenant_id: tenantId } : {}),
       }),
@@ -89,7 +89,7 @@ export default function AuditPage() {
         page,
         size: PAGE_SIZE,
         ...(action ? { action } : {}),
-        ...(startDate ? { start_time: `${startDate}T00:00:00Z` } : {}),
+        ...(startDate ? { start_time: startInclusive(startDate) } : {}),
         ...(endDate ? { end_time: endExclusive(endDate) } : {}),
       }),
     enabled: section === "oper",

@@ -122,7 +122,9 @@ export default function ReportDetailPage() {
         onRefresh={() => refresh.mutate()}
         refreshPending={refresh.isPending}
         onDelete={() => remove.mutate()}
+        deletePending={remove.isPending}
         deleteError={remove.error}
+        onResetDelete={() => remove.reset()}
         onSaved={handleSaved}
         onError={setActionError}
       />

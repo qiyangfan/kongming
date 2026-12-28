@@ -1,4 +1,4 @@
-"""检查 rag_retrieve 收到非 JSON 响应时返回 None 并回退实时内省。"""
+"""检查控制面回调客户端的响应降级与路径构造。"""
 
 import httpx
 import pytest
@@ -92,3 +92,97 @@ async def test_rag_retrieve_user_id_payload_wiring(
     assert "user_id" not in captured[1]
     await client.rag_retrieve(tenant_key="t", datasource_key="default", question="q", user_id=None)
     assert "user_id" not in captured[2]
+
+
+async def test_attachment_content_substitutes_attachment_id_in_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """附件 ID 必须进入 API 路径，查询参数继续携带用户与租户。"""
+    client = ApiClient(Settings())
+    captured: list[tuple[str, dict[str, str]]] = []
+
+    async def fake_get(self: ApiClient, path: str, params: dict[str, str]) -> httpx.Response:
+        captured.append((path, params))
+        return httpx.Response(200, headers={"Content-Type": "image/jpeg"}, content=b"image bytes")
+
+    monkeypatch.setattr(ApiClient, "_get_once", fake_get)
+    attachment_id = "01913b2e-7f2a-7cc2-9a4e-1c50f3e0c9d1"
+
+    result = await client.attachment_content(
+        attachment_id, tenant_key="tenant-1", user_id="01913b2e-7f2a-7cc2-9a4e-1c50f3e0c9d2"
+    )
+
+    assert result == ("image/jpeg", b"image bytes")
+    assert captured == [
+        (
+            f"/internal/attachment/{attachment_id}/content",
+            {"tenant_key": "tenant-1", "user_id": "01913b2e-7f2a-7cc2-9a4e-1c50f3e0c9d2"},
+        )
+    ]
+
+
+async def test_graph_checkpoint_put_uses_put_and_reports_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """检查点写入走 PUT;非 200 返回 False 触发降级,不误走 POST 得 405。"""
+    client = ApiClient(Settings())
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def fake_put(self: ApiClient, path: str, payload: dict[str, object]) -> httpx.Response:
+        calls.append((path, dict(payload)))
+        return httpx.Response(200 if len(calls) == 1 else 405, json={"ok": True})
+
+    monkeypatch.setattr(ApiClient, "_put_once", fake_put)
+    kwargs: dict[str, object] = {
+        "tenant_key": "default",
+        "thread_id": "task:t:step:s",
+        "checkpoint_ns": "",
+        "kind": "checkpoint",
+        "checkpoint_id": "cp-1",
+        "task_id": "t",
+        "step_id": "s",
+        "payload_type": "msgpack",
+        "payload": b"abc",
+    }
+    assert await client.graph_checkpoint_put(**kwargs) is True  # type: ignore[arg-type]
+    assert await client.graph_checkpoint_put(**kwargs) is False  # type: ignore[arg-type]
+    assert calls[0][0] == "/internal/task/graph-checkpoint"
+
+
+async def test_task_step_suspended_conflict_keeps_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """409 状态冲突必须把后端 detail 带出,供编排区分「未落地」与幂等重挂。"""
+    client = ApiClient(Settings())
+
+    async def fake_post(self: ApiClient, path: str, payload: dict[str, object]) -> httpx.Response:
+        return httpx.Response(409, json={"detail": "步骤状态已变更,挂起未落地"})
+
+    monkeypatch.setattr(ApiClient, "_post_once", fake_post)
+    result = await client.task_step_suspended(
+        task_id="t",
+        tenant_key="default",
+        step_id="s",
+        epoch=1,
+        confirm_id="cf-1",
+        tool_name="create_system_announcement",
+        summary="发布公告",
+        thread_id="task:t:step:s",
+    )
+    assert result == {"status": "conflict", "detail": "步骤状态已变更,挂起未落地"}
+
+
+async def test_attachment_content_encodes_path_segment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """附件 ID 进入路径前做路径段编码,避免斜杠/问号改变请求路径。"""
+    client = ApiClient(Settings())
+    captured: list[str] = []
+
+    async def fake_get(self: ApiClient, path: str, params: dict[str, str]) -> httpx.Response:
+        captured.append(path)
+        return httpx.Response(200, headers={"Content-Type": "image/jpeg"}, content=b"x")
+
+    monkeypatch.setattr(ApiClient, "_get_once", fake_get)
+    await client.attachment_content("../a/b?x=1", tenant_key="t", user_id="u")
+    assert captured == ["/internal/attachment/..%2Fa%2Fb%3Fx%3D1/content"]

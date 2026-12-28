@@ -9,6 +9,7 @@ const SRC = fileURLToPath(new URL("..", import.meta.url));
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const RAW_CONTROL = /<(?:button|input|select|textarea)[\s/>]/g;
 const NATIVE_DIALOG = /window\.(?:confirm|alert)\s*\(/g;
+const LOCAL_DATE_FORMAT = /\.toLocale(?:String|DateString|TimeString)\s*\(/g;
 const EMOJI = /\p{Emoji_Presentation}/gu;
 
 function productionFiles(dir: string): string[] {
@@ -67,6 +68,10 @@ describe("管理台前端宪法", () => {
 
   it("禁用原生 confirm/alert", () => {
     expect(scan(files, NATIVE_DIALOG)).toEqual([]);
+  });
+
+  it("用户看到的时间统一走 api-client 日期格式函数", () => {
+    expect(scan(files, LOCAL_DATE_FORMAT)).toEqual([]);
   });
 
   it("不新增样式表(token 单源 index.css)", () => {

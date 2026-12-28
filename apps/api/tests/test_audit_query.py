@@ -132,18 +132,23 @@ def test_workload_engine_contract_versions_thresholds_and_sql_privacy() -> None:
 
 
 def test_workload_payload_limit_rejects_full_sample_batch() -> None:
-    from fastapi import HTTPException
-
-    from kongming.audit.router import WorkloadAnalysisIn, _workload_payload
+    from kongming.audit.ports import AuditRepo
+    from kongming.audit.workload import (
+        WorkloadAnalysisService,
+        WorkloadPayloadLimitExceeded,
+        WorkloadRequest,
+    )
 
     now = datetime.now(UTC)
-    request = WorkloadAnalysisIn(
+    request = WorkloadRequest(
+        tenant_id=None,
         datasource_key="default",
         start_time=now - timedelta(minutes=1),
         end_time=now,
+        threshold_ms=None,
         ranking="sum",
     )
-    rows = [
+    rows: list[dict[str, object]] = [
         {
             "id": "audit-row-1",
             "tenant_id": str(uuid.uuid4()),
@@ -151,10 +156,9 @@ def test_workload_payload_limit_rejects_full_sample_batch() -> None:
             "duration_ms": 1,
         }
     ]
-    with pytest.raises(HTTPException) as raised:
-        _workload_payload(request, rows)
-    assert raised.value.status_code == 413
-    assert raised.value.detail == "WORKLOAD_PAYLOAD_LIMIT_EXCEEDED"
+    service = WorkloadAnalysisService(cast(AuditRepo, object()))
+    with pytest.raises(WorkloadPayloadLimitExceeded, match="WORKLOAD_PAYLOAD_LIMIT_EXCEEDED"):
+        service._payload(request, rows)
 
 
 async def _mk_audit(
@@ -362,15 +366,18 @@ async def test_workload_index_matches_sample_query(session: AsyncSession) -> Non
 
 
 async def test_workload_payload_metadata_rejects_before_loading_sql() -> None:
-    from fastapi import HTTPException
+    from kongming.audit.ports import AuditRepo
+    from kongming.audit.workload import (
+        WorkloadAnalysisService,
+        WorkloadPayloadLimitExceeded,
+        WorkloadRequest,
+    )
 
-    from kongming.audit.router import WorkloadAnalysisIn, _workload_rows
+    class _Repo:
+        async def user_has_scope_all(self, *, user_id: str) -> bool:
+            return True
 
-    class _Result:
-        def mappings(self) -> "_Result":
-            return self
-
-        def all(self) -> list[dict[str, Any]]:
+        async def workload_sample_metadata(self, **_kwargs: object) -> list[dict[str, object]]:
             return [
                 {
                     "id": uuid.uuid4(),
@@ -380,75 +387,72 @@ async def test_workload_payload_metadata_rejects_before_loading_sql() -> None:
                 }
             ]
 
-    class _Session:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-
-        async def execute(self, statement: object, _params: object) -> "_Result":
-            self.queries.append(str(statement))
-            return _Result()
+        async def workload_samples(self, **_kwargs: object) -> list[dict[str, object]]:
+            raise AssertionError("超限后不能读取 SQL 原文")
 
     now = datetime.now(UTC)
-    request = WorkloadAnalysisIn(
+    request = WorkloadRequest(
+        tenant_id=None,
         datasource_key="default",
         start_time=now - timedelta(minutes=1),
         end_time=now,
+        threshold_ms=None,
         ranking="sum",
     )
-    session = _Session()
-    with pytest.raises(HTTPException) as raised:
-        await _workload_rows(cast(AsyncSession, session), request, True, None)
-    assert raised.value.status_code == 413
-    assert raised.value.detail == "WORKLOAD_PAYLOAD_LIMIT_EXCEEDED"
-    assert len(session.queries) == 1
-    assert "octet_length(to_json(sql_text)::text)" in session.queries[0]
+
+    class _Engine:
+        def workload(self, payload: dict[str, Any]) -> dict[str, Any]:
+            raise AssertionError("超限后不能调用分析器")
+
+    service = WorkloadAnalysisService(cast(AuditRepo, _Repo()))
+    with pytest.raises(WorkloadPayloadLimitExceeded, match="WORKLOAD_PAYLOAD_LIMIT_EXCEEDED"):
+        await service.analyze(actor_id="user-id", request=request, engine=_Engine())
 
 
 async def test_workload_rejects_sample_deleted_between_metadata_and_sql_read() -> None:
-    from fastapi import HTTPException
+    from kongming.audit.ports import AuditRepo
+    from kongming.audit.workload import (
+        WorkloadAnalysisService,
+        WorkloadRequest,
+        WorkloadSampleChanged,
+    )
 
-    from kongming.audit.router import WorkloadAnalysisIn, _workload_rows
+    selected_id = uuid.uuid4()
 
-    class _Result:
-        def __init__(self, rows: list[dict[str, Any]]) -> None:
-            self._rows = rows
+    class _Repo:
+        async def user_has_scope_all(self, *, user_id: str) -> bool:
+            return True
 
-        def mappings(self) -> "_Result":
-            return self
+        async def workload_sample_metadata(self, **_kwargs: object) -> list[dict[str, object]]:
+            return [
+                {
+                    "id": selected_id,
+                    "tenant_id": uuid.uuid4(),
+                    "duration_ms": 1,
+                    "sql_json_bytes": 10,
+                }
+            ]
 
-        def all(self) -> list[dict[str, Any]]:
-            return self._rows
-
-    class _Session:
-        def __init__(self, responses: list[list[dict[str, Any]]]) -> None:
-            self._responses = responses
-            self.calls = 0
-
-        async def execute(self, _statement: object, _params: object) -> _Result:
-            self.calls += 1
-            return _Result(self._responses.pop(0))
+        async def workload_samples(self, **_kwargs: object) -> list[dict[str, object]]:
+            return []
 
     now = datetime.now(UTC)
-    request = WorkloadAnalysisIn(
+    request = WorkloadRequest(
+        tenant_id=None,
         datasource_key="default",
         start_time=now - timedelta(minutes=1),
         end_time=now,
+        threshold_ms=None,
         ranking="sum",
     )
-    metadata = [
-        {
-            "id": uuid.uuid4(),
-            "tenant_id": uuid.uuid4(),
-            "duration_ms": 1,
-            "sql_json_bytes": 10,
-        }
-    ]
-    session = _Session([metadata, []])
-    with pytest.raises(HTTPException) as raised:
-        await _workload_rows(cast(AsyncSession, session), request, True, None)
-    assert raised.value.status_code == 409
-    assert raised.value.detail == "WORKLOAD_SAMPLE_CHANGED"
-    assert session.calls == 2
+
+    class _Engine:
+        def workload(self, payload: dict[str, Any]) -> dict[str, Any]:
+            raise AssertionError("样本变化后不能调用分析器")
+
+    service = WorkloadAnalysisService(cast(AuditRepo, _Repo()))
+    with pytest.raises(WorkloadSampleChanged, match="WORKLOAD_SAMPLE_CHANGED"):
+        await service.analyze(actor_id="user-id", request=request, engine=_Engine())
 
 
 async def test_workload_sql_json_size_matches_python_payload_encoding(

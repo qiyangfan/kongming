@@ -80,7 +80,9 @@ async def _assemble_material(message_id: str) -> tuple[str | None, str, str]:
         answer = str(row["summary"] or "")
         if not answer.strip():
             return None, "", ""  # 无答案文本(如再执行轮)不评分
-        evidence = await _assemble_evidence(s, body, tenant_id=tenant_id)
+        evidence = await _assemble_evidence(
+            s, body, tenant_id=tenant_id, datasource_key=str(row["datasource_key"] or "main")
+        )
         if not evidence.strip():
             return None, "", ""
         material = build_material(
@@ -100,7 +102,8 @@ async def _fetch_message(s: AsyncSession, message_id: str) -> RowMapping | None:
                 text(
                     "SELECT m.role, m.status, m.question, m.resolved_question,"
                     "       m.result_json, m.summary, m.trace_id,"
-                    "       se.tenant_id AS tenant_id, te.tenant_key AS tenant_key"
+                    "       se.tenant_id AS tenant_id, se.datasource_key AS datasource_key,"
+                    "       te.tenant_key AS tenant_key"
                     " FROM public.chat_message m"
                     " JOIN public.chat_session se ON se.id = m.session_id"
                     " LEFT JOIN public.sys_tenant te ON te.id = se.tenant_id"
@@ -124,7 +127,9 @@ def _parse_result(row: RowMapping, message_id: str) -> dict[str, object] | None:
     return cast("dict[str, object]", payload) if isinstance(payload, dict) else None
 
 
-async def _assemble_evidence(s: AsyncSession, body: dict[str, object], *, tenant_id: str) -> str:
+async def _assemble_evidence(
+    s: AsyncSession, body: dict[str, object], *, tenant_id: str, datasource_key: str
+) -> str:
     """按结果集优先、文档来源次之装配证据;两者皆不可用返回空串。"""
     from kongming.rag.documents_factory import build_document_repo
 
@@ -149,7 +154,9 @@ async def _assemble_evidence(s: AsyncSession, body: dict[str, object], *, tenant
         ]
         refs = [src["source_ref"] for src in typed_sources if src.get("source_ref")]
         contents = (
-            await build_document_repo(s).fetch_contents_by_refs(tenant_id=tenant_id, refs=refs)
+            await build_document_repo(s).fetch_contents_by_refs(
+                tenant_id=tenant_id, datasource_key=datasource_key, refs=refs
+            )
             if refs
             else {}
         )

@@ -1,19 +1,10 @@
 /* 报告详情页头:版本切换、编辑/刷新/导出/删除等操作按钮组。 */
 
+import { useState } from "react";
 import { Download, FileText, RefreshCw, Trash2 } from "lucide-react";
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@kongming/ui/alert-dialog";
 import { Button } from "@kongming/ui/button";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import { PageHeader } from "@kongming/ui/page-header";
 import { StatusBadge } from "@kongming/ui/status-badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kongming/ui/select";
@@ -23,6 +14,7 @@ import {
   REPORT_STATUS_META,
   type ReportDetailOut,
 } from "@kongming/api-client/report-api";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 import { EditReportDialog } from "./report-edit-dialog";
 
@@ -40,7 +32,7 @@ interface ReportHeaderActionsProps {
   editable: boolean;
   isLatest: boolean;
   refresh: { isPending: boolean; mutate: () => void };
-  remove: { mutate: () => void; error: Error | null };
+  remove: { mutate: () => void; error: Error | null; isPending: boolean; reset: () => void };
   onSaved: () => void;
   onError: (message: string) => void;
 }
@@ -79,35 +71,38 @@ function DeleteReportButton({
   remove,
 }: {
   detail: ReportDetailOut;
-  remove: { mutate: () => void; error: Error | null };
+  remove: { mutate: () => void; error: Error | null; isPending: boolean; reset: () => void };
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="text-destructive">
-          <Trash2 aria-hidden /> 删除
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除这份报告?</AlertDialogTitle>
-          <AlertDialogDescription>
-            「{detail.report.title}」将不再出现在列表,导出与刷新也被拒;此操作不可撤销。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {remove.error && (
-          <p className="text-xs text-destructive" role="alert">
-            {remove.error.message}
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>
-            删除
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-destructive"
+        onClick={() => {
+          remove.reset();
+          setOpen(true);
+        }}
+      >
+        <Trash2 aria-hidden /> 删除
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={(next) => {
+          if (remove.isPending) return;
+          if (!next) remove.reset();
+          setOpen(next);
+        }}
+        title="删除这份报告?"
+        description={`「${detail.report.title}」将不再出现在列表,导出与刷新也被拒;此操作不可撤销。`}
+        error={remove.error?.message}
+        pending={remove.isPending}
+        confirmText="删除"
+        cancelText="取消"
+        onConfirm={remove.mutate}
+      />
+    </>
   );
 }
 
@@ -167,7 +162,9 @@ interface ReportPageHeaderProps {
   onRefresh: () => void;
   refreshPending: boolean;
   onDelete: () => void;
+  deletePending: boolean;
   deleteError: Error | null;
+  onResetDelete: () => void;
   onSaved: () => void;
   onError: (message: string) => void;
 }
@@ -193,8 +190,8 @@ export function ReportPageHeader(props: ReportPageHeaderProps) {
             </span>
           )}
           <span className="text-xs text-muted-foreground">
-            版本 v{d.report.version} · 数据时点{" "}
-            {d.version_meta ? new Date(d.version_meta.data_time_point).toLocaleString() : "—"}
+            版本 v{props.viewVersion ?? d.report.version} · 数据时点{" "}
+            {d.version_meta ? formatDateTime(d.version_meta.data_time_point) : "—"}
           </span>
         </span>
       }
@@ -208,7 +205,12 @@ export function ReportPageHeader(props: ReportPageHeaderProps) {
           editable={props.editable}
           isLatest={props.isLatest}
           refresh={{ isPending: props.refreshPending, mutate: props.onRefresh }}
-          remove={{ mutate: props.onDelete, error: props.deleteError }}
+          remove={{
+            mutate: props.onDelete,
+            error: props.deleteError,
+            isPending: props.deletePending,
+            reset: props.onResetDelete,
+          }}
           onSaved={props.onSaved}
           onError={props.onError}
         />

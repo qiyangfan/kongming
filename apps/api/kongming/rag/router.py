@@ -719,13 +719,17 @@ async def delete_doc(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
     from kongming.rag.documents_factory import build_document_repo
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
-    ok = await build_document_repo(session).delete_document(doc_id=doc_id, tenant_id=tid)
+    await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
+    ok = await build_document_repo(session).delete_document(
+        doc_id=doc_id, tenant_id=tid, datasource_key=datasource_key
+    )
     if not ok:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
     await session.commit()
@@ -737,6 +741,7 @@ async def enrich_doc(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> DocEnrichOut:
     """既有文档实体覆盖式补抽(先清后抽;免重传文件)。
@@ -751,6 +756,7 @@ async def enrich_doc(
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
+    await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
     repo = build_document_repo(session)
     async with doc_entity_extractor_scope() as extractor:
         if extractor is None:
@@ -762,6 +768,7 @@ async def enrich_doc(
                 extractor,
                 tenant_id=tid,
                 doc_id=doc_id,
+                datasource_key=datasource_key,
                 strict=True,
             )
         except DocNotFound:
@@ -821,6 +828,7 @@ async def list_doc_chunks(
     user: CurrentUser,
     _: Annotated[None, Depends(require_perm("system:document:manage"))],
     session: Annotated[AsyncSession, Depends(get_session)],
+    datasource_key: str = DEFAULT_DATASOURCE_KEY,
     limit: Annotated[
         int, Query(ge=1, le=doc_paging.DOC_CHUNK_LIST_MAX_LIMIT)
     ] = doc_paging.DOC_CHUNK_LIST_MAX_LIMIT,
@@ -831,8 +839,13 @@ async def list_doc_chunks(
 
     svc = get_rag_service_dep(session)
     tid = await _doc_tenant(session, svc, user.user_id, x_tenant_id)
+    await _assert_doc_datasource(session, tenant_id=tid, datasource_key=datasource_key)
     rows = await build_document_repo(session).list_chunks(
-        doc_id=doc_id, tenant_id=tid, limit=limit + 1, offset=offset
+        doc_id=doc_id,
+        tenant_id=tid,
+        datasource_key=datasource_key,
+        limit=limit + 1,
+        offset=offset,
     )
     rows = doc_paging.trim_page(rows, limit, what="文档分块列表")
     return [

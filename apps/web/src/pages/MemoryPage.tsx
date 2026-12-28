@@ -10,6 +10,7 @@ import { ErrorAlert } from "@kongming/ui/error-alert";
 import { PageHeader } from "@kongming/ui/page-header";
 import { api } from "@kongming/api-client/api";
 import { listMyTeams } from "@kongming/api-client/team-api";
+import { useTenant } from "@kongming/api-client/tenant-store";
 
 import {
   type MemoryItem,
@@ -22,18 +23,20 @@ import { PrefsSection, TeamMemoryWrite } from "./memory-page-sections";
 
 export default function MemoryPage() {
   const qc = useQueryClient();
+  const tenant = useTenant((s) => s.current);
   const [editing, setEditing] = useState<MemoryItem | null>(null);
   const [editContent, setEditContent] = useState("");
   const [editCategory, setEditCategory] = useState("general");
   const [removing, setRemoving] = useState<MemoryItem | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   // 根据 team_id 显示团队名，复用已有团队清单查询。
-  const myTeams = useQuery({ queryKey: ["admin", "teams"], queryFn: listMyTeams });
+  const myTeams = useQuery({ queryKey: ["admin", "teams", tenant], queryFn: listMyTeams });
   const teamName = (id: string | null | undefined) =>
     id ? ((myTeams.data ?? []).find((t) => t.id === id)?.name ?? "团队") : null;
 
   const list = useQuery({
-    queryKey: ["memory"],
+    queryKey: ["memory", tenant],
     queryFn: () => api.get<{ items: MemoryItem[] }>("/memory"),
   });
 
@@ -45,27 +48,25 @@ export default function MemoryPage() {
       }),
     onSuccess: () => {
       setEditing(null);
-      setError(null);
-      void qc.invalidateQueries({ queryKey: ["memory"] });
+      setEditError(null);
+      void qc.invalidateQueries({ queryKey: ["memory", tenant] });
     },
-    onError: (err) => setError(err instanceof Error ? err.message : "保存失败"),
+    onError: (err) => setEditError(err instanceof Error ? err.message : "保存失败"),
   });
 
   const remove = useMutation({
     mutationFn: (id: string) => api.delete(`/memory/${id}`),
     onSuccess: () => {
       setRemoving(null);
-      setError(null);
-      void qc.invalidateQueries({ queryKey: ["memory"] });
+      void qc.invalidateQueries({ queryKey: ["memory", tenant] });
     },
-    onError: (err) => setError(err instanceof Error ? err.message : "删除失败"),
   });
 
   function openEdit(m: MemoryItem) {
     setEditing(m);
     setEditContent(m.content);
     setEditCategory(m.category);
-    setError(null);
+    setEditError(null);
   }
 
   return (
@@ -75,7 +76,14 @@ export default function MemoryPage() {
         title="我的记忆"
         description="孔明在对话中记住的偏好与事实;「隐式记忆」为系统自动沉淀,可编辑确认或删除。"
         actions={
-          <Button size="sm" variant="outline" onClick={() => void exportMemories(setError)}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setExportError(null);
+              void exportMemories(setExportError);
+            }}
+          >
             <Download className="size-3.5" aria-hidden />
             导出
           </Button>
@@ -88,6 +96,7 @@ export default function MemoryPage() {
       {/* 偏好自管理(本人当前租户;查看/编辑/单项清除/全部清空) */}
       <PrefsSection />
 
+      {exportError && <ErrorAlert text={exportError} />}
       {list.isError && <ErrorAlert />}
       {/* 外框仅宽屏保留,窄屏卡片形态与 DataView 口径一致 */}
       <div className="md:rounded-lg md:border md:border-border">
@@ -100,7 +109,14 @@ export default function MemoryPage() {
           columns={memoryColumns(teamName)}
           actions={[
             { label: "编辑", onSelect: openEdit },
-            { label: "删除", destructive: true, onSelect: setRemoving },
+            {
+              label: "删除",
+              destructive: true,
+              onSelect: (m) => {
+                remove.reset();
+                setRemoving(m);
+              },
+            },
           ]}
         />
       </div>
@@ -112,7 +128,7 @@ export default function MemoryPage() {
         setContent={setEditContent}
         category={editCategory}
         setCategory={setEditCategory}
-        error={error}
+        error={editError}
         pending={update.isPending}
         onSave={() =>
           editing &&
@@ -126,7 +142,12 @@ export default function MemoryPage() {
 
       <RemoveMemoryDialog
         removing={removing}
-        onClose={() => setRemoving(null)}
+        onClose={() => {
+          if (remove.isPending) return;
+          setRemoving(null);
+          remove.reset();
+        }}
+        error={remove.error instanceof Error ? remove.error.message : null}
         pending={remove.isPending}
         onConfirm={(id) => remove.mutate(id)}
       />

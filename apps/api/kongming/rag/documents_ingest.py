@@ -390,7 +390,11 @@ async def _embed_child_chunks(
         batch = child_texts[start : start + EMBED_BATCH_LIMIT]
         try:
             got = await embedder.embed(batch)
-            vectors.extend(got)
+            if len(got) != len(batch):
+                log.warning("文档 embedding 返回数量与请求不符,该批降级纯全文路")
+                vectors.extend([None] * len(batch))
+            else:
+                vectors.extend(got)
         except Exception:
             log.warning("文档 embedding 批次失败(该批降级纯全文路)", exc_info=True)
             vectors.extend([None] * len(batch))
@@ -644,13 +648,16 @@ async def enrich_document(
     *,
     tenant_id: str,
     doc_id: str,
+    datasource_key: str | None = None,
     strict: bool = False,
 ) -> int:
     """既有文档实体覆盖式补抽(先清后抽);文档不存在抛 DocNotFound。
 
     数据源取自文档行(与上传同源);抽取失败降级返回 0(可观测留痕),
     strict=True 时异常上抛(后台作业重试)。"""
-    data = await repo.fetch_doc_for_enrich(tenant_id=tenant_id, doc_id=doc_id)
+    data = await repo.fetch_doc_for_enrich(
+        tenant_id=tenant_id, doc_id=doc_id, datasource_key=datasource_key
+    )
     if data is None:
         raise DocNotFound(doc_id)
     doc = data["doc"]

@@ -113,9 +113,15 @@ class SqlCommandReceiptStore:
         if row is None or row["status"] == "EXECUTING":
             return None
         result = _jsonb_value(row["result"])
+        payload = cast("dict[str, object]", result) if isinstance(result, dict) else {}
+        stored_result = payload.get("result")
+        stored_error = payload.get("error")
         return CommandOutcome(
             status=row["status"],
-            result=cast("dict[str, object]", result or {}),
+            result=cast("dict[str, object]", stored_result)
+            if isinstance(stored_result, dict)
+            else {},
+            error=str(stored_error) if stored_error is not None else "",
         )
 
     async def begin(

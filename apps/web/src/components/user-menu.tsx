@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@kongming/ui/dropdown-menu";
 import { useAuth } from "@kongming/api-client/auth-store";
+import { hasPerm } from "@kongming/api-client/nav";
 import { roleLabel } from "@kongming/api-client/role-labels";
 import { useTheme } from "@kongming/api-client/theme-store";
 
@@ -48,14 +49,16 @@ export function UserMenu() {
           {theme === "dark" ? <Sun aria-hidden /> : <Moon aria-hidden />}
           {theme === "dark" ? "切换为亮色" : "切换为暗色"}
         </DropdownMenuItem>
-        <DropdownMenuItem
-          onSelect={() => {
-            void navigate("/memory");
-          }}
-        >
-          <Brain aria-hidden />
-          我的记忆
-        </DropdownMenuItem>
+        {hasPerm(user, "chat:execute") && (
+          <DropdownMenuItem
+            onSelect={() => {
+              void navigate("/memory");
+            }}
+          >
+            <Brain aria-hidden />
+            我的记忆
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem variant="destructive" onSelect={() => void logout()}>
           <LogOut aria-hidden />
           退出登录

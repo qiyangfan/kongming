@@ -6,9 +6,11 @@ SAG 对照借鉴的单库化形态:实体=轻量词法索引(非语义载体),�
 出口纪律与精排级同源:https 端点、私网/本机需显式豁免、不采环境代理。
 """
 
+import ipaddress
 import json
 import logging
 import re
+import socket
 import time
 import unicodedata
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -401,7 +403,7 @@ class DocEntityExtractor:
         if not question:
             return []
         started = time.monotonic()
-        status = "SUCCESS"
+        status = "ERROR"
         tokens = (0, 0, 0)
         try:
             raw, tokens = await self._chat(
@@ -419,29 +421,46 @@ class DocEntityExtractor:
                 if name and name not in seen:
                     seen.add(name)
                     out.append(name)
+            status = "SUCCESS"
             return out[:max_entities]
-        except EntityExtractError:
-            status = "ERROR"
-            raise
         finally:
             await self._record_usage(int((time.monotonic() - started) * 1000), status, tokens)
 
 
+def _is_private_ip(value: str) -> bool:
+    """IP 是否落在私网、本机、链路本地或未指定范围。"""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+    )
+
+
 def _is_private_host(hostname: str) -> bool:
-    """私网/本机主机判定(实体 LLM 端点缺省拒绝,显式豁免才放行)。"""
+    """私网/本机主机判定(实体 LLM 端点缺省拒绝,显式豁免才放行)。
+
+    域名先解析全部地址,任一解析结果落在内网即拒绝,避免域名指向内网绕过。"""
     host = hostname.lower().strip(".")
-    if host in ("localhost", "::1") or host.endswith(".local"):
+    if not host:
         return True
-    parts = host.split(".")
-    if len(parts) == 4 and all(p.isdigit() for p in parts):
-        o = [int(p) for p in parts]
-        if o[0] in (10, 127) or (o[0] == 192 and o[1] == 168):
-            return True
-        if o[0] == 172 and 16 <= o[1] <= 31:
-            return True
-        if o[0] == 169 and o[1] == 254:
-            return True
-    return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    if _is_private_ip(host):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    return any(_is_private_ip(str(info[4][0])) for info in infos if info[4])
 
 
 @asynccontextmanager

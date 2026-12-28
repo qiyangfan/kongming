@@ -287,6 +287,9 @@ class TaskOrchestrator:
         )
         if rep is None:
             return await self._finish("FAILED", "图内挂起上账被拒(链路异常)")
+        if str(rep.get("status") or "") == "conflict":
+            detail = str(rep.get("detail") or "") or "任务或步骤状态已变更,挂起未落地"
+            return await self._finish("FAILED", f"图内挂起上账被拒: {detail}")
         return {"final_status": "AWAITING_APPROVAL"}
 
     def _record_step(

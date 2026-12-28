@@ -57,8 +57,7 @@ def _apply_definition_override(
     if override is None:
         return run_row
     sp = override.get("system_prompt")
-    if isinstance(sp, str) and sp:
-        run_row["system_prompt"] = sp
+    run_row["system_prompt"] = sp if isinstance(sp, str) else ""
     tools_override = override.get("tools")
     if isinstance(tools_override, list):
         run_row["tools"] = [str(t) for t in cast("list[object]", tools_override)]

@@ -11,7 +11,7 @@
 import json
 import time
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from kongming.connector.models import (
     ConnectorDecl,
@@ -315,6 +315,12 @@ class ConnectorService:
         if used_secret is None and use_saved_secret_for:
             target = await self._repo.get_call_target(tenant_id=tenant_id, key=use_saved_secret_for)
             if target is not None:
+                raw_hosts = cast("object", target.get("allowed_hosts"))
+                host_list = cast("list[object]", raw_hosts) if isinstance(raw_hosts, list) else []
+                saved_hosts = {str(host).lower() for host in host_list}
+                requested_hosts = {host.lower() for host in decl.allowed_hosts}
+                if not requested_hosts or not requested_hosts.issubset(saved_hosts):
+                    raise ConnectorValidationError("存量凭证只能用于已保存连接器的允许主机")
                 used_secret = target.get("auth_secret_plain")
                 row_fields["auth_type"] = str(target["auth_type"])
         validate_declaration(decl, has_secret=bool(used_secret), timeout_max_ms=self._timeout_max)

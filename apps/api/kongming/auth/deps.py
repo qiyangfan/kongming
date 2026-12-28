@@ -16,22 +16,36 @@ from kongming.auth.models import AuthenticatedUser, RbacUser
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["CurrentUser", "Service", "current_user", "require_perm"]
+__all__ = ["AdminUser", "CurrentUser", "Service", "current_user", "require_perm"]
 
 
-async def current_user(request: Request) -> AuthenticatedUser:
-    """Bearer access token → 具名身份依赖。缺失/无效一律 401(不泄露差异)。"""
+def _verify_access(request: Request) -> dict[str, object]:
+    """校验 Bearer access token 并返回 claims;缺失或不合法统一返回 401。"""
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="unauthorized")
     try:
-        claims = tokens.verify(auth.removeprefix("Bearer "))
+        return tokens.verify(auth.removeprefix("Bearer "))
     except pyjwt.PyJWTError as e:
         raise HTTPException(status_code=401, detail="unauthorized") from e
+
+
+async def current_user(request: Request) -> AuthenticatedUser:
+    """Bearer access token → 具名身份依赖。缺失/无效一律 401(不泄露差异)。"""
+    claims = _verify_access(request)
+    return AuthenticatedUser(user_id=str(claims["sub"]))
+
+
+async def admin_user(request: Request) -> AuthenticatedUser:
+    """管理台认证面专属依赖:用户端登录签发的 access token 不得进入管理台会话接口。"""
+    claims = _verify_access(request)
+    if claims.get("surf") != "admin":
+        raise HTTPException(status_code=401, detail="unauthorized")
     return AuthenticatedUser(user_id=str(claims["sub"]))
 
 
 CurrentUser = Annotated[AuthenticatedUser, Depends(current_user)]
+AdminUser = Annotated[AuthenticatedUser, Depends(admin_user)]
 
 
 def require_perm(perm_code: str):  # type: ignore[no-untyped-def]

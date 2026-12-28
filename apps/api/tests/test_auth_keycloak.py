@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.models import NormalizedProfile, ProviderExchangeFailed
+from kongming.auth.oidc_state import state_cookie_name
 from kongming.auth.providers.keycloak import KeycloakProvider
 from kongming.auth.router import REFRESH_COOKIE
 from kongming.auth.seed import seed_all
@@ -321,9 +322,11 @@ async def test_auth_cookies_cover_spa_api_prefix(
     await seed_all(session, get_settings())
     fake_keycloak(PROFILE)
     start = await client.get("/auth/keycloak/start")
-    state_path = _cookie_path(start.headers.get_list("set-cookie"), "km_oidc_state")
-    assert state_path is not None and _path_covers(state_path, "/api/auth/keycloak/callback")
     state = parse_qs(urlparse(cast("str", start.json()["authorize_url"])).query)["state"][0]
+    state_path = _cookie_path(
+        start.headers.get_list("set-cookie"), state_cookie_name("km_oidc_state", state)
+    )
+    assert state_path is not None and _path_covers(state_path, "/api/auth/keycloak/callback")
 
     done = await _callback(client, state)
     assert done.status_code == 200
@@ -473,7 +476,7 @@ async def test_callback_rejects_mismatched_state_cookie(
     assert (await _callback(client, "forged-state")).status_code == 401
     # 错误回调不消费服务端 state,原 state 仍可完成一次合法登录
     assert (await _callback(client, state)).status_code == 200
-    assert "km_oidc_state" not in client.cookies  # 成功后即刻清除
+    assert state_cookie_name("km_oidc_state", state) not in client.cookies  # 成功后即刻清除
 
 
 async def test_callback_rejects_non_ascii_state_without_crash(
@@ -498,13 +501,60 @@ async def test_concurrent_tab_logins_keep_multiple_states(
     fake_keycloak(PROFILE)
     first = await _start(client)
     second = await _start(client)
-    raw = client.cookies.get("km_oidc_state")
-    assert raw is not None
-    assert set(raw.split(".")) == {first, second}
+    assert state_cookie_name("km_oidc_state", first) in client.cookies
+    assert state_cookie_name("km_oidc_state", second) in client.cookies
     assert (await _callback(client, first)).status_code == 200
-    assert client.cookies.get("km_oidc_state") == second
+    assert state_cookie_name("km_oidc_state", first) not in client.cookies
+    assert state_cookie_name("km_oidc_state", second) in client.cookies
     assert (await _callback(client, second)).status_code == 200
-    assert "km_oidc_state" not in client.cookies
+    assert state_cookie_name("km_oidc_state", second) not in client.cookies
+
+
+async def test_overlapping_callbacks_do_not_erase_a_new_login(
+    client: AsyncClient,
+    session: AsyncSession,
+    fake_keycloak: Callable[[NormalizedProfile], None],
+) -> None:
+    """并发回调响应乱序时,较旧响应不得清掉后来发起的登录 state。"""
+    from kongming.main import app
+
+    await seed_all(session, get_settings())
+    fake_keycloak(PROFILE)
+    first, second, pending = [await _start(client) for _ in range(3)]
+    cookie_snapshot = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
+
+    async with (
+        AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as callback_a,
+        AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as callback_b,
+        AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as browser,
+    ):
+        callback_a_response = await callback_a.post(
+            "/auth/keycloak/callback",
+            headers={"Cookie": cookie_snapshot},
+            json={"code": "c0de", "state": first},
+        )
+        callback_b_response = await callback_b.post(
+            "/auth/keycloak/callback",
+            headers={"Cookie": cookie_snapshot},
+            json={"code": "c0de", "state": second},
+        )
+        assert callback_a_response.status_code == callback_b_response.status_code == 200
+
+        browser.cookies.update(client.cookies)
+        browser.cookies.update(callback_a_response.cookies)
+        new_login = await browser.get("/auth/keycloak/start")
+        authorize_url = cast("str", new_login.json()["authorize_url"])
+        new_state = parse_qs(urlparse(authorize_url).query)["state"][0]
+        browser.cookies.update(callback_b_response.cookies)
+
+        completed = await browser.post(
+            "/auth/keycloak/callback", json={"code": "c0de", "state": new_state}
+        )
+        assert completed.status_code == 200
+        completed_pending = await browser.post(
+            "/auth/keycloak/callback", json={"code": "c0de", "state": pending}
+        )
+        assert completed_pending.status_code == 200
 
 
 async def test_state_cookie_caps_concurrent_states(
@@ -524,6 +574,10 @@ async def test_state_cookie_caps_concurrent_states(
     raw = client.cookies.get("km_oidc_state")
     assert raw is not None
     assert raw.split(".") == states[2:]
+    assert all(
+        state_cookie_name("km_oidc_state", state) not in client.cookies for state in states[:2]
+    )
+    assert all(state_cookie_name("km_oidc_state", state) in client.cookies for state in states[2:])
     assert (await _callback(client, states[0])).status_code == 401
     assert (await _callback(client, states[-1])).status_code == 200
 

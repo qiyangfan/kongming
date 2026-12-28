@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Literal, cast
+from urllib.parse import quote
 
 import httpx
 
@@ -208,6 +209,9 @@ class _ApiBase:
     async def _post_once(self, path: str, payload: dict[str, object]) -> httpx.Response:
         return await self._http().post(path, json=payload)
 
+    async def _put_once(self, path: str, payload: dict[str, object]) -> httpx.Response:
+        return await self._http().put(path, json=payload)
+
     async def _send_post(
         self,
         path: str,
@@ -221,6 +225,21 @@ class _ApiBase:
         None 并按 label 记日志(各回调的降级契约由此单点承载)。"""
         try:
             return await (self._post_once(path, payload) if once else self._post(path, payload))
+        except catch as e:
+            log.warning("%s 回调异常: %s", label, e)
+            return None
+
+    async def _send_put(
+        self,
+        path: str,
+        payload: dict[str, object],
+        *,
+        label: str,
+        catch: type[BaseException] = httpx.HTTPError,
+    ) -> httpx.Response | None:
+        """检查点写入 PUT(单次语义,失败返回 None 由适配器降级)。"""
+        try:
+            return await self._put_once(path, payload)
         except catch as e:
             log.warning("%s 回调异常: %s", label, e)
             return None
@@ -278,7 +297,7 @@ class _CheckpointApi(_ApiBase):
         部分写入重复会造成恢复期重复观察,单次语义最诚实。"""
         import base64 as _b64
 
-        resp = await self._send_post(
+        resp = await self._send_put(
             INT_TASK_GRAPH_CHECKPOINT,
             {
                 "tenant_key": tenant_key,
@@ -291,7 +310,6 @@ class _CheckpointApi(_ApiBase):
                 "payload_type": payload_type,
                 "payload_b64": _b64.b64encode(payload).decode("ascii"),
             },
-            once=True,
             label="检查点写入",
         )
         return resp is not None and resp.status_code == 200
@@ -831,7 +849,9 @@ class ApiClient(_CheckpointApi):
         if resp is None:
             return None
         if resp.status_code == 409:
-            return {"status": "conflict"}
+            data = _json_of(resp)
+            detail = str(data.get("detail") or "") if isinstance(data, dict) else ""
+            return {"status": "conflict", "detail": detail}
         if resp.status_code != 200:
             return None
         data = _json_of(resp)
@@ -880,7 +900,7 @@ class ApiClient(_CheckpointApi):
         404/异常 → None(由调用方 fail-closed 文案化)。同 _post 的
         连接层分层重试口径(读超时=已送达,不重发)。"""
         resp = await self._send_get(
-            INT_ATTACHMENT_CONTENT,
+            INT_ATTACHMENT_CONTENT.format(att_id=quote(att_id, safe="")),
             params={"tenant_key": tenant_key, "user_id": user_id},
             label="附件取用",
         )

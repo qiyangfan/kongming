@@ -100,7 +100,12 @@ class AuthService:
         jti = uuid7().hex
         if new_session and abs_exp is None and self._absolute_ttl is not None:
             abs_exp = int(time.time()) + self._absolute_ttl
-        access = tokens.issue(user.id, "access", ttl_sec=self._access_ttl)
+        access = tokens.issue(
+            user.id,
+            "access",
+            extra={"surf": self._surface},
+            ttl_sec=self._access_ttl,
+        )
         refresh = tokens.issue(
             user.id,
             "refresh",

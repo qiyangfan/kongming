@@ -304,3 +304,14 @@ def test_reserved_names_cover_platform_output_tables() -> None:
     assert "judge_" in RESERVED_TABLE_PREFIXES
     for name in ("report", "report_section", "report_version"):
         assert name in RESERVED_TABLE_NAMES
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH query_history AS (SELECT 1) SELECT * FROM rag.query_history",
+        "WITH t AS (SELECT 1) SELECT * FROM rag.table_descriptions",
+    ],
+)
+def test_reserved_schema_not_bypassed_by_cte(sql: str) -> None:
+    assert not GuardArtifact.parse(sql).check_reserved_tables().passed

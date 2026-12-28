@@ -9,7 +9,7 @@ import { Button } from "@kongming/ui/button";
 import { ChatBubble } from "@/components/chat-bubble";
 import { Textarea } from "@kongming/ui/textarea";
 import type { components } from "@kongming/api-client/api-types.gen";
-import { humanizeErrorText } from "@kongming/api-client/api";
+import { humanizeErrorText, publicPost } from "@kongming/api-client/api";
 
 type BotChatReply = components["schemas"]["BotChatOut"];
 
@@ -26,31 +26,18 @@ export default function BotPublicPage() {
     setAsking(true);
     setError(null);
     try {
-      const resp = await fetch(`/api/bot/${botKey}/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q }),
+      const data = await publicPost<BotChatReply>(`/bot/${encodeURIComponent(botKey ?? "")}/chat`, {
+        question: q,
       });
-      if (resp.status === 404) {
-        setError("该助手不存在或未公开。");
-        return;
-      }
-      if (!resp.ok) {
-        // 页面自有 fetch(不经 lib/api):解析 detail 后交单源转译(错误码/HTTP 状态 → 中文)
-        let detail: string | null = null;
-        try {
-          const body = (await resp.json()) as { detail?: unknown };
-          if (typeof body.detail === "string") detail = body.detail;
-        } catch {
-          /* 非 JSON 响应,走状态码兜底 */
-        }
-        throw new Error(detail ?? `HTTP ${resp.status}`);
-      }
-      const data = (await resp.json()) as BotChatReply;
       setRounds((prev) => [...prev, { q, a: data.summary || data.error || "无答复" }]);
       setDraft("");
     } catch (e) {
-      setError(humanizeErrorText(e instanceof Error ? e.message : null));
+      const status = (e as Error & { status?: number }).status;
+      if (status === 404) {
+        setError("该助手不存在或未公开。");
+      } else {
+        setError(humanizeErrorText(e instanceof Error ? e.message : null));
+      }
     } finally {
       setAsking(false);
     }
@@ -85,7 +72,7 @@ export default function BotPublicPage() {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void ask();
             }

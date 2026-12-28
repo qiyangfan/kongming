@@ -21,6 +21,7 @@ export function ConfirmDialog({
   error,
   pending = false,
   confirmText = "确认删除",
+  pendingText = "处理中…",
   cancelText = "再想想",
   onConfirm,
 }: {
@@ -30,9 +31,11 @@ export function ConfirmDialog({
   title: React.ReactNode;
   description?: React.ReactNode;
   /** 删除请求失败时的错误文案，空串不显示。 */
-  error?: string;
+  error?: string | undefined;
   pending?: boolean;
   confirmText?: string;
+  /** 请求在途时按钮展示的文案(如审批场景用「处理中…」)。 */
+  pendingText?: string;
   cancelText?: string;
   onConfirm: () => void;
 }) {
@@ -64,7 +67,7 @@ export function ConfirmDialog({
             onClick={onConfirm}
           >
             {pending ? <Loader2 className="animate-spin" aria-hidden /> : null}
-            {pending ? "删除中…" : confirmText}
+            {pending ? pendingText : confirmText}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -173,17 +173,25 @@ class SqlToolCallRepo:
         *,
         clear_reason: bool = False,
         args_digest: str | None = None,
+        error_reason: str | None = None,
     ) -> None:
-        """更新工具审计状态。确认成功后清除错误原因和原始参数，避免留下确认提示或凭证；传入摘要时同步更新参数摘要。"""
+        """更新工具审计状态；可清除原因、写入不确定执行说明或同步参数摘要。"""
         await self._s.execute(
             text(
                 "UPDATE public.sys_tool_audit SET status = :st,"
-                " error_reason = CASE WHEN :clr THEN NULL ELSE error_reason END,"
+                " error_reason = COALESCE(:er,"
+                " CASE WHEN :clr THEN NULL ELSE error_reason END),"
                 " args_json = NULL,"
                 " args_digest = COALESCE(:dg, args_digest)"
                 " WHERE id = :i"
             ),
-            {"st": status, "clr": clear_reason, "i": confirm_id, "dg": args_digest},
+            {
+                "st": status,
+                "clr": clear_reason,
+                "i": confirm_id,
+                "dg": args_digest,
+                "er": error_reason,
+            },
         )
 
     async def find_announcement(self, *, tenant_id: str, idempotency_key: str) -> str | None:

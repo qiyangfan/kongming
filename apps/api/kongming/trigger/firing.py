@@ -181,12 +181,6 @@ class FiringCore:
             now=now(),
             backoff_sec=self._retry_backoff_sec,
         )
-        if retry_at is None:
-            # 链终态(成功/耗尽/未配重试):出站通知恰一次(max_retries=0 时
-            # 即既有行为——执行落定即通知)
-            notify_err = await self._notify(row, status=status, error=error, inputs=inputs)
-            if notify_err:
-                error = (error + ";" if error else "") + f"通知失败: {notify_err}"
         chain_root = await self._land_run(
             row,
             status=status,
@@ -198,6 +192,12 @@ class FiringCore:
         )
         if chain_root is None:
             return
+        if retry_at is None:
+            # 已先落定/校验 PENDING 守卫,确认链仍有效后才发终态通知,
+            # 避免已取消的挂起重试补记后仍向外发通知。
+            notify_err = await self._notify(row, status=status, error=error, inputs=inputs)
+            if notify_err:
+                log.warning("触发终态通知失败 trigger_id=%s: %s", row.get("id"), notify_err)
         if retry_at is not None:
             # 链未终态:追加挂起重试行(独立 run 行,attempt 递增并关联首跑)
             await self._repo.insert_run(

@@ -340,24 +340,7 @@ class DocumentImportRepo:
         退出后,行会一直停在 RUNNING 直到下次重启,并占住同名活动作业唯一索引)。
         调用方传入进程内仍在处理的作业 id 排除,避免误杀长时间 embedding 的正常作业。
         """
-        rows = (
-            (
-                await self._s.execute(
-                    text(
-                        f"SELECT id FROM rag.document_import_jobs"  # noqa: S608  # '{QUEUED}' 等为模块级状态常量
-                        f" WHERE status='{RUNNING}'"
-                        "   AND updated_at < now() - (:m * interval '1 minute')"
-                    ),
-                    {"m": stale_minutes},
-                )
-            )
-            .scalars()
-            .all()
-        )
-        live = {str(job_id) for job_id in live_ids}
-        targets = [row for row in rows if str(row) not in live]
-        if not targets:
-            return []
+        live = [str(job_id) for job_id in live_ids]
         reclaimed = (
             (
                 await self._s.execute(
@@ -366,10 +349,12 @@ class DocumentImportRepo:
                         f" SET status='{FAILED}', error_code='INTERRUPTED',"
                         "     error_message='长时间无进展,已回收,可重试',"
                         "     finished_at=now(), updated_at=now()"
-                        f" WHERE status='{RUNNING}' AND id = ANY(:ids)"
+                        f" WHERE status='{RUNNING}'"
+                        "   AND updated_at < now() - (:m * interval '1 minute')"
+                        "   AND NOT (id = ANY(CAST(:live AS uuid[])))"
                         " RETURNING id"
                     ),
-                    {"ids": targets},
+                    {"m": stale_minutes, "live": live},
                 )
             )
             .scalars()

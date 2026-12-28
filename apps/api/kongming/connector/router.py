@@ -10,7 +10,7 @@ import logging
 import uuid
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,9 +23,6 @@ from kongming.connector.adapters import (
 )
 from kongming.connector.models import (
     ConnectorDecl,
-    ConnectorExists,
-    ConnectorNotFound,
-    ConnectorValidationError,
     ParamDecl,
 )
 from kongming.connector.ports import ConnectorCaller
@@ -236,17 +233,12 @@ async def create_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        row = await svc.create(
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            decl=_decl(body),
-            secret=_secret_of(body),
-        )
-    except ConnectorExists:
-        raise HTTPException(status_code=409, detail="CONNECTOR_KEY_EXISTS") from None
-    except ConnectorValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    row = await svc.create(
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        decl=_decl(body),
+        secret=_secret_of(body),
+    )
     return _row_out(row)
 
 
@@ -261,10 +253,7 @@ async def get_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        row = await svc.get(connector_id=connector_id, tenant_id=tenant_id)
-    except ConnectorNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None  # 跨租户同形
+    row = await svc.get(connector_id=connector_id, tenant_id=tenant_id)
     return _row_out(row)
 
 
@@ -280,18 +269,13 @@ async def update_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> ConnectorOut:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        row = await svc.update(
-            connector_id=connector_id,
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            decl=_decl(body),
-            secret=_secret_of(body),
-        )
-    except ConnectorNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-    except ConnectorValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    row = await svc.update(
+        connector_id=connector_id,
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        decl=_decl(body),
+        secret=_secret_of(body),
+    )
     return _row_out(row)
 
 
@@ -304,10 +288,7 @@ async def delete_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.delete(connector_id=connector_id, tenant_id=tenant_id, user_id=user.user_id)
-    except ConnectorNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.delete(connector_id=connector_id, tenant_id=tenant_id, user_id=user.user_id)
 
 
 @router.post(
@@ -321,15 +302,12 @@ async def enable_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(
-            connector_id=connector_id,
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            enabled=True,
-        )
-    except ConnectorNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(
+        connector_id=connector_id,
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        enabled=True,
+    )
 
 
 @router.post(
@@ -343,15 +321,12 @@ async def disable_connector(
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> None:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        await svc.set_enabled(
-            connector_id=connector_id,
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            enabled=False,
-        )
-    except ConnectorNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(
+        connector_id=connector_id,
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        enabled=False,
+    )
 
 
 @router.post("/test-call", response_model=TestCallOut, dependencies=[Depends(require_perm(MANAGE))])
@@ -364,15 +339,12 @@ async def test_call_connector(
 ) -> TestCallOut:
     """测试调用(按当前表单声明真实出站一次;显式确认在 UI 层;落工具审计)。"""
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
-    try:
-        out = await svc.test_call(
-            tenant_id=tenant_id,
-            user_id=user.user_id,
-            decl=_decl(body),
-            secret=_secret_of(body),
-            args=body.args,
-            use_saved_secret_for=body.key if body.use_saved_secret else None,
-        )
-    except ConnectorValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    out = await svc.test_call(
+        tenant_id=tenant_id,
+        user_id=user.user_id,
+        decl=_decl(body),
+        secret=_secret_of(body),
+        args=body.args,
+        use_saved_secret_for=body.key if body.use_saved_secret else None,
+    )
     return TestCallOut(**out)

@@ -3,14 +3,13 @@
 import { NavLink, Navigate } from "react-router";
 
 import { useMediaQuery } from "@kongming/api-client/use-media-query";
-import { ADMIN_NAV } from "@kongming/api-client/admin-nav";
+import { visibleAdminNav } from "@kongming/api-client/admin-nav";
 import { useAuth } from "@kongming/api-client/auth-store";
-import { hasPerm } from "@kongming/api-client/nav";
 import { cn } from "@kongming/api-client/utils";
 
 export default function AdminIndexPage() {
   const user = useAuth((s) => s.user);
-  const visible = ADMIN_NAV.filter((item) => hasPerm(user, item.perm));
+  const visible = visibleAdminNav(user);
   const isWide = useMediaQuery("(min-width: 768px)");
 
   // 窄屏无任何可见板块时同样重定向:交由 /users 的 PermRoute 落 403

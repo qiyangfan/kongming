@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { FormRow } from "@kongming/ui/form-row";
 import {
   emailFormInvalid,
+  taskFormInvalid,
   TYPE_LABELS,
   type FormState,
   type TriggerType,
@@ -30,7 +31,8 @@ import { EmailFields, WebhookFields } from "./triggers-page-email-fields";
 
 // 已填数据、校验通过且未在保存中才允许提交
 function submitDisabled(form: FormState, savePending: boolean, retriesInvalid: boolean): boolean {
-  if (savePending || !form.targetKey || retriesInvalid) return true;
+  if (savePending || retriesInvalid) return true;
+  if (form.targetType === "task" ? taskFormInvalid(form) : !form.targetKey) return true;
   return form.type === "EMAIL" && emailFormInvalid(form);
 }
 

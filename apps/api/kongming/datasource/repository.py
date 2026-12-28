@@ -93,11 +93,21 @@ class SqlDatasourceRepo:
         )
         return _to_datasource(dict(row)) if row else None
 
-    async def get_password_enc(self, ds_id: str) -> str | None:
-        v = await self._s.scalar(
-            text("SELECT password_enc FROM public.sys_datasource WHERE id=:i"), {"i": ds_id}
+    async def get_connection_credentials(self, ds_id: str) -> dict[str, object] | None:
+        row = (
+            (
+                await self._s.execute(
+                    text(
+                        "SELECT host, port, database, username, password_enc"
+                        " FROM public.sys_datasource WHERE id=:i"
+                    ),
+                    {"i": ds_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
         )
-        return None if v is None else str(v)
+        return None if row is None else dict(row)
 
     async def key_taken(self, datasource_key: str) -> bool:
         n = await self._s.scalar(

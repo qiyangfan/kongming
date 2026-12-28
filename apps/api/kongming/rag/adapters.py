@@ -34,10 +34,10 @@ class TeamMembershipAdapter:
 
         self._repo = SqlTeamRepo(session)
 
-    async def team_ids_of_user(self, user_id: str) -> list[str]:
+    async def team_ids_of_user(self, tenant_id: str, user_id: str) -> list[str]:
         from kongming.team.models import ROLES
 
-        role_map = await self._repo.role_map(user_id=user_id)
+        role_map = await self._repo.role_map(tenant_id=tenant_id, user_id=user_id)
         # role_map 未按角色过滤;集合语义是「任一成员角色行即在团队」,与
         # team/models.visible 的成员判定(role in ROLES)同源。team 域将来引入
         # ROLES 之外的角色(如只读访客)时,此处不会把它误判为可见成员。

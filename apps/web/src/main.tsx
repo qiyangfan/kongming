@@ -1,4 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
+import { onClientStateCleared } from "@kongming/api-client/auth-store";
 import { lazy, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
@@ -23,6 +24,7 @@ const ChatPage = lazy(() => import("@/pages/ChatPage"));
 const BotPublicPage = lazy(() => import("@/pages/BotPublicPage"));
 
 const queryClient = createQueryClient();
+onClientStateCleared(() => queryClient.clear());
 
 const router = createBrowserRouter([
   { path: "/login", element: <Login /> },

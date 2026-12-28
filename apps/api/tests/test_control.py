@@ -678,6 +678,32 @@ async def test_command_idempotency() -> None:
     )
     assert first.status == "SUCCEEDED" and len(calls) == 1
     assert second.status == "SUCCEEDED"
+    assert first.result == {"n": 1}
+    assert second.result == {"n": 1}
+
+
+async def test_command_idempotency_preserves_failure_error() -> None:
+    async def fail(params: dict[str, object], *, actor: str) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    executor = CommandExecutor(
+        receipts=await _receipts(),
+        handlers={"cache.clear": fail},
+        audit=cast(Any, _NullAudit()),
+    )
+    kwargs: dict[str, object] = {
+        "command_id": "c-fail",
+        "idempotency_key": "same-fail-key",
+        "action": "cache.clear",
+        "action_version": 1,
+        "params": {"tenant_key": "t", "datasource_key": "d"},
+        "actor": "a",
+        "source": "control",
+    }
+    first = await executor.execute(**kwargs)  # type: ignore[arg-type]
+    second = await executor.execute(**kwargs)  # type: ignore[arg-type]
+    assert first.status == "FAILED" and "boom" in first.error
+    assert second.status == "FAILED" and second.error == first.error
 
 
 async def test_command_audit_includes_reason() -> None:
@@ -753,11 +779,15 @@ def test_product_event_rejects_llm_and_content_fields() -> None:
 
 
 class _MemOutbox:
-    def __init__(self) -> None:
+    def __init__(self, fail_add_times: int = 0) -> None:
         self.items: list[ProductEvent] = []
         self.delivered_ids: list[str] = []
+        self.fail_add_times = fail_add_times
 
     async def add(self, event: ProductEvent) -> None:
+        if self.fail_add_times > 0:
+            self.fail_add_times -= 1
+            raise ConnectionError("outbox down")
         self.items.append(event)
 
     async def pending(self, *, limit: int) -> list[ProductEvent]:
@@ -805,6 +835,24 @@ async def test_usage_flush_and_failure_buffer() -> None:
     sink.fail = False
     assert await reporter.flush_once() == 1
     assert outbox.delivered_ids == ["e1"]
+
+
+async def test_usage_drain_keeps_event_when_outbox_add_fails() -> None:
+    outbox = _MemOutbox(fail_add_times=1)
+    reporter = UsageReporter(
+        outbox=cast(Any, outbox), sink=_Sink(), clock=SystemClock(), enabled=True, buffer_max=10
+    )
+    event = build_product_event(
+        event_id="e-drain",
+        event_type="chat.turn",
+        occurred_at=datetime.now(UTC),
+        tenant_id="t",
+    )
+    reporter.enqueue(event)
+    with pytest.raises(ConnectionError):
+        await reporter.drain_queue()
+    assert await reporter.drain_queue() == 1
+    assert [e.event_id for e in outbox.items] == ["e-drain"]
 
 
 async def test_usage_outbox_trim_keeps_newest(session: AsyncSession) -> None:

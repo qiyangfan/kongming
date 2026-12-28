@@ -154,16 +154,28 @@ class DocumentQueryRepo(DocumentRepoBase):  # pylint: disable=too-many-public-me
         return [dict(r) for r in rows]
 
     async def list_chunks(
-        self, *, doc_id: str, tenant_id: str, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        doc_id: str,
+        tenant_id: str,
+        datasource_key: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """文档全部块(按 seq 升序);limit 缺省不限,对外端点传上限以约束响应体积。"""
         sql = (
             "SELECT id, chunk_level, seq, source_ref, content,"
             "       embedding IS NOT NULL AS has_embedding"
             " FROM rag.document_chunks WHERE document_id=:i AND tenant_id=:t"
-            " ORDER BY seq"
         )
         params: dict[str, object] = {"i": doc_id, "t": tenant_id}
+        if datasource_key is not None:
+            sql += (
+                " AND document_id IN (SELECT id FROM rag.documents"
+                " WHERE id=:i AND tenant_id=:t AND datasource_key=:d)"
+            )
+            params["d"] = datasource_key
+        sql += " ORDER BY seq"
         if limit is not None:
             sql += " LIMIT :l OFFSET :o"
             params["l"] = limit
@@ -401,18 +413,20 @@ class DocumentQueryRepo(DocumentRepoBase):  # pylint: disable=too-many-public-me
 
     # ── 文档实体伴表(事件-实体检索扩展;缺省关,未启用零行) ──
 
-    async def fetch_contents_by_refs(self, *, tenant_id: str, refs: list[str]) -> dict[str, str]:
-        """按 source_ref 取父块正文(评分证据装配;tenant 收敛,缺 ref 跳过)。"""
+    async def fetch_contents_by_refs(
+        self, *, tenant_id: str, datasource_key: str, refs: list[str]
+    ) -> dict[str, str]:
+        """按 source_ref 取父块正文(评分证据装配;租户+数据源收敛,缺 ref 跳过)。"""
         if not refs:
             return {}
         rows = (
             await self._read(
                 text(
                     "SELECT source_ref, content FROM rag.document_chunks"
-                    " WHERE source_ref = ANY(:refs) AND tenant_id=:t"
+                    " WHERE source_ref = ANY(:refs) AND tenant_id=:t AND datasource_key=:d"
                     " AND chunk_level='PARENT'"
                 ),
-                {"refs": refs, "t": tenant_id},
+                {"refs": refs, "t": tenant_id, "d": datasource_key},
             )
         ).all()
         return {str(r[0]): str(r[1] or "") for r in rows if r[0] is not None}

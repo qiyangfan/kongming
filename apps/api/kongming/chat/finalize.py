@@ -560,6 +560,7 @@ class ReplyFinalizer:
             await self._resolve_labels(
                 tenant_id=tenant_id,
                 datasource_key=datasource_key,
+                caller_user_id=user_id or None,
                 columns=reply.columns,
                 sql=guarded.sql_text,
                 question=question,
@@ -635,6 +636,7 @@ class ReplyFinalizer:
         *,
         tenant_id: str,
         datasource_key: str,
+        caller_user_id: str | None,
         columns: list[str],
         sql: str,
         question: str,
@@ -646,7 +648,9 @@ class ReplyFinalizer:
             return []
         try:
             table_comments = await reader.column_comments(
-                tenant_id=tenant_id, datasource_key=datasource_key
+                tenant_id=tenant_id,
+                datasource_key=datasource_key,
+                caller_user_id=caller_user_id,
             )
         except Exception:  # 标签增强永不阻断主流程
             log.warning("列注释查询异常(标签回退原始列名)", exc_info=True)

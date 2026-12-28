@@ -2,6 +2,8 @@
 
 import type { components } from "./api-types.gen";
 import { api } from "./api";
+import { downloadBlob } from "./download";
+import { throwIfJsonError } from "./response";
 
 type GenerateOut = components["schemas"]["GenerateOut"];
 export type ReportItem = components["schemas"]["ReportItem"];
@@ -85,33 +87,9 @@ export async function deleteReport(id: string): Promise<void> {
   await api.delete(`/reports/${id}`);
 }
 
-/** JSON 应答即错误(直接落 blob 会下载垃圾文件):取出 detail 抛出 */
-async function throwIfJsonError(resp: Response): Promise<void> {
-  if (resp.headers.get("content-type")?.includes("application/json")) {
-    const body: unknown = await resp.json();
-    const detail =
-      typeof body === "object" && body !== null && "detail" in body
-        ? String(body.detail)
-        : "导出失败";
-    throw new Error(detail);
-  }
-}
-
 /** 文件名优先取 Content-Disposition 的 filename,缺失回退 report-{id}.md */
 function reportFilename(disposition: string | null, id: string): string {
   return /filename="([^"]+)"/.exec(disposition ?? "")?.[1] ?? `report-${id}.md`;
-}
-
-/** 以临时锚点触发浏览器下载并延迟回收对象 URL */
-function saveBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 /** markdown 导出(所见即所导:渲染快照原样落表;文件名取 Content-Disposition) */
@@ -123,7 +101,7 @@ export async function exportReport(
   const resp = await api.getBlob(`/reports/${id}/export${qs}`);
   await throwIfJsonError(resp);
   const blob = await resp.blob();
-  saveBlob(blob, reportFilename(resp.headers.get("content-disposition"), id));
+  downloadBlob(blob, reportFilename(resp.headers.get("content-disposition"), id));
 }
 
 /* 状态呈现单源(StatusBadge 消费);variant 用字面量联合保持结构兼容,lib 层不反向依赖组件 */

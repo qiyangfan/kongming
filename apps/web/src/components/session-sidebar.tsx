@@ -37,14 +37,10 @@ import {
 import { Input } from "@kongming/ui/input";
 import { ScrollArea } from "@kongming/ui/scroll-area";
 import { Skeleton } from "@kongming/ui/skeleton";
+import { formatSessionDateTime } from "@kongming/api-client/datetime";
 
 function timeLabel(iso: string): string {
-  const d = new Date(iso);
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  return sameDay
-    ? d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+  return formatSessionDateTime(iso);
 }
 
 export function SessionSidebar({ onNavigate }: { onNavigate?: (() => void) | undefined }) {

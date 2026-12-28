@@ -108,7 +108,11 @@ class ColumnCommentReader(Protocol):
     单数据源注释集量级(数十表×数十列),整集返回免 SQL 解析与按表查询。"""
 
     async def column_comments(
-        self, *, tenant_id: str, datasource_key: str
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        caller_user_id: str | None = None,
     ) -> dict[str, dict[str, str]]: ...
 
 
@@ -144,7 +148,7 @@ class MemberTeamsReader(Protocol):
     team_id = ANY(可见集合),单条 creator/角色判定由 team 域 visible() 单源承载)。
     未注入/无身份=空集合=纯公共形态(既有调用方)。"""
 
-    async def team_ids_of_user(self, user_id: str) -> list[str]: ...
+    async def team_ids_of_user(self, tenant_id: str, user_id: str) -> list[str]: ...
 
 
 class MemberRoleReader(Protocol):
@@ -209,7 +213,11 @@ class RagEntryRepo(Protocol):
     async def delete_all_for_datasource(self, *, tenant_id: str, datasource_key: str) -> int: ...
 
     async def column_comments(
-        self, *, tenant_id: str, datasource_key: str
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        visible_team_ids: Sequence[str] = (),
     ) -> dict[str, dict[str, str]]: ...
 
     async def list_source_and_alias(
@@ -453,7 +461,7 @@ class DocumentRepo(EntityGraphPort, Protocol):
     ) -> None: ...
 
     async def fetch_doc_for_enrich(
-        self, *, tenant_id: str, doc_id: str
+        self, *, tenant_id: str, doc_id: str, datasource_key: str | None = None
     ) -> dict[str, Any] | None: ...
 
     async def replace_entities(
@@ -472,7 +480,13 @@ class DocumentRepo(EntityGraphPort, Protocol):
     async def entity_coverage(self, *, tenant_id: str, datasource_key: str) -> dict[str, int]: ...
 
     async def list_chunks(
-        self, *, doc_id: str, tenant_id: str, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        doc_id: str,
+        tenant_id: str,
+        datasource_key: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]: ...
 
     async def fetch_parents(

@@ -27,6 +27,13 @@ interface AuthState {
 }
 
 let booting: Promise<void> | null = null;
+const clientStateCleaners = new Set<() => void>();
+
+/** 注册会话结束时的客户端缓存清理(如 React Query);返回解绑函数。 */
+export function onClientStateCleared(cb: () => void): () => void {
+  clientStateCleaners.add(cb);
+  return () => clientStateCleaners.delete(cb);
+}
 
 export const useAuth = create<AuthState>((set) => {
   // api 层刷新失败清态 → 同步回落 guest + 清租户/数据源上下文(反向解耦:store 不被 api import)
@@ -35,6 +42,7 @@ export const useAuth = create<AuthState>((set) => {
     useTenant.getState().clear();
     useDatasource.getState().clear();
     useAgentMode.getState().clear(); // 跨账号不继承 Agent 模式开关
+    clientStateCleaners.forEach((cb) => cb());
   });
 
   function clearClientState(): void {
@@ -43,6 +51,7 @@ export const useAuth = create<AuthState>((set) => {
     useTenant.getState().clear();
     useDatasource.getState().clear();
     useAgentMode.getState().clear();
+    clientStateCleaners.forEach((cb) => cb());
   }
 
   async function loadMe(): Promise<void> {

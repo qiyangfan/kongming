@@ -248,7 +248,7 @@ async def delete_team(
     return {"ok": True}
 
 
-@router.post("/{team_id}/members")
+@router.post("/{team_id}/members", dependencies=[Depends(require_perm(MANAGE))])
 async def add_member(
     team_id: str,
     body: MemberIn,
@@ -265,7 +265,7 @@ async def add_member(
     return {"ok": True}
 
 
-@router.put("/{team_id}/members/{member_id}")
+@router.put("/{team_id}/members/{member_id}", dependencies=[Depends(require_perm(MANAGE))])
 async def change_member_role(
     team_id: str,
     member_id: str,
@@ -283,7 +283,7 @@ async def change_member_role(
     return {"ok": True}
 
 
-@router.delete("/{team_id}/members/{member_id}")
+@router.delete("/{team_id}/members/{member_id}", dependencies=[Depends(require_perm(MANAGE))])
 async def remove_member(
     team_id: str,
     member_id: str,
@@ -310,11 +310,15 @@ async def attach_resource(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     role = await SqlTeamRepo(session).get_member_role(team_id=team_id, user_id=user.user_id)
-    creator = await SqlTeamRepo(session).get_resource_creator(
+    repo = SqlTeamRepo(session)
+    ownership = await repo.get_resource_ownership(
         resource_type=body.resource_type, resource_id=body.resource_id, tenant_id=tenant_id
     )
-    if creator is None:
+    if ownership is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    current_team = ownership["team_id"]
+    if current_team is not None and current_team != team_id:
+        raise HTTPException(status_code=409, detail="资源已归属其他团队")
     await _svc(session, user.user_id).attach(
         tenant_id=tenant_id,
         team_id=team_id,

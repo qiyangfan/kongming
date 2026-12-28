@@ -41,6 +41,7 @@ export function useTaskDetail(taskId: string) {
   function invalidate(): void {
     void qc.invalidateQueries({ queryKey: ["task", tenant, taskId] });
     void qc.invalidateQueries({ queryKey: ["tasks", tenant] });
+    void qc.invalidateQueries({ queryKey: ["task-collab-runs", tenant, taskId] });
   }
 
   const act = useMutation({

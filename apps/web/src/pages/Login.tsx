@@ -1,4 +1,4 @@
-/* 登录页只展示统一身份(Keycloak)入口;未配置时提示联系运维。 */
+/* 登录页展示统一身份入口;拉取失败与未配置分开提示。 */
 
 import { useEffect, useState } from "react";
 import { api, humanizeErrorText, type OptionsOut, type StartOut } from "@kongming/api-client/api";
@@ -7,14 +7,25 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@kong
 
 export default function Login() {
   const [providers, setProviders] = useState<OptionsOut["providers"]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
     api
       .get<OptionsOut>("/auth/options")
-      .then((o) => setProviders(o.providers))
-      .catch(() => setProviders([]));
+      .then((o) => {
+        setProviders(o.providers);
+        setLoadError(null);
+      })
+      .catch((e) => {
+        setProviders([]);
+        setLoadError(
+          e instanceof Error ? humanizeErrorText(e.message) : "登录方式加载失败,请稍后重试",
+        );
+      })
+      .finally(() => setLoaded(true));
   }, []);
 
   async function federatedLogin(provider: string, displayName: string) {
@@ -42,11 +53,16 @@ export default function Login() {
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-muted-foreground text-sm">使用公司统一身份登录;孔明不保存密码。</p>
-          {providers.length === 0 && (
+          {loadError ? (
+            <p className="text-destructive text-sm" role="alert">
+              {loadError}
+            </p>
+          ) : null}
+          {!loadError && loaded && providers.length === 0 ? (
             <p className="text-destructive text-sm" role="alert">
               统一身份未配置,请联系运维。
             </p>
-          )}
+          ) : null}
           {providers.map((p) => (
             <Button
               key={p.provider}

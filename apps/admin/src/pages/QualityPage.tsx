@@ -7,6 +7,7 @@ import { useNavigate } from "react-router";
 import { PageHeader } from "@kongming/ui/page-header";
 import { useTheme } from "@kongming/api-client/theme-store";
 import { api } from "@kongming/api-client/api";
+import { useAuth } from "@kongming/api-client/auth-store";
 import {
   qualityExportUrl,
   qualityPage,
@@ -29,14 +30,17 @@ import {
 
 const PAGE_SIZE = 20;
 
-// 导出文件名带当日日期,便于按日归档
+// 导出文件名带本地当日日期,便于按日归档
 function exportFilename(): string {
-  return `问答质量-${new Date().toISOString().slice(0, 10)}.csv`;
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `问答质量-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.csv`;
 }
 
 export default function QualityPage() {
   const { theme } = useTheme();
   const navigate = useNavigate();
+  const canManageRag = useAuth((s) => Boolean(s.user?.perm_codes.includes("system:rag:manage")));
   const [days, setDays] = useState(30);
   const [status, setStatus] = useState("");
   const [datasourceKey, setDatasourceKey] = useState("");
@@ -77,8 +81,10 @@ export default function QualityPage() {
   const totalPages = Math.max(1, Math.ceil((list.data?.total ?? 0) / PAGE_SIZE));
 
   const onCopy = (row: QualityRoundItemOut) => {
-    void navigator.clipboard.writeText(row.question ?? "");
-    setCopied(row.id);
+    void navigator.clipboard
+      .writeText(row.question ?? "")
+      .then(() => setCopied(row.id))
+      .catch(() => setCopied(null));
   };
   const rowActions = buildRowActions({
     onCopy,
@@ -87,6 +93,7 @@ export default function QualityPage() {
     onRag: () => {
       void navigate("/rag");
     },
+    canManageRag,
   });
 
   async function doExport() {

@@ -56,6 +56,7 @@ export function useBotsPageState() {
       setAttaching(null);
       setAttachTeam("");
       setAttachError("");
+      void qc.invalidateQueries({ queryKey: ["bots"] });
     },
     onError: (e) => setAttachError(e instanceof Error ? e.message : "归属变更失败"),
   });

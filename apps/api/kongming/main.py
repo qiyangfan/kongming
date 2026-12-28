@@ -45,6 +45,7 @@ from kongming.chat.internal_router import router as chat_internal_router
 from kongming.chat.router import router as chat_router
 from kongming.column_policy.router import router as column_policy_router
 from kongming.config import get_settings
+from kongming.connector.http_api import register_connector_error_handlers
 from kongming.connector.router import router as connector_router
 from kongming.control.dependencies import get_control_runtime
 from kongming.control.router import projection_router as control_projection_router
@@ -77,6 +78,7 @@ from kongming.report.router import internal_router as report_internal_router
 from kongming.report.router import router as report_router
 from kongming.semantic.router import router as semantic_router
 from kongming.skillpack.router import router as skillpack_router
+from kongming.store.http_api import register_store_error_handlers
 from kongming.store.router import router as store_router
 from kongming.stt.router import router as stt_router
 from kongming.system.router import register_system_error_handlers
@@ -93,6 +95,7 @@ from kongming.toolcall.router import router as toolcall_router
 from kongming.trace import get_trace_id, new_trace_id, set_trace_id
 from kongming.trigger.dependencies import start_scheduler as start_trigger_scheduler
 from kongming.trigger.dependencies import stop_scheduler as stop_trigger_scheduler
+from kongming.trigger.http_api import register_trigger_error_handlers
 from kongming.trigger.router import router as trigger_router
 from kongming.trigger.router import webhook_router as trigger_webhook_router
 from kongming.voice.router import router as voice_router
@@ -586,6 +589,9 @@ register_report_error_handlers(app)
 register_rag_error_handlers(app)
 register_bot_error_handlers(app)
 register_team_error_handlers(app)
+register_connector_error_handlers(app)
+register_store_error_handlers(app)
+register_trigger_error_handlers(app)
 register_audit_error_handlers(app)
 register_workflow_error_handlers(app)
 register_mcp_error_handlers(app)

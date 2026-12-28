@@ -243,19 +243,25 @@ class RagEntryRepository:
         return len(deleted), orphans
 
     async def column_comments(
-        self, *, tenant_id: str, datasource_key: str
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        visible_team_ids: Sequence[str] = (),
     ) -> dict[str, dict[str, str]]:
         """表名 → 列注释(呈现层列标签)。注释原文含 PG 类型前缀
-        (类型段同时是 LLM 生成输入),剥离在 chat 呈现纯函数内,此处不丢信息。"""
+        (类型段同时是 LLM 生成输入),剥离在 chat 呈现纯函数内,此处不丢信息。
+        只返回公共与调用者所属团队的条目,私有表注释不跨团队泄露。"""
         rows = (
             await self._s.execute(
                 text(
                     "SELECT table_name, columns_comment"
                     " FROM rag.table_descriptions"
                     " WHERE tenant_id = :t AND datasource_key = :d"
+                    "   AND (team_id IS NULL OR team_id::text = ANY(CAST(:teams AS text[])))"
                     " ORDER BY CASE WHEN schema_name = 'public' THEN 0 ELSE 1 END"
                 ),
-                {"t": tenant_id, "d": datasource_key},
+                {"t": tenant_id, "d": datasource_key, "teams": list(visible_team_ids)},
             )
         ).all()
         # 同名表跨 schema(default 源合法并存 tenant_<key> 与 public)时
@@ -579,7 +585,7 @@ class RagRecallRepository:
                     " 1 - (embedding <=> CAST(:vec AS halfvec)) AS score"
                     " FROM rag.query_history"
                     " WHERE tenant_id = :t AND datasource_key = :d"
-                    " AND status = 'SUCCESS' AND recall_enabled"
+                    " AND status = 'SUCCESS' AND recall_enabled AND visibility_verified"
                     " AND source_type IN ('EXECUTION', 'FEEDBACK')"
                     " AND embedding IS NOT NULL"
                     " AND (COALESCE(cardinality(visible_teams), 0) = 0"
@@ -679,9 +685,9 @@ class RagSampleRepository:
             text(
                 "INSERT INTO rag.query_history"
                 " (id, tenant_id, datasource_key, question, sql_text, status,"
-                "  source_type, recall_enabled, feedback_message_id, embedding,"
-                "  visible_teams, created_at)"
-                " VALUES (:id, :t, :d, :q, :sql, 'SUCCESS', 'FEEDBACK', TRUE,"
+                "  source_type, recall_enabled, visibility_verified, feedback_message_id,"
+                "  embedding, visible_teams, created_at)"
+                " VALUES (:id, :t, :d, :q, :sql, 'SUCCESS', 'FEEDBACK', TRUE, TRUE,"
                 "         CAST(:mid AS uuid), CAST(:vec AS halfvec),"
                 "         CAST(:teams AS text[]), now())"
                 " ON CONFLICT (tenant_id, feedback_message_id)"
@@ -690,7 +696,8 @@ class RagSampleRepository:
                 "  sql_text = EXCLUDED.sql_text,"
                 "  embedding = COALESCE(EXCLUDED.embedding, query_history.embedding),"
                 "  visible_teams = EXCLUDED.visible_teams,"
-                "  status = 'SUCCESS', recall_enabled = TRUE, created_at = now()"
+                "  status = 'SUCCESS', recall_enabled = TRUE, visibility_verified = TRUE,"
+                "  created_at = now()"
             ),
             {
                 "id": str(uuid7()),
@@ -740,8 +747,9 @@ class RagSampleRepository:
             text(
                 "INSERT INTO rag.query_history"
                 " (id, tenant_id, datasource_key, question, sql_text, status,"
-                "  source_type, recall_enabled, embedding, visible_teams, created_at)"
-                " VALUES (:id, :t, :d, :q, :sql, 'SUCCESS', 'EXECUTION', TRUE,"
+                "  source_type, recall_enabled, visibility_verified, embedding,"
+                "  visible_teams, created_at)"
+                " VALUES (:id, :t, :d, :q, :sql, 'SUCCESS', 'EXECUTION', TRUE, TRUE,"
                 "         CAST(:vec AS halfvec), CAST(:teams AS text[]), now())"
                 # 执行样本幂等目标=部分唯一索引(谓词须逐字匹配)
                 " ON CONFLICT (tenant_id, datasource_key, md5(question))"
@@ -749,7 +757,8 @@ class RagSampleRepository:
                 "  sql_text = EXCLUDED.sql_text,"
                 "  embedding = COALESCE(EXCLUDED.embedding, query_history.embedding),"
                 "  visible_teams = EXCLUDED.visible_teams,"
-                "  status = 'SUCCESS', recall_enabled = TRUE, created_at = now()"
+                "  status = 'SUCCESS', recall_enabled = TRUE, visibility_verified = TRUE,"
+                "  created_at = now()"
             ),
             {
                 "id": str(uuid7()),

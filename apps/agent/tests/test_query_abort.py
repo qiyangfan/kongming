@@ -183,3 +183,29 @@ async def test_closing_stream_stops_graph(monkeypatch: pytest.MonkeyPatch) -> No
         await consumer
     await asyncio.wait_for(graph.cancelled.wait(), 5)
     assert graph.late_nodes == 0
+
+
+async def test_abort_during_attachment_preprocessing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """附件预处理已登记在途任务,预处理阶段调用中止可以真正取消并返回 aborted。"""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_combine(req: QueryIn) -> str:
+        started.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return req.question
+
+    monkeypatch.setattr("kongming_agent.main._combine_with_attachments", slow_combine)
+    async with _client(monkeypatch) as c:
+        stream = await _start_stream(c, "/query/stream")
+        await asyncio.wait_for(started.wait(), 5)
+        resp = await c.post(ABORT, json={"trace_id": TRACE}, headers=TOKEN)
+        assert resp.status_code == 200
+        assert resp.json() == {"aborted": True}
+        body = await asyncio.wait_for(stream, 5)
+    assert "result" not in _events(body.text)
+    await asyncio.wait_for(cancelled.wait(), 5)

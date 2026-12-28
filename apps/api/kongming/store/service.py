@@ -349,11 +349,15 @@ class StoreService:
         return {"success": ok, "summary": summary, "error": err}
 
 
-def _snapshot_definition(row: dict[str, Any]) -> dict[str, Any] | None:
-    """store_get 行 → 直跑定义覆写(快照系统提示词/工具集);
-    快照字段缺失(不变量外)返回 None,实现侧回退活定义(兼容形态)。"""
-    sp = row.get("snapshot_system_prompt")
-    tools = row.get("tools")
-    if not isinstance(sp, str) or not tools or not isinstance(tools, list):
-        return None
-    return {"system_prompt": sp, "tools": [str(t) for t in cast("list[object]", tools)]}
+def _snapshot_definition(row: dict[str, Any]) -> dict[str, Any]:
+    """store_get 行 → 直跑定义覆写(快照系统提示词/工具集)。
+
+    快照字段缺失时按空值收敛,绝不回退到当前草稿定义。
+    """
+    sp = cast("object", row.get("snapshot_system_prompt"))
+    tools = cast("object", row.get("tools"))
+    tool_list = cast("list[object]", tools) if isinstance(tools, list) else []
+    return {
+        "system_prompt": sp if isinstance(sp, str) else "",
+        "tools": [str(t) for t in tool_list],
+    }

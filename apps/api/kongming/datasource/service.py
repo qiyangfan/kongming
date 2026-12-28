@@ -307,11 +307,21 @@ class DatasourceService:
             # 编辑态密码留空:取库存密文解密补位(密文不回显;不可解归「凭证不可用」)
             if ds_id is None:
                 return TestConnectionResult(ok=False, reason="请填写密码")
-            enc = await self._repo.get_password_enc(ds_id)
-            if enc is None:
+            saved = await self._repo.get_connection_credentials(ds_id)
+            if saved is None:
                 raise DatasourceNotFound("数据源不存在")
+            # 库存密码只能用于原连接目标，避免改主机后把他人密文发往其他服务。
+            if (
+                saved["host"] != host
+                or int(str(saved["port"])) != port
+                or saved["database"] != database
+                or saved["username"] != username
+            ):
+                return TestConnectionResult(
+                    ok=False, reason="修改主机、端口、库名或用户名后请重新填写密码"
+                )
             try:
-                plain = self._cipher.decrypt(enc)
+                plain = self._cipher.decrypt(str(saved["password_enc"]))
             except CredentialUndecryptable:
                 return TestConnectionResult(ok=False, reason="凭证不可用:请重新填写密码后保存再试")
         return await self._tester.test(

@@ -10,7 +10,7 @@ import {
   guardrailRules,
   updateGuardrailRule,
 } from "@kongming/api-client/guardrail-api";
-import { endExclusive } from "@kongming/api-client/date-utils";
+import { endExclusive, startInclusive } from "@kongming/api-client/date-utils";
 
 import { usePageFallback } from "./admin-filter-bits";
 import { GuardrailAuditSection } from "./guardrails-audit-section";
@@ -36,7 +36,7 @@ export default function GuardrailsPage() {
         size: PAGE_SIZE,
         ...(ftype ? { guardrail_type: ftype as "input" | "output" | "tool_intent" } : {}),
         ...(faction ? { action: faction as "blocked" | "masked" } : {}),
-        ...(startDate ? { start: `${startDate}T00:00:00Z` } : {}),
+        ...(startDate ? { start: startInclusive(startDate) } : {}),
         ...(endDate ? { end: endExclusive(endDate) } : {}),
       }),
   });

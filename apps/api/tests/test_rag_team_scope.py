@@ -978,8 +978,8 @@ async def test_reconcile_deletes_stale_team_auto_entry_same_rule(
 
 
 async def test_migration_0052_roundtrip_and_legacy_public() -> None:
-    """down 到 0051 → 存量形态插行 → 升 head:visible_teams 列在且存量行为
-    '{}' (=公共,来源不可追溯按既有公共语义);再降/升往返随列出现消失。"""
+    """down 到 0051 → 存量形态插行 → 升 head:visible_teams 保留原形态,
+    但未验证可见范围的存量样本不参与召回;再降/升往返随列出现消失。"""
     async with migrated_tmp_db() as (session, cfg):
         await _run_alembic(session, cfg, "0051")
         tid = str(
@@ -1015,10 +1015,14 @@ async def test_migration_0052_roundtrip_and_legacy_public() -> None:
         assert col == 1
         legacy = (
             await session.execute(
-                text("SELECT visible_teams FROM rag.query_history WHERE question='旧问句'")
+                text(
+                    "SELECT visible_teams, visibility_verified"
+                    " FROM rag.query_history WHERE question='旧问句'"
+                )
             )
-        ).scalar_one()
-        assert legacy is not None and len(legacy) == 0  # '{}'=公共
+        ).one()
+        assert legacy.visible_teams is not None and len(legacy.visible_teams) == 0
+        assert legacy.visibility_verified is False
         await _run_alembic(session, cfg, "0051")
         col = (
             await session.execute(
@@ -1033,13 +1037,105 @@ async def test_migration_0052_roundtrip_and_legacy_public() -> None:
         await _run_alembic(session, cfg, "head")
 
 
+async def test_legacy_unverified_sample_hidden_until_verified_rewrite() -> None:
+    """0092 升级后存量样本退出召回与概况,同题回写验证后恢复。"""
+    from kongming.rag.coverage_repository import RagCoverageRepository
+    from kongming.rag.repository import RagRepository
+
+    vec = "[" + ",".join(["0.1"] * EMB_DIM) + "]"
+    async with migrated_tmp_db() as (session, cfg):
+        await _run_alembic(session, cfg, "0091_tool_exec_state")
+        tid = str(
+            (
+                await session.execute(
+                    text(
+                        "INSERT INTO public.sys_tenant (id, tenant_key, tenant_name)"
+                        " VALUES (gen_random_uuid(), 'mig092', '迁移租户') RETURNING id"
+                    )
+                )
+            ).scalar_one()
+        )
+        await session.execute(
+            text(
+                "INSERT INTO rag.query_history"
+                " (id, tenant_id, datasource_key, question, sql_text, status,"
+                "  source_type, recall_enabled, embedding, visible_teams)"
+                " VALUES (gen_random_uuid(), CAST(:t AS uuid), 'default', '旧问句',"
+                "  'SELECT 1', 'SUCCESS', 'EXECUTION', TRUE,"
+                "  CAST(:v AS halfvec), '{}')"
+            ),
+            {"t": tid, "v": vec},
+        )
+        await session.commit()
+        await _run_alembic(session, cfg, "head")
+
+        legacy = (
+            await session.execute(
+                text("SELECT visibility_verified FROM rag.query_history WHERE question='旧问句'")
+            )
+        ).scalar_one()
+        assert legacy is False
+
+        repo = RagRepository(session, ts_config="simple")
+        await repo.samples.insert_history(
+            tenant_id=tid,
+            datasource_key="default",
+            question="新问句",
+            sql_text="SELECT 2",
+            embedding=[0.1] * EMB_DIM,
+        )
+        await session.commit()
+        hits = await repo.recall.recall_history(
+            tenant_id=tid,
+            datasource_key="default",
+            vector=[0.1] * EMB_DIM,
+        )
+        assert {h.question for h in hits} == {"新问句"}
+        overview = await RagCoverageRepository(session).history_overview(
+            tenant_id=tid, datasource_key="default"
+        )
+        assert overview.success_count == 1
+
+        await repo.samples.insert_history(
+            tenant_id=tid,
+            datasource_key="default",
+            question="旧问句",
+            sql_text="SELECT 1 -- 重写",
+            embedding=[0.1] * EMB_DIM,
+        )
+        await session.commit()
+        hits = await repo.recall.recall_history(
+            tenant_id=tid,
+            datasource_key="default",
+            vector=[0.1] * EMB_DIM,
+        )
+        assert {h.question for h in hits} == {"旧问句", "新问句"}
+        overview = await RagCoverageRepository(session).history_overview(
+            tenant_id=tid, datasource_key="default"
+        )
+        assert overview.success_count == 2
+
+        await _run_alembic(session, cfg, "0091_tool_exec_state")
+        col = (
+            await session.execute(
+                text(
+                    "SELECT count(*) FROM information_schema.columns"
+                    " WHERE table_schema='rag' AND table_name='query_history'"
+                    " AND column_name='visibility_verified'"
+                )
+            )
+        ).scalar_one()
+        assert col == 0
+        await _run_alembic(session, cfg, "head")
+
+
 class _FixedTeams:
     """成员团队集合只读桩(可见集合单点判定直测)。"""
 
     def __init__(self, teams: list[str]) -> None:
         self._teams = teams
 
-    async def team_ids_of_user(self, user_id: str) -> list[str]:
+    async def team_ids_of_user(self, tenant_id: str, user_id: str) -> list[str]:
         return self._teams
 
 
@@ -1138,6 +1234,58 @@ async def test_history_sample_visibility_roundtrip(session: AsyncSession) -> Non
         )
     ).scalar_one()
     assert refreshed is not None and len(refreshed) == 0
+
+
+async def test_chat_history_writeback_uses_current_tenant_team_scope(
+    session: AsyncSession, fake_embed: None
+) -> None:
+    """聊天历史回写只记录当前租户内的成员团队。"""
+    import uuid as uuid_mod
+
+    from kongming.chat.dependencies import get_rag_service as get_chat_rag_service
+
+    tenant_id = await _ensure_default_tenant(session)
+    user_id = str(uuid_mod.uuid4())
+    team_id = await _mk_team(
+        session,
+        tenant_id,
+        "chat_history_scope",
+        members={user_id: "MEMBER"},
+    )
+    other_tenant_id = str(
+        (
+            await session.execute(
+                text(
+                    "INSERT INTO public.sys_tenant (id, tenant_key, tenant_name)"
+                    " VALUES (gen_random_uuid(), 'chat_history_other', 'chat_history_other')"
+                    " RETURNING id"
+                )
+            )
+        ).scalar_one()
+    )
+    other_team_id = await _mk_team(
+        session,
+        other_tenant_id,
+        "chat_history_other_scope",
+        members={user_id: "MEMBER"},
+    )
+
+    service = get_chat_rag_service(session)
+    await service.writeback(
+        tenant_id=tenant_id,
+        datasource_key="default",
+        question="聊天团队范围问句",
+        sql_text="SELECT 42",
+        caller_user_id=user_id,
+    )
+
+    visible_teams = (
+        await session.execute(
+            text("SELECT visible_teams FROM rag.query_history WHERE question='聊天团队范围问句'")
+        )
+    ).scalar_one()
+    assert list(visible_teams) == [team_id]
+    assert other_team_id not in visible_teams
 
 
 class _NullCache:

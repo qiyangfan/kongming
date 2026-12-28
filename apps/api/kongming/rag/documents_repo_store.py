@@ -282,13 +282,15 @@ class DocumentStoreRepo(DocumentRepoBase):  # pylint: disable=too-many-public-me
             # 批量插入:大文档逐块一次往返会到数千次
             await self._s.execute(text(chunk_insert_sql(self._ts)), params)
 
-    async def delete_document(self, *, doc_id: str, tenant_id: str) -> bool:
-        hit = (
-            await self._s.execute(
-                text("DELETE FROM rag.documents WHERE id=:i AND tenant_id=:t RETURNING id"),
-                {"i": doc_id, "t": tenant_id},
-            )
-        ).scalar_one_or_none()
+    async def delete_document(
+        self, *, doc_id: str, tenant_id: str, datasource_key: str | None = None
+    ) -> bool:
+        sql = "DELETE FROM rag.documents WHERE id=:i AND tenant_id=:t"
+        params: dict[str, object] = {"i": doc_id, "t": tenant_id}
+        if datasource_key is not None:
+            sql += " AND datasource_key=:d"
+            params["d"] = datasource_key
+        hit = (await self._s.execute(text(sql + " RETURNING id"), params)).scalar_one_or_none()
         return hit is not None
 
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:

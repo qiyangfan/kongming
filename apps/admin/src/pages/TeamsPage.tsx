@@ -52,6 +52,7 @@ export default function TeamsPage() {
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["admin", "teams"] });
     void qc.invalidateQueries({ queryKey: ["admin", "team", managing?.id] });
+    setMemberError("");
   };
   const errText = (fallback: string) => (e: unknown) => (e instanceof Error ? e.message : fallback);
 
@@ -70,7 +71,6 @@ export default function TeamsPage() {
     mutationFn: () => addTeamMember(managing!.id, memberForm.userId, memberForm.role),
     onSuccess: () => {
       setMemberForm(EMPTY_MEMBER_FORM);
-      setMemberError("");
       invalidate();
     },
     onError: errText("添加失败"),
@@ -79,13 +79,13 @@ export default function TeamsPage() {
   const changeRole = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: string }) =>
       changeTeamMemberRole(managing!.id, userId, role),
-    onSuccess: () => setMemberError(""),
+    onSuccess: invalidate,
     onError: errText("改角色失败"),
   });
 
   const removeMember = useMutation({
     mutationFn: (userId: string) => removeTeamMember(managing!.id, userId),
-    onSuccess: () => setMemberError(""),
+    onSuccess: invalidate,
     onError: errText("移除失败"),
   });
 

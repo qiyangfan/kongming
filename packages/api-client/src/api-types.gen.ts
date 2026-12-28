@@ -11028,7 +11028,9 @@ export interface operations {
     };
     delete_doc_system_document_documents__doc_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                datasource_key?: string;
+            };
             header?: {
                 "x-tenant-id"?: string | null;
             };
@@ -11059,7 +11061,9 @@ export interface operations {
     };
     enrich_doc_system_document_documents__doc_id__enrich_post: {
         parameters: {
-            query?: never;
+            query?: {
+                datasource_key?: string;
+            };
             header?: {
                 "x-tenant-id"?: string | null;
             };
@@ -11128,6 +11132,7 @@ export interface operations {
     list_doc_chunks_system_document_documents__doc_id__chunks_get: {
         parameters: {
             query?: {
+                datasource_key?: string;
                 limit?: number;
                 offset?: number;
             };

@@ -15,6 +15,35 @@ class AuditRepo(Protocol):
         """角色集含 data_scope=ALL 即 True(行级可见性判定,同款口径)。"""
         ...
 
+    async def workload_tenant_ids(self, *, user_id: str) -> list[str]:
+        """返回普通用户所属租户,供负载分析限制样本范围。"""
+        ...
+
+    async def workload_sample_metadata(
+        self,
+        *,
+        datasource_key: str,
+        start_time: datetime,
+        end_time: datetime,
+        all_tenants: bool,
+        tenant_ids: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """先取样本标识与 SQL 编码大小,避免超限时读取完整 SQL。"""
+        ...
+
+    async def workload_samples(
+        self,
+        *,
+        ids: list[str],
+        datasource_key: str,
+        start_time: datetime,
+        end_time: datetime,
+        all_tenants: bool,
+        tenant_ids: list[str] | None,
+    ) -> list[dict[str, object]]:
+        """按元数据顺序读取完整 SQL,并再次应用相同范围条件。"""
+        ...
+
     async def sql_page(
         self,
         *,

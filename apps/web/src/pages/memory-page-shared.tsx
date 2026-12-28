@@ -2,17 +2,8 @@
 
 import { Loader2 } from "lucide-react";
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@kongming/ui/alert-dialog";
 import { Button } from "@kongming/ui/button";
+import { ConfirmDialog } from "@kongming/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -28,6 +19,7 @@ import { Badge } from "@kongming/ui/badge";
 import type { DataViewColumn } from "@kongming/ui/data-view";
 import { api } from "@kongming/api-client/api";
 import { formatDate } from "@kongming/api-client/datetime";
+import { downloadBlob } from "@kongming/api-client/download";
 import type { components } from "@kongming/api-client/api-types.gen";
 
 export type MemoryItem = components["schemas"]["MemoryItemOut"];
@@ -114,35 +106,32 @@ export function EditMemoryDialog(props: EditMemoryDialogProps) {
 interface RemoveMemoryDialogProps {
   removing: MemoryItem | null;
   onClose: () => void;
+  error: string | null;
   pending: boolean;
   onConfirm: (id: string) => void;
 }
 
-/** 删除记忆确认对话框(不可恢复)。 */
+/** 删除记忆确认对话框(不可恢复);请求失败时保留对话框并显示原因。 */
 export function RemoveMemoryDialog({
   removing,
   onClose,
+  error,
   pending,
   onConfirm,
 }: RemoveMemoryDialogProps) {
   return (
-    <AlertDialog open={removing !== null} onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>删除这条记忆?</AlertDialogTitle>
-          <AlertDialogDescription>
-            「{removing?.content}」删除后不可恢复,孔明后续回答不再参考这条记忆。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={pending}>再想想</AlertDialogCancel>
-          <AlertDialogAction disabled={pending} onClick={() => removing && onConfirm(removing.id)}>
-            {pending && <Loader2 className="animate-spin" aria-hidden />}
-            删除
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmDialog
+      open={removing !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title="删除这条记忆?"
+      description={`「${removing?.content ?? ""}」删除后不可恢复,孔明后续回答不再参考这条记忆。`}
+      error={error ?? undefined}
+      pending={pending}
+      confirmText="删除"
+      onConfirm={() => removing && onConfirm(removing.id)}
+    />
   );
 }
 
@@ -209,14 +198,7 @@ export async function exportMemories(onError: (message: string) => void): Promis
   try {
     const data = await api.get<object[]>("/memory/export");
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `我的记忆-${formatDate(new Date())}.json`;
-    document.body.appendChild(a); // Safari 纪律:锚点入 DOM+延迟 revoke
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBlob(blob, `我的记忆-${formatDate(new Date())}.json`);
   } catch (e) {
     onError(e instanceof Error ? e.message : "导出失败");
   }

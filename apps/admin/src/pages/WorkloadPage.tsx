@@ -64,12 +64,18 @@ export default function WorkloadPage() {
       setThresholdError("耗时阈值必须是非负整数，你也可以留空。");
       return;
     }
+    const start = new Date(startTime);
+    const end = new Date(endTime);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end) {
+      setThresholdError("开始时间必须早于结束时间，且时间有效。");
+      return;
+    }
     setThresholdError("");
     analysis.mutate({
       datasource_key: datasourceKey.trim(),
       ...(tenantId ? { tenant_id: tenantId } : {}),
-      start_time: new Date(startTime).toISOString(),
-      end_time: new Date(endTime).toISOString(),
+      start_time: start.toISOString(),
+      end_time: end.toISOString(),
       ...(thresholdMs !== undefined ? { threshold_ms: thresholdMs } : {}),
       ranking,
     });

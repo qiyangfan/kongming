@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from kongming.audit.models import SqlAuditEntry
 from kongming.db import get_sessionmaker
+from kongming.retry_queue import flush_retry_queue
 
 log = logging.getLogger(__name__)
 
@@ -42,14 +43,7 @@ def _enqueue_retry(entry: SqlAuditEntry) -> None:
 
 async def _flush_loop() -> None:
     """后台补偿循环:逐条重写队列内审计,写成功出队,失败留在队首等下轮。"""
-    while _RETRY_QUEUE:
-        entry = _RETRY_QUEUE[0]
-        if await _try_write(entry):
-            _RETRY_QUEUE.popleft()
-        else:
-            break
-        await asyncio.sleep(0)
-    await asyncio.sleep(_RETRY_INTERVAL)
+    await flush_retry_queue(_RETRY_QUEUE, _try_write, interval=_RETRY_INTERVAL)
 
 
 async def _try_write(entry: SqlAuditEntry) -> bool:

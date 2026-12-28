@@ -92,7 +92,7 @@ class OAuthStateStore(Protocol):
         ttl_sec: int,
         nonce: str | None = None,
     ) -> None: ...
-    async def take(self, state: str) -> dict[str, str] | None:
+    async def take(self, state: str) -> dict[str, str | None] | None:
         """一次性取出并销毁(GETDEL);不存在/过期返回 None。"""
         ...
 

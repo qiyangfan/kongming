@@ -7,7 +7,7 @@ import { PageHeader } from "@kongming/ui/page-header";
 import { Pagination } from "@kongming/ui/pagination";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import { toolAuditPage, toolList } from "@kongming/api-client/toolcall-api";
-import { endExclusive } from "@kongming/api-client/date-utils";
+import { endExclusive, startInclusive } from "@kongming/api-client/date-utils";
 
 import { usePageFallback } from "./admin-filter-bits";
 import { ToolsAuditFilters } from "./tools-audit-filters";
@@ -42,7 +42,7 @@ export default function ToolsPage() {
         size: PAGE_SIZE,
         ...(toolName ? { tool_name: toolName } : {}),
         ...(status ? { status } : {}),
-        ...(startDate ? { start: `${startDate}T00:00:00Z` } : {}),
+        ...(startDate ? { start: startInclusive(startDate) } : {}),
         ...(endDate ? { end: endExclusive(endDate) } : {}),
       }),
   });

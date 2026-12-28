@@ -3,16 +3,15 @@
 import { NavLink, Outlet, useLocation } from "react-router";
 import { ChevronLeft } from "lucide-react";
 
-import { ADMIN_NAV } from "@kongming/api-client/admin-nav";
+import { visibleAdminNav } from "@kongming/api-client/admin-nav";
 import { useAuth } from "@kongming/api-client/auth-store";
-import { hasPerm } from "@kongming/api-client/nav";
 import { cn } from "@kongming/api-client/utils";
 
 import { ThemeToggle } from "@/components/theme-toggle";
 
 export default function AdminLayout() {
   const user = useAuth((s) => s.user);
-  const visible = ADMIN_NAV.filter((item) => hasPerm(user, item.perm));
+  const visible = visibleAdminNav(user);
   const onIndex = useLocation().pathname === "/";
 
   return (

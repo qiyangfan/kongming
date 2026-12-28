@@ -70,24 +70,15 @@ async def _invoke_react(
     req: QueryReactIn,
     has_thread: bool,
     effective_resume: dict[str, object] | None,
-    thread_id: str,
 ) -> tuple[Any, str]:
-    """按恢复形态调用图;恢复路径异常时如实回退整步重跑。"""
-    try:
-        if effective_resume is not None:
-            return await graph.ainvoke(Command(resume=effective_resume), config=config), "snapshot"
-        if has_thread:
-            # 快照续跑(步骤内中断恢复);若快照停在确认点且无决策/决策失配,
-            # confirm_gate 会再次挂起(同一确认行幂等复用)
-            return await graph.ainvoke(None, config=config), "snapshot"
-        return await graph.ainvoke(_initial_react_state(req), config=config), "fresh"
-    except Exception:
-        if effective_resume is None and not has_thread:
-            raise
-        # 恢复路径异常(线程态漂移/无挂起点可续):如实回退整步重跑,
-        # 不向账本谎称恢复成功
-        log.warning("检查点恢复失败,回退整步重跑: thread=%s", thread_id, exc_info=True)
-        return await graph.ainvoke(_initial_react_state(req), config=config), "fresh"
+    """按恢复形态调用图;恢复执行失败时向上报告,不重放整步副作用。"""
+    if effective_resume is not None:
+        return await graph.ainvoke(Command(resume=effective_resume), config=config), "snapshot"
+    if has_thread:
+        # 快照续跑(步骤内中断恢复);若快照停在确认点且无决策/决策失配,
+        # confirm_gate 会再次挂起(同一确认行幂等复用)
+        return await graph.ainvoke(None, config=config), "snapshot"
+    return await graph.ainvoke(_initial_react_state(req), config=config), "fresh"
 
 
 async def _run_react_task(
@@ -122,9 +113,7 @@ async def _run_react_task(
         # 失配/无法判读一律视为无决策,走快照续跑:confirm_gate 原地重挂,
         # 同一确认行幂等复用,等待该确认自身的处置
         effective_resume = _match_resume(existing, resume_confirm)
-        final, origin = await _invoke_react(
-            graph, config, req, has_thread, effective_resume, thread_id
-        )
+        final, origin = await _invoke_react(graph, config, req, has_thread, effective_resume)
     except GraphRecursionError:
         return {"error": "工具调用步数超限,请缩小问题范围后重试"}
     except LlmError:

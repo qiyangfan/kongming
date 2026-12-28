@@ -106,7 +106,8 @@ class RagCoverageRepository:
                     "SELECT COUNT(*) AS n, COUNT(DISTINCT question) AS q"
                     " FROM rag.query_history"
                     " WHERE tenant_id = :t AND datasource_key = :d"
-                    " AND status = 'SUCCESS'"
+                    " AND status = 'SUCCESS' AND recall_enabled AND visibility_verified"
+                    " AND source_type IN ('EXECUTION', 'FEEDBACK')"
                 ),
                 {"t": tenant_id, "d": datasource_key},
             )

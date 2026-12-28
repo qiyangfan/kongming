@@ -429,6 +429,30 @@ async def test_query_react_llm_unavailable(monkeypatch: pytest.MonkeyPatch) -> N
     assert "不可用" in (body["error"] or "")
 
 
+async def test_query_react_stream_llm_error_emits_single_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """流式 LLM 故障只产出一个错误终态,不被后续空 result 覆盖。"""
+    from kongming_agent.llm import LlmError
+
+    class _BoomLlm:
+        async def chat_with_tools(self, *a: object, **kw: object) -> ToolChatReply:
+            raise LlmError("LLM 调用失败: 模拟故障")
+
+    monkeypatch.setattr(deps, "get_llm", _BoomLlm)
+    monkeypatch.setattr(deps, "get_api", FakeApi)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        resp = await c.post("/query_react/stream", json=_react_payload(), headers=TOKEN)
+    assert resp.status_code == 200
+    events = [ln[7:] for ln in resp.text.splitlines() if ln.startswith("event: ")]
+    assert events.count("result") == 1
+    assert events[-1] == "result"
+    data = [ln[6:] for ln in resp.text.splitlines() if ln.startswith("data: ")]
+    body = json.loads(data[-1])
+    assert body["success"] is False
+    assert "不可用" in (body["error"] or "")
+
+
 async def test_query_react_stream_events(client: AsyncClient) -> None:  # type: ignore[valid-type]
     """流式:stage/tool_call/summary/result 事件序列;result 终态与同步同构。"""
     async with client as c:

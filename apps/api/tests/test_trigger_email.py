@@ -1074,7 +1074,21 @@ async def test_fire_retry_cancelled_mid_flight_appends_final_row(session: AsyncS
         input_guard=None,
         retry_backoff_sec=0,
     )
+    notified: list[dict[str, Any]] = []
+
+    class _Notifier:
+        async def check_url(self, url: str) -> None:
+            return None
+
+        async def post(self, *, url: str, body: bytes, signature: str) -> None:
+            notified.append({"url": url, "body": body, "signature": signature})
+
+    row_def = await base.get_by_id(trigger_id=tid)
+    assert row_def is not None
+    row_def["notify_url"] = "https://n.example/hook"
+    svc._notifier = _Notifier()
     await svc.fire_retry(run_id=pending_id)
+    assert notified == []
     # 补记恰一条、终态 SUCCESS、非 PENDING(不续链),error 带补记说明
     assert len(inserted) == 1
     row = inserted[0]

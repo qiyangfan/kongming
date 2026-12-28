@@ -20,6 +20,8 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
+import type { MeOut } from "./api";
+import { hasPerm } from "./nav";
 
 type AdminNavItem = {
   to: string;
@@ -106,3 +108,8 @@ export const ADMIN_NAV: AdminNavItem[] = [
     perm: "system:chat-quality:view",
   },
 ];
+
+/** 按当前账号权限返回可进入的管理页面。 */
+export function visibleAdminNav(user: MeOut | null): AdminNavItem[] {
+  return ADMIN_NAV.filter((item) => hasPerm(user, item.perm));
+}

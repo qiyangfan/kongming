@@ -138,6 +138,19 @@ class UsageReporter:
         except asyncio.QueueFull:  # 极小窗口内又被填满
             self._dropped += 1
 
+    def _put_back(self, event: ProductEvent) -> None:
+        """写入失败时把事件放回队列;队列已满则丢弃最旧一条以保留失败事件。"""
+        if self._queue.full():
+            try:
+                self._queue.get_nowait()
+                self._dropped += 1
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self._dropped += 1
+
     async def drain_queue(self) -> int:
         """把内存队列落到 outbox;返回落库条数。"""
         n = 0
@@ -146,7 +159,11 @@ class UsageReporter:
                 event = self._queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-            await self._outbox.add(event)
+            try:
+                await self._outbox.add(event)
+            except Exception:
+                self._put_back(event)
+                raise
             n += 1
         return n
 

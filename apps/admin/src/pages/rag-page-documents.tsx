@@ -91,7 +91,10 @@ export function DocumentsSection({ datasource }: { datasource: string }) {
   });
   // 受控 mutation 驱动删除:在途时禁用取消/确认,防关框后重复发请求或双击重复提交
   const delDoc = useMutation({
-    mutationFn: (id: string) => api.delete(`/system/document/documents/${id}`),
+    mutationFn: (id: string) =>
+      api.delete(
+        `/system/document/documents/${id}?datasource_key=${encodeURIComponent(datasource)}`,
+      ),
     onSuccess: () => {
       setRemoving(null);
       setDelErr(null);

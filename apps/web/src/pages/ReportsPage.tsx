@@ -16,6 +16,7 @@ import {
   REPORT_STATUS_META,
 } from "@kongming/api-client/report-api";
 import type { ReportItem } from "@kongming/api-client/report-api";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 const PAGE_SIZE = 20;
 const REPORTS_POLL_MS = 2000;
@@ -69,7 +70,7 @@ export default function ReportsPage() {
     {
       key: "updated_at",
       header: "更新时间",
-      render: (r) => new Date(r.updated_at).toLocaleString(),
+      render: (r) => formatDateTime(r.updated_at),
     },
   ];
 

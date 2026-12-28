@@ -97,7 +97,9 @@ class _FeedbackSampleGate:
         # 伴生:样本可见集合=反馈发起者所在团队(缺省/无端口=公共)
         visible_teams: list[str] = []
         if caller_user_id and self._member_teams is not None:
-            visible_teams = sorted(await self._member_teams.team_ids_of_user(caller_user_id))
+            visible_teams = sorted(
+                await self._member_teams.team_ids_of_user(tenant_id, caller_user_id)
+            )
         await self._repo.samples.promote_feedback_sample(
             tenant_id=tenant_id,
             datasource_key=datasource_key,

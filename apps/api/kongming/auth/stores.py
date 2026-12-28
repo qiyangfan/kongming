@@ -4,6 +4,7 @@ refresh 票据以活跃键、轮换墓碑和家族吊销标记管理；用户索
 联邦 state 通过 GETDEL 一次性消费。"""
 
 import json
+from typing import cast
 
 from redis.asyncio import Redis
 
@@ -90,14 +91,30 @@ class RedisOAuthStateStore:
         )
         await self._r.set(_OSTATE + state, payload, ex=ttl_sec)
 
-    async def take(self, state: str) -> dict[str, str] | None:
+    async def take(self, state: str) -> dict[str, str | None] | None:
         raw = await self._r.getdel(_OSTATE + state)
         if raw is None:
             return None
         try:
-            data: dict[str, str] = json.loads(raw)
+            data_obj: object = json.loads(raw)
         except ValueError:
             # 值损坏(外部写入/序列化漂移)= state 无效——归一 None 让调用方
             # 走既有 StateInvalid 拒绝(401 语义),不把存储损坏泄漏成 500
             return None
-        return data
+        if not isinstance(data_obj, dict):
+            return None
+        data = cast("dict[str, object]", data_obj)
+        provider = data.get("provider")
+        code_verifier = data.get("code_verifier")
+        nonce = data.get("nonce", "")
+        if (
+            not isinstance(provider, str)
+            or (code_verifier is not None and not isinstance(code_verifier, str))
+            or not isinstance(nonce, str)
+        ):
+            return None
+        return {
+            "provider": provider,
+            "code_verifier": code_verifier,
+            "nonce": nonce,
+        }

@@ -7,7 +7,7 @@ import logging
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,7 @@ from kongming.db import get_session, get_sessionmaker
 from kongming.tenant_http import require_tenant_id
 from kongming.trigger.definition import TriggerDraft
 from kongming.trigger.dependencies import make_trigger_service
-from kongming.trigger.models import CronError, next_fire
+from kongming.trigger.models import next_fire
 from kongming.trigger.schemas import (
     CronPreviewOut,
     TriggerIn,
@@ -27,10 +27,6 @@ from kongming.trigger.schemas import (
     to_trigger_row,
 )
 from kongming.trigger.service import (
-    TargetNotFound,
-    TriggerKeyTaken,
-    TriggerNotFound,
-    TriggerValidationError,
     WebhookRejected,
 )
 from kongming.tz import ASIA_SHANGHAI
@@ -53,14 +49,11 @@ async def cron_preview(
 ) -> CronPreviewOut:
     """接下来 3 次触发时刻(单次看不出日历跳跃类缺陷);
     非法表达式 400 附原文案——与创建期校验同口径,禁第二套 cron 语义。"""
-    try:
-        fire = dt.datetime.now(ASIA_SHANGHAI)
-        fires: list[str] = []
-        for _i in range(3):
-            fire = next_fire(expr, fire)
-            fires.append(fire.isoformat())
-    except CronError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
+    fire = dt.datetime.now(ASIA_SHANGHAI)
+    fires: list[str] = []
+    for _i in range(3):
+        fire = next_fire(expr, fire)
+        fires.append(fire.isoformat())
     return CronPreviewOut(next=fires)
 
 
@@ -73,39 +66,32 @@ async def create_trigger(
 ) -> dict[str, Any]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
-    try:
-        out = await svc.create(
-            TriggerDraft(
-                tenant_id=tenant_id,
-                tg_key=body.tg_key,
-                name=body.name,
-                type_=body.type,
-                target_type=body.target_type,
-                target_key=body.target_key,
-                cron_expr=body.cron_expr,
-                min_interval_sec=body.min_interval_sec,
-                adapter=body.adapter,
-                notify_url=body.notify_url,
-                secret=body.secret,
-                created_by=user.user_id,
-                max_retries=body.max_retries,
-                task_template=body.task_template,
-                imap_host=body.imap_host,
-                imap_port=body.imap_port,
-                imap_tls=body.imap_tls,
-                imap_user=body.imap_user,
-                imap_password=body.imap_password,
-                imap_folder=body.imap_folder,
-                imap_poll_interval_sec=body.imap_poll_interval_sec,
-            )
+    out = await svc.create(
+        TriggerDraft(
+            tenant_id=tenant_id,
+            tg_key=body.tg_key,
+            name=body.name,
+            type_=body.type,
+            target_type=body.target_type,
+            target_key=body.target_key,
+            cron_expr=body.cron_expr,
+            min_interval_sec=body.min_interval_sec,
+            adapter=body.adapter,
+            notify_url=body.notify_url,
+            secret=body.secret,
+            created_by=user.user_id,
+            max_retries=body.max_retries,
+            task_template=body.task_template,
+            imap_host=body.imap_host,
+            imap_port=body.imap_port,
+            imap_tls=body.imap_tls,
+            imap_user=body.imap_user,
+            imap_password=body.imap_password,
+            imap_folder=body.imap_folder,
+            imap_poll_interval_sec=body.imap_poll_interval_sec,
         )
-        await session.commit()
-    except TriggerValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TargetNotFound:
-        raise HTTPException(status_code=400, detail="TARGET_NOT_FOUND") from None
-    except TriggerKeyTaken:
-        raise HTTPException(status_code=409, detail="TRIGGER_KEY_TAKEN") from None
+    )
+    await session.commit()
     return out
 
 
@@ -130,35 +116,28 @@ async def update_trigger(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
-    try:
-        await svc.update(
-            trigger_id=trigger_id,
-            tenant_id=tenant_id,
-            name=body.name,
-            target_type=body.target_type,
-            target_key=body.target_key,
-            cron_expr=body.cron_expr,
-            min_interval_sec=body.min_interval_sec,
-            adapter=body.adapter,
-            notify_url=body.notify_url,
-            secret=body.secret,
-            max_retries=body.max_retries,
-            task_template=body.task_template,
-            imap_host=body.imap_host,
-            imap_port=body.imap_port,
-            imap_tls=body.imap_tls,
-            imap_user=body.imap_user,
-            imap_password=body.imap_password,
-            imap_folder=body.imap_folder,
-            imap_poll_interval_sec=body.imap_poll_interval_sec,
-        )
-        await session.commit()
-    except TriggerValidationError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    except TargetNotFound:
-        raise HTTPException(status_code=400, detail="TARGET_NOT_FOUND") from None
-    except TriggerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.update(
+        trigger_id=trigger_id,
+        tenant_id=tenant_id,
+        name=body.name,
+        target_type=body.target_type,
+        target_key=body.target_key,
+        cron_expr=body.cron_expr,
+        min_interval_sec=body.min_interval_sec,
+        adapter=body.adapter,
+        notify_url=body.notify_url,
+        secret=body.secret,
+        max_retries=body.max_retries,
+        task_template=body.task_template,
+        imap_host=body.imap_host,
+        imap_port=body.imap_port,
+        imap_tls=body.imap_tls,
+        imap_user=body.imap_user,
+        imap_password=body.imap_password,
+        imap_folder=body.imap_folder,
+        imap_poll_interval_sec=body.imap_poll_interval_sec,
+    )
+    await session.commit()
     return {"ok": True}
 
 
@@ -171,11 +150,8 @@ async def enable_trigger(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
-    try:
-        await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=True)
-        await session.commit()
-    except TriggerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=True)
+    await session.commit()
     return {"ok": True}
 
 
@@ -188,11 +164,8 @@ async def disable_trigger(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
-    try:
-        await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=False)
-        await session.commit()
-    except TriggerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.set_enabled(trigger_id=trigger_id, tenant_id=tenant_id, enabled=False)
+    await session.commit()
     return {"ok": True}
 
 
@@ -205,11 +178,8 @@ async def delete_trigger(
 ) -> dict[str, bool]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session, user.user_id)
-    try:
-        await svc.delete(trigger_id=trigger_id, tenant_id=tenant_id)
-        await session.commit()
-    except TriggerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    await svc.delete(trigger_id=trigger_id, tenant_id=tenant_id)
+    await session.commit()
     return {"ok": True}
 
 
@@ -228,12 +198,9 @@ async def page_trigger_runs(
 ) -> dict[str, Any]:
     tenant_id = await require_tenant_id(session, user_id=user.user_id, tenant_key=x_tenant_id)
     svc = make_trigger_service(session)
-    try:
-        total, rows = await svc.page_runs(
-            tenant_id=tenant_id, trigger_id=trigger_id, page=page, size=size
-        )
-    except TriggerNotFound:
-        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    total, rows = await svc.page_runs(
+        tenant_id=tenant_id, trigger_id=trigger_id, page=page, size=size
+    )
     return {
         "total": total,
         "items": [

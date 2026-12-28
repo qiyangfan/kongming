@@ -4,7 +4,6 @@
 会话令牌,路由只返回 JSON。"""
 
 import logging
-import secrets
 from typing import Annotated
 from urllib.parse import parse_qs, urlparse
 
@@ -24,6 +23,17 @@ from kongming.auth.models import (
     TokenInvalid,
     TokenPair,
 )
+from kongming.auth.oidc_state import (
+    STATE_COOKIE_MAX,
+    decode_states,
+    encode_states,
+    has_state_cookie,
+    new_state_cookie_value,
+    oldest_state_cookie_name,
+    remove_state,
+    state_cookie_name,
+    state_cookie_names,
+)
 from kongming.config import get_settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -37,30 +47,12 @@ logger = logging.getLogger(__name__)
 REFRESH_COOKIE = "km_refresh"
 STATE_COOKIE = "km_oidc_state"
 
-# 并发 tab 上限:cookie 存点分隔 state 列表,超出丢最旧
-_STATE_COOKIE_MAX = 8
-
 _login_limiter = LoginRateLimiter()
 
 
-def _decode_states(raw: str | None) -> list[str]:
-    """state cookie → 列表(旧单值形态天然兼容;空段过滤)。
-
-    state 由 secrets.token_urlsafe 生成,字母表不含点,点分隔不歧义。"""
-    if not raw:
-        return []
-    return [state for state in raw.split(".") if state]
-
-
-def _encode_states(states: list[str]) -> str:
-    """state 列表 → cookie 值:去重保序,最多保留最近 _STATE_COOKIE_MAX 个。"""
-    unique = list(dict.fromkeys(state for state in states if state))
-    return ".".join(unique[-_STATE_COOKIE_MAX:])
-
-
-def _set_state_cookie(response: Response, value: str) -> None:
-    """写 state cookie(属性单源;start 与 callback 共用)。"""
-    set_oidc_state_cookie(response, cookie_name=STATE_COOKIE, value=value)
+def _set_state_cookie(response: Response, cookie_name: str, value: str) -> None:
+    """写 OIDC state cookie;start 与 callback 共用 cookie 属性。"""
+    set_oidc_state_cookie(response, cookie_name=cookie_name, value=value)
 
 
 class CallbackRequest(BaseModel):
@@ -199,8 +191,17 @@ async def oauth_start(
     url = await svc.oauth_start(provider)
     state = parse_qs(urlparse(url).query).get("state", [""])[0]
     if state:
-        states = _decode_states(request.cookies.get(STATE_COOKIE))
-        _set_state_cookie(response, _encode_states([*states, state]))
+        states = decode_states(request.cookies.get(STATE_COOKIE))
+        _set_state_cookie(response, STATE_COOKIE, encode_states([*states, state]))
+        if len(state_cookie_names(request.cookies, STATE_COOKIE)) >= STATE_COOKIE_MAX:
+            oldest = oldest_state_cookie_name(request.cookies, STATE_COOKIE)
+            if oldest is not None:
+                clear_cookie(response, cookie_name=oldest)
+        _set_state_cookie(
+            response,
+            state_cookie_name(STATE_COOKIE, state),
+            new_state_cookie_value(state),
+        )
     return StartOut(authorize_url=url)
 
 
@@ -208,25 +209,25 @@ async def oauth_start(
 async def oauth_callback(
     provider: str,
     req: CallbackRequest,
+    request: Request,
     response: Response,
     svc: Service,
     state_cookie: Annotated[str | None, Cookie(alias=STATE_COOKIE)] = None,
 ) -> TokenPairOut:
     if not svc.has_provider(provider):
         raise ProviderNotFound("provider 不存在或未配置")
-    states = _decode_states(state_cookie)
-    # compare_digest 的 str 形态只接受 ASCII;按字节比较,任意回调参数都不会抛编解码异常
-    target = req.state.encode("utf-8", "surrogatepass")
-    if not any(secrets.compare_digest(candidate.encode(), target) for candidate in states):
+    individual_cookie = has_state_cookie(request.cookies, STATE_COOKIE, req.state)
+    remaining = remove_state(decode_states(state_cookie), req.state)
+    if not individual_cookie and remaining is None:
         raise StateInvalid("state 未绑定当前浏览器")
     pair = await svc.oauth_callback(provider, req.code, req.state)
-    remaining = [
-        candidate for candidate in states if not secrets.compare_digest(candidate.encode(), target)
-    ]
-    if remaining:
-        _set_state_cookie(response, _encode_states(remaining))
-    else:
-        response.delete_cookie(STATE_COOKIE, path="/")
+    if individual_cookie:
+        clear_cookie(response, cookie_name=state_cookie_name(STATE_COOKIE, req.state))
+    if remaining is not None:
+        if remaining:
+            _set_state_cookie(response, STATE_COOKIE, encode_states(remaining))
+        else:
+            clear_cookie(response, cookie_name=STATE_COOKIE)
     _set_refresh_cookie(response, pair.refresh_token)
     return _pair_out(pair)
 

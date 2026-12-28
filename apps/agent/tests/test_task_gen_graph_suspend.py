@@ -30,6 +30,7 @@ class FakeApi:
         self.suspends: list[dict[str, object]] = []
         self.finished: dict[str, object] | None = None
         self.resume_hint = resume_hint
+        self.suspend_result: dict[str, object] | None = {"status": "pending"}
 
     async def task_plan(
         self, *, task_id: str, tenant_key: str, steps: list[dict[str, object]]
@@ -53,7 +54,7 @@ class FakeApi:
 
     async def task_step_suspended(self, **kw: object) -> dict[str, object] | None:
         self.suspends.append(dict(kw))
-        return {"status": "pending"}
+        return self.suspend_result
 
     async def task_step_result(self, **kw: object) -> dict[str, object] | None:
         self.results.append(dict(kw))
@@ -154,3 +155,27 @@ def cast_any(v: object) -> dict[str, Any]:
 def cast_dict(v: object) -> dict[str, Any]:
     assert isinstance(v, dict)
     return v
+
+
+@pytest.mark.asyncio
+async def test_suspend_conflict_marks_failed_instead_of_awaiting() -> None:
+    """挂起上账返回 409 状态冲突时不得误报等待审批,应如实收口 FAILED。"""
+    llm = FakeLlm([_plan_json({"goal": "发布公告"})])
+    api = FakeApi()
+    api.suspend_result = {"status": "conflict", "detail": "步骤状态已变更,挂起未落地"}
+
+    async def runner(question: str, extra: dict[str, object]) -> dict[str, object]:
+        return {
+            "suspended": {
+                "confirm_id": "cf-1",
+                "tool_name": "create_system_announcement",
+                "summary": "发布公告",
+            }
+        }
+
+    out = await run_task(
+        payload=dict(_PAYLOAD), llm=llm, api=api, settings=Settings(), step_runner=runner
+    )
+    assert out["final_status"] == "FAILED"
+    assert api.finished is not None
+    assert "挂起未落地" in str(out.get("error") or "")

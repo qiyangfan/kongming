@@ -23,6 +23,7 @@ import {
 } from "@kongming/ui/dialog";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 import { ScrollArea } from "@kongming/ui/scroll-area";
+import { formatDateTime } from "@kongming/api-client/datetime";
 import type { BotVersion } from "@kongming/api-client/store-api";
 
 export function VersionHistoryDialog({
@@ -78,7 +79,7 @@ export function VersionHistoryDialog({
                     {v.current && <Badge variant="default">当前上架版本</Badge>}
                   </p>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {new Date(v.published_at).toLocaleString()} · {v.snapshot.name}
+                    {formatDateTime(v.published_at)} · {v.snapshot.name}
                     {v.snapshot.greeting ? ` · ${v.snapshot.greeting}` : ""}
                   </p>
                 </div>

@@ -33,6 +33,7 @@ from kongming.chat.wiring import SchemaOverviewSource
 from kongming.config import get_settings
 from kongming.datasource.repository import SqlDatasourceRepo
 from kongming.db import get_session, get_sessionmaker
+from kongming.rag.adapters import TeamMembershipAdapter
 from kongming.rag.cache import ContextCache
 from kongming.rag.repository import RagRepository
 from kongming.rag.service import RagService
@@ -68,6 +69,8 @@ def get_rag_service(session: AsyncSession) -> RagService:
         suggestion_evictor=SuggestionRepository(session),
         # 召回闸门配置(off 缺省)
         gate_settings=settings,
+        # 历史样本可见范围按调用者实际团队收敛,避免落成租户公共样本。
+        member_teams=TeamMembershipAdapter(session),
     )
 
 

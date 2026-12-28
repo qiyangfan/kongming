@@ -49,6 +49,7 @@ class ReactState(TypedDict, total=False):
     # 图内确认点(add-graph-checkpoint,仅任务通道):
     confirm_inflight: NotRequired[dict[str, object] | None]  # 在途确认(挂图期间持久于快照)
     confirm_decision: NotRequired[dict[str, object] | None]  # interrupt 返回的处置决策
+    batch_continuation: NotRequired[bool]  # 恢复后继续同批未执行调用,不重复计轮次
     # finalize 终态键(与 8 节点图 AgentState 同名字段同构,_build_query_out 直读)
     execution: NotRequired[ExecutionResult]
     summary: NotRequired[str]

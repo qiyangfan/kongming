@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { listTasks, TASK_STATUS_META } from "@kongming/api-client/task-api";
 import type { TaskItem } from "@kongming/api-client/task-api";
 import { useTenant } from "@kongming/api-client/tenant-store";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 const PAGE_SIZE = 20;
 
@@ -57,7 +58,7 @@ export default function TasksPage() {
     {
       key: "updated_at",
       header: "更新时间",
-      render: (r) => new Date(r.updated_at).toLocaleString(),
+      render: (r) => formatDateTime(r.updated_at),
     },
   ];
 

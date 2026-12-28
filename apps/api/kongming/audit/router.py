@@ -5,7 +5,6 @@
 (不区分「不存在」与「无权」,audit spec 单条详情防越权)。
 """
 
-import json
 import re
 import uuid
 from datetime import datetime
@@ -13,13 +12,21 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import text
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.audit.archive import run_archive, run_restore
 from kongming.audit.repository import AuditRepository
 from kongming.audit.service import AuditService
+from kongming.audit.workload import (
+    WorkloadAnalysisService,
+    WorkloadEngine,
+    WorkloadEngineUnavailable,
+    WorkloadPayloadLimitExceeded,
+    WorkloadRequest,
+    WorkloadSampleChanged,
+    WorkloadSampleLimitExceeded,
+)
 from kongming.auth.deps import CurrentUser, require_perm
 from kongming.column_policy.catalog import build_catalog
 from kongming.column_policy.repository import SqlColumnPolicyRepo
@@ -41,6 +48,13 @@ def get_audit_service(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> AuditService:
     return AuditService(AuditRepository(session))
+
+
+def get_workload_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> WorkloadAnalysisService:
+    """组装负载分析用例及当前请求的审计仓储。"""
+    return WorkloadAnalysisService(AuditRepository(session))
 
 
 class SqlAuditItemOut(BaseModel):
@@ -250,165 +264,6 @@ class WorkloadAnalysisIn(BaseModel):
         return self
 
 
-async def _workload_tenant_scope(
-    session: AsyncSession, user_id: str, requested_tenant_id: uuid.UUID | None
-) -> tuple[bool, list[str] | None]:
-    """按 audit/quality 口径收敛负载分析可见租户。"""
-    all_scope = await AuditRepository(session).user_has_scope_all(user_id=user_id)
-    if all_scope:
-        return True, [str(requested_tenant_id)] if requested_tenant_id is not None else None
-    tenant_ids = [
-        str(value)
-        for value in (
-            await session.execute(
-                text("SELECT tenant_id FROM public.sys_user_tenant WHERE user_id=CAST(:u AS uuid)"),
-                {"u": user_id},
-            )
-        ).scalars()
-    ]
-    return False, tenant_ids
-
-
-async def _workload_rows(
-    session: AsyncSession,
-    req: WorkloadAnalysisIn,
-    all_scope: bool,
-    tenant_ids: list[str] | None,
-) -> list[dict[str, Any]]:
-    """先核对样本数量和 SQL 编码大小，再读取完整语句。"""
-    params: dict[str, object] = {
-        "d": req.datasource_key,
-        "st": req.start_time,
-        "et": req.end_time,
-        "lim": 1001,
-        "all_tenants": all_scope and tenant_ids is None,
-        "tenant_ids": tenant_ids or [],
-    }
-    metadata = (
-        (
-            await session.execute(
-                text(
-                    "SELECT id, tenant_id, duration_ms, "
-                    "octet_length(to_json(sql_text)::text) AS sql_json_bytes "
-                    "FROM public.sys_sql_audit "
-                    "WHERE datasource_key=:d AND verdict='PASS' AND duration_ms IS NOT NULL "
-                    "AND created_at >= :st AND created_at < :et "
-                    "AND (:all_tenants OR tenant_id = ANY(CAST(:tenant_ids AS uuid[]))) "
-                    "ORDER BY created_at, id LIMIT :lim"
-                ),
-                params,
-            )
-        )
-        .mappings()
-        .all()
-    )
-    if len(metadata) > 1000:
-        raise HTTPException(status_code=413, detail="WORKLOAD_SAMPLE_LIMIT_EXCEEDED") from None
-    _check_workload_payload_size(req, [dict(row) for row in metadata])
-    if not metadata:
-        return []
-
-    params["ids"] = [str(row["id"]) for row in metadata]
-    rows = (
-        (
-            await session.execute(
-                text(
-                    "SELECT id, tenant_id, sql_text, duration_ms FROM public.sys_sql_audit "
-                    "WHERE id = ANY(CAST(:ids AS uuid[])) AND datasource_key=:d "
-                    "AND verdict='PASS' AND duration_ms IS NOT NULL "
-                    "AND created_at >= :st AND created_at < :et "
-                    "AND (:all_tenants OR tenant_id = ANY(CAST(:tenant_ids AS uuid[]))) "
-                    "ORDER BY array_position(CAST(:ids AS uuid[]), id)"
-                ),
-                params,
-            )
-        )
-        .mappings()
-        .all()
-    )
-    fetched_ids = [str(row["id"]) for row in rows]
-    selected_ids = [str(row["id"]) for row in metadata]
-    if fetched_ids != selected_ids:
-        raise HTTPException(status_code=409, detail="WORKLOAD_SAMPLE_CHANGED") from None
-    return [dict(row) for row in rows]
-
-
-def _workload_observation(req: WorkloadAnalysisIn, row: dict[str, Any]) -> dict[str, Any]:
-    """把一条 PASS 审计行转成单次执行样本。"""
-    return {
-        "kind": "execution_sample",
-        "identity": {
-            "namespace": "kongming.audit",
-            "scope": {
-                "tenant_id": str(row["tenant_id"]),
-                "datasource_key": req.datasource_key,
-            },
-            "native_id": str(row["id"]),
-        },
-        "sql": str(row["sql_text"]),
-        "metrics": [
-            {
-                "metric_id": "duration.execution",
-                "value": {"coefficient": int(row["duration_ms"]), "scale": 0},
-                "unit": "ms",
-                "statistic": "sample",
-                "temporality": "single",
-                "source_field": "sys_sql_audit.duration_ms",
-            }
-        ],
-    }
-
-
-def _workload_document(
-    req: WorkloadAnalysisIn, observations: list[dict[str, Any]]
-) -> dict[str, Any]:
-    """组装连弩要求的方言、样本与请求阈值。"""
-    policy: dict[str, Any] = {
-        "ranking": {
-            "metric_id": "duration.execution",
-            "statistic": req.ranking,
-            "unit": "ms",
-            "temporality": "single",
-        }
-    }
-    if req.threshold_ms is not None:
-        policy["thresholds"] = [
-            {
-                "metric_id": "duration.execution",
-                "statistic": "sample",
-                "temporality": "single",
-                "unit": "ms",
-                "op": ">",
-                "value": {"coefficient": req.threshold_ms, "scale": 0},
-            }
-        ]
-    return {"dialect": "postgres", "observations": observations, "policy": policy}
-
-
-def _payload_bytes(payload: dict[str, Any]) -> int:
-    """计算连弩输入按 UTF-8 紧凑 JSON 编码后的字节数。"""
-    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-
-
-def _check_workload_payload_size(req: WorkloadAnalysisIn, metadata: list[dict[str, Any]]) -> None:
-    """仅凭行元数据估算完整输入大小，超限时不读取 SQL 原文。"""
-    empty_rows = [{**row, "sql_text": ""} for row in metadata]
-    base_size = _payload_bytes(
-        _workload_document(req, [_workload_observation(req, row) for row in empty_rows])
-    )
-    sql_bytes = sum(int(row["sql_json_bytes"]) - 2 for row in metadata)
-    if base_size + sql_bytes > 16 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="WORKLOAD_PAYLOAD_LIMIT_EXCEEDED") from None
-
-
-def _workload_payload(req: WorkloadAnalysisIn, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """把 PASS 审计行转为连弩规范样本并执行最终大小核对。"""
-    payload = _workload_document(req, [_workload_observation(req, row) for row in rows])
-    if _payload_bytes(payload) > 16 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="WORKLOAD_PAYLOAD_LIMIT_EXCEEDED") from None
-    return payload
-
-
 @router.post(
     "/workload",
     dependencies=[Depends(require_perm("system:audit:view"))],
@@ -417,19 +272,31 @@ def _workload_payload(req: WorkloadAnalysisIn, rows: list[dict[str, Any]]) -> di
 async def workload_analysis(
     req: WorkloadAnalysisIn,
     user: CurrentUser,
-    session: Annotated[AsyncSession, Depends(get_session)],
+    svc: Annotated[WorkloadAnalysisService, Depends(get_workload_service)],
 ) -> dict[str, Any]:
     """从可见审计行组装 PASS 样本并透传连弩分析报告。"""
-    all_scope, tenant_ids = await _workload_tenant_scope(session, user.user_id, req.tenant_id)
     client = guard.get_engine_client()
-    if client is None:
-        raise HTTPException(status_code=503, detail="LIANNU_ENGINE_UNAVAILABLE") from None
-    rows = await _workload_rows(session, req, all_scope, tenant_ids)
-    payload = _workload_payload(req, rows)
     try:
-        return cast("dict[str, Any]", client.engine.workload(payload))
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="LIANNU_WORKLOAD_UNAVAILABLE") from exc
+        return await svc.analyze(
+            actor_id=user.user_id,
+            request=WorkloadRequest(
+                tenant_id=None if req.tenant_id is None else str(req.tenant_id),
+                datasource_key=req.datasource_key,
+                start_time=req.start_time,
+                end_time=req.end_time,
+                threshold_ms=req.threshold_ms,
+                ranking=req.ranking,
+            ),
+            engine=None if client is None else cast("WorkloadEngine", client.engine),
+        )
+    except WorkloadSampleLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from None
+    except WorkloadPayloadLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from None
+    except WorkloadSampleChanged as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except WorkloadEngineUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc.__cause__
 
 
 class OperLogItemOut(BaseModel):

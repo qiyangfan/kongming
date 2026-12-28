@@ -685,6 +685,39 @@ async def test_task_resolve_confirm_approve_idempotent_receipt(
     assert n == 1
 
 
+async def test_task_resume_does_not_repeat_confirm_in_progress(
+    client: AsyncClient, session: AsyncSession, make_user: MakeUser
+) -> None:
+    uid = await _user_with_tools(
+        session, make_user, "tc_task_uncertain", ["tool:announcement:create", "chat:execute"]
+    )
+    confirm_id, _ = await _pending_confirm(client, session, uid)
+    await session.execute(
+        text("UPDATE public.sys_tool_audit SET status='EXECUTING', args_json=NULL WHERE id=:i"),
+        {"i": confirm_id},
+    )
+    await session.commit()
+    payload = {
+        "tenant_key": "tc",
+        "user_id": uid,
+        "confirm_id": confirm_id,
+        "decision": "approve",
+    }
+
+    for _ in range(2):
+        response = await client.post(
+            "/internal/tool/resolve-confirm", headers=INTERNAL, json=payload
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "error"
+        assert "结果未确认" in response.json()["reason"]
+
+    count = (
+        await session.execute(text("SELECT count(*) FROM public.sys_announcement"))
+    ).scalar_one()
+    assert count == 0
+
+
 async def test_task_resolve_confirm_reject_and_foreign_forbidden(
     client: AsyncClient, session: AsyncSession, make_user: MakeUser
 ) -> None:

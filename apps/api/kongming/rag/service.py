@@ -53,13 +53,13 @@ class TenantForbidden(Exception):
 
 
 async def caller_team_ids(
-    member_teams: MemberTeamsReader | None, caller_user_id: str | None
+    member_teams: MemberTeamsReader | None, tenant_id: str, caller_user_id: str | None
 ) -> list[str]:
     """调用者团队集合(可见集合与缓存指纹共用单点);无身份/未注入端口
     为空集合,即纯公共形态。"""
     if not caller_user_id or member_teams is None:
         return []
-    return sorted(await member_teams.team_ids_of_user(caller_user_id))
+    return sorted(await member_teams.team_ids_of_user(tenant_id, caller_user_id))
 
 
 async def require_usable_datasource(repo: RagRepo, tenant_id: str, datasource_key: str) -> None:
@@ -134,8 +134,8 @@ class RagService:
         }
         return vec, ft
 
-    async def _caller_team_ids(self, caller_user_id: str | None) -> list[str]:
-        return await caller_team_ids(self._member_teams, caller_user_id)
+    async def _caller_team_ids(self, tenant_id: str, caller_user_id: str | None) -> list[str]:
+        return await caller_team_ids(self._member_teams, tenant_id, caller_user_id)
 
     async def _require_usable_datasource(self, tenant_id: str, datasource_key: str) -> None:
         await require_usable_datasource(self._repo, tenant_id, datasource_key)
@@ -317,7 +317,7 @@ class RagService:
         if tenant_id is None:
             raise LookupError(tenant_key)  # router 映射 404
         await self._require_usable_datasource(tenant_id, datasource_key)
-        return tenant_id, await self._caller_team_ids(caller_user_id)
+        return tenant_id, await self._caller_team_ids(tenant_id, caller_user_id)
 
     async def _recall_main(
         self,
@@ -676,7 +676,7 @@ class RagService:
                 question=question,
                 sql_text=sql_text,
                 embedding=vec,
-                visible_teams=await self._caller_team_ids(caller_user_id),
+                visible_teams=await self._caller_team_ids(tenant_id, caller_user_id),
             )
             await self._repo.commit()
         except Exception:  # 回写永不阻断主流程
@@ -691,10 +691,15 @@ class RagService:
     # ============ 列注释读取(呈现层列标签) ============
 
     async def column_comments(
-        self, *, tenant_id: str, datasource_key: str
+        self,
+        *,
+        tenant_id: str,
+        datasource_key: str,
+        caller_user_id: str | None = None,
     ) -> dict[str, dict[str, str]]:
         """ColumnCommentReader 端口实现:表名 → 列注释原文(整集一次读,
         单数据源注释集量级小;剥离与映射在 chat 呈现纯函数内)。"""
+        teams = await self._caller_team_ids(tenant_id, caller_user_id)
         return await self._repo.entries.column_comments(
-            tenant_id=tenant_id, datasource_key=datasource_key
+            tenant_id=tenant_id, datasource_key=datasource_key, visible_team_ids=teams
         )

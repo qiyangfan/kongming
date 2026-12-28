@@ -49,7 +49,10 @@ export function useConnectorMutations(h: Handlers) {
       mutationFn: async (v: { rowId: string; enabled: boolean }) => {
         await setConnectorEnabled(v.rowId, v.enabled);
       },
-      onSuccess: (_d, v) => h.onToggleError((m) => ({ ...m, [v.rowId]: "" })),
+      onSuccess: (_d, v) => {
+        h.onToggleError((m) => ({ ...m, [v.rowId]: "" }));
+        h.invalidate();
+      },
       onError: (e, v) => h.onToggleError((m) => ({ ...m, [v.rowId]: errText(e, "操作失败") })),
     }),
     remove: useMutation({
@@ -125,6 +128,5 @@ export async function runConnectorTest(snapshot: TestSnapshot, rawArgs: Record<s
   return testConnector({
     ...snapshot.body,
     args: buildTestArgs(snapshot.argNames, rawArgs),
-    use_saved_secret: true,
   });
 }

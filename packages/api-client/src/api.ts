@@ -243,6 +243,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+/** 免登录公开接口 POST:仍走统一 BASE、错误转译与网络错误文案,但不触发 401 刷新重放。 */
+export async function publicPost<T>(path: string, body: unknown): Promise<T> {
+  const resp = await doFetch(path, { method: "POST", body: JSON.stringify(body) });
+  if (!resp.ok) throw await toStatusError(resp);
+  return (await resp.json()) as T;
+}
+
 /** 文件下载类请求(导出):401 重放与错误转译同 request;返回原始 Response,调用方取 blob 前须先辨 JSON 错误形态 */
 async function postBlob(path: string, body: unknown): Promise<Response> {
   const resp = await withReplay(() =>
@@ -301,7 +308,7 @@ type ChatStreamEvent =
 function parseSseData(block: string): string | null {
   const dataLines: string[] = [];
   for (const line of block.split("\n")) {
-    if (line.startsWith(":")) return null; // 心跳注释行
+    if (line.startsWith(":")) continue; // SSE 注释行忽略,不丢同帧 data
     if (line.startsWith("data:"))
       dataLines.push(line.slice(5).replace(/^ /, ""));
   }

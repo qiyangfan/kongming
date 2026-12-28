@@ -124,8 +124,8 @@ class TeamService:
     ) -> None:
         if role not in ROLES:
             raise TeamValidationError(f"role 须为 {'/'.join(ROLES)}")
-        # 团队租户校验(跨租户成员写 404 同形)
-        if await self._repo.get_team(tenant_id=tenant_id, team_id=team_id) is None:
+        # 锁团队行后再判 OWNER 边界,防止并发降级把末位 OWNER 清零
+        if not await self._repo.lock_team(tenant_id=tenant_id, team_id=team_id):
             raise TeamNotFound(team_id)
         current = await self._repo.get_member_role(team_id=team_id, user_id=user_id)
         if current is None:
@@ -137,7 +137,7 @@ class TeamService:
         await self._audit("team.member.role", team_id, {"user_id": user_id, "role": role})
 
     async def remove_member(self, *, tenant_id: str, team_id: str, user_id: str) -> None:
-        if await self._repo.get_team(tenant_id=tenant_id, team_id=team_id) is None:
+        if not await self._repo.lock_team(tenant_id=tenant_id, team_id=team_id):
             raise TeamNotFound(team_id)
         current = await self._repo.get_member_role(team_id=team_id, user_id=user_id)
         if current is None:

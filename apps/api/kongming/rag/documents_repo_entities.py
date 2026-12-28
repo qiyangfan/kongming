@@ -63,16 +63,20 @@ class DocumentEntityRepo(DocumentRepoBase):  # pylint: disable=too-many-public-m
         # 返回实际落库行数:ON CONFLICT DO NOTHING 会丢同块同名行,不能用 len(rows)
         return int(getattr(result, "rowcount", 0) or 0)
 
-    async def fetch_doc_for_enrich(self, *, tenant_id: str, doc_id: str) -> dict[str, Any] | None:
-        """文档行 + 全部块(enrich 抽取输入;块按 seq 序)。租户收敛,他租户 404 同形。"""
+    async def fetch_doc_for_enrich(
+        self, *, tenant_id: str, doc_id: str, datasource_key: str | None = None
+    ) -> dict[str, Any] | None:
+        """文档行 + 全部块(enrich 抽取输入;块按 seq 序)。租户(可选数据源)收敛,范围外 404 同形。"""
+        sql = "SELECT id, doc_name, datasource_key FROM rag.documents WHERE id=:i AND tenant_id=:t"
+        params: dict[str, object] = {"i": doc_id, "t": tenant_id}
+        if datasource_key is not None:
+            sql += " AND datasource_key=:d"
+            params["d"] = datasource_key
         doc = (
             (
                 await self._read(
-                    text(
-                        "SELECT id, doc_name, datasource_key FROM rag.documents"
-                        " WHERE id=:i AND tenant_id=:t"
-                    ),
-                    {"i": doc_id, "t": tenant_id},
+                    text(sql),
+                    params,
                 )
             )
             .mappings()

@@ -179,14 +179,13 @@ class InternalCheckpointSaver(BaseCheckpointSaver):  # type: ignore[type-arg]
                 checkpoint_ns=ns,
                 kind="write",
                 checkpoint_id=cp_id,
-                task_id=ctx["task_id"],
+                task_id=task_id or ctx["task_id"],
                 step_id=ctx["step_id"],
                 payload_type=payload_type,
                 payload=payload,
             )
             if not ok:
                 self._mark_degraded("部分写入", f"task={task_id} channel={channel}")
-                return
 
     async def adelete_thread(self, thread_id: str) -> None:
         ctx = _ctx()

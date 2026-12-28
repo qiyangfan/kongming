@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
+import { api } from "@kongming/api-client/api";
 import { useAuth } from "@kongming/api-client/auth-store";
 import { ErrorAlert } from "@kongming/ui/error-alert";
 
@@ -24,24 +25,11 @@ export default function OAuthCallback() {
     if (invalid) return;
     void (async () => {
       try {
-        const resp = await fetch("/api/admin-auth/keycloak/callback", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, state }),
-        });
-        if (!resp.ok) {
-          const detail =
-            resp.status === 403
-              ? "当前账号缺少管理台角色(kongming-admin),请联系管理员授权。"
-              : "登录失败,请重新发起登录。";
-          throw new Error(detail);
-        }
-        const pair = (await resp.json()) as {
+        const pair = await api.post<{
           access_token: string;
           refresh_token: string;
           token_type?: string;
-        };
+        }>("/admin-auth/keycloak/callback", { code, state });
         await acceptTokens({ ...pair, token_type: pair.token_type ?? "Bearer" });
         void navigate("/", { replace: true });
       } catch (e) {

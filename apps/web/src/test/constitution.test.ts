@@ -10,6 +10,7 @@ const SRC = fileURLToPath(new URL("..", import.meta.url));
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const RAW_CONTROL = /<(?:button|input|select|textarea)[\s/>]/g;
 const NATIVE_DIALOG = /window\.(?:confirm|alert)\s*\(/g;
+const LOCAL_DATE_FORMAT = /\.toLocale(?:String|DateString|TimeString)\s*\(/g;
 // 只拦默认以 emoji 形态呈现的字符(😀/🚀);↔ 这类文本箭头在注释里是符号不是图标
 const EMOJI = /\p{Emoji_Presentation}/gu;
 
@@ -86,6 +87,10 @@ describe("前端宪法", () => {
 
   it("禁用原生 confirm/alert(破坏性操作走 AlertDialog)", () => {
     expect(scan(productionFiles(SRC), NATIVE_DIALOG)).toEqual([]);
+  });
+
+  it("用户看到的时间统一走 api-client 日期格式函数", () => {
+    expect(scan(productionFiles(SRC), LOCAL_DATE_FORMAT)).toEqual([]);
   });
 
   it("不新增样式表(token 单源 index.css)", () => {

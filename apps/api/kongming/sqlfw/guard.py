@@ -309,7 +309,6 @@ class Guarded:
 
     def _preserve_reserved_aliases(self, verdict: Verdict) -> Verdict:
         """切主时继续拒绝被声明为 Kongming 保留名的 CTE 别名。"""
-        # TODO: 引擎判过保留对象后,此处补跑内置保留表检查兜 CTE 别名覆盖;
         # 待引擎覆盖 CTE 别名判定后删除本兜底。
         if _mode == MODE_PRIMARY and verdict.passed:
             compatibility = self._builtin_reserved()

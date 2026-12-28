@@ -37,6 +37,13 @@ def _after_dispatch(state: ReactState) -> str:
     return "react"
 
 
+def _after_resolve(state: ReactState) -> str:
+    """确认兑现后先补完同批剩余调用,再回到 LLM 读取完整工具回复。"""
+    if state.get("pending_tool_calls"):
+        return "tools"
+    return "react"
+
+
 def react_stage_wrapper(name: str, fn: Any) -> Any:
     """节点 wrapper:stage(running/done)对发 + finalize 发 summary。
 
@@ -100,7 +107,11 @@ def _compile(checkpointed: bool):  # type: ignore[no-untyped-def]
         {"react": "react", "done": "finalize", "confirm": "confirm_gate"},
     )
     g.add_edge("confirm_gate", "tool_resolve")
-    g.add_edge("tool_resolve", "react")
+    g.add_conditional_edges(
+        "tool_resolve",
+        _after_resolve,
+        {"tools": "tool_dispatch", "react": "react"},
+    )
     g.add_edge("finalize", END)
     # langgraph 库侧签名含 Unknown,访问点豁免(运行时即编译产物)
     return g.compile(  # pyright: ignore[reportUnknownMemberType]

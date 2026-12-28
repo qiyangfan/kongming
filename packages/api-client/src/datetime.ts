@@ -21,6 +21,23 @@ export function formatDateTime(
   return opts?.seconds ? `${base}:${pad(d.getSeconds())}` : base;
 }
 
+/** 侧栏会话时间:当天显示 HH:mm,其他日期显示 M/D;空/非法值返回 "—"。 */
+export function formatSessionDateTime(
+  value: string | Date | null | undefined,
+  today: Date = new Date(),
+): string {
+  const date = toDate(value);
+  if (!date) return "—";
+  if (
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate()
+  ) {
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 /** 本地时区 "2026-09-12";空/非法值返回 "—" */
 export function formatDate(v: string | Date | null | undefined): string {
   const d = toDate(v);

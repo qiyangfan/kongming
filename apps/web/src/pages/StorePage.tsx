@@ -21,6 +21,7 @@ import {
   type StoreBotDetail,
   type StoreBotItem,
 } from "@kongming/api-client/store-api";
+import { useTenant } from "@kongming/api-client/tenant-store";
 
 import { StoreBotCard } from "./store-bot-card";
 import { StoreDetailDialog } from "./store-detail-dialog";
@@ -143,6 +144,7 @@ function ShelfControls({
 
 export default function StorePage() {
   const qc = useQueryClient();
+  const tenant = useTenant((s) => s.current);
   const [q, setQ] = useState("");
   const [keyword, setKeyword] = useState("");
   const [sort, setSort] = useState("new");
@@ -152,23 +154,23 @@ export default function StorePage() {
   const [tab, setTab] = useState<ShelfTab>("all");
 
   const bots = useQuery({
-    queryKey: ["store", keyword, sort],
+    queryKey: ["store", tenant, keyword, sort],
     queryFn: () => listStoreBots(keyword, sort),
     enabled: tab === "all",
   });
   const favorites = useQuery({
-    queryKey: ["store", "favorites"],
+    queryKey: ["store", tenant, "favorites"],
     queryFn: listFavorites,
     enabled: tab === "fav",
   });
   const detail = useQuery({
-    queryKey: ["store", "detail", detailKey],
+    queryKey: ["store", tenant, "detail", detailKey],
     queryFn: () => getStoreBot(detailKey!),
     enabled: detailKey !== null,
   });
 
   const invalidateStore = () => {
-    void qc.invalidateQueries({ queryKey: ["store"] });
+    void qc.invalidateQueries({ queryKey: ["store", tenant] });
   };
 
   const fav = useMutation({

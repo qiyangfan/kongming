@@ -121,11 +121,12 @@ def check_reserved_tables_statements(statements: list[Expr | None]) -> Verdict:
             if not table.name:  # 表函数等无名节点
                 continue
             name = table.name.lower()
-            if name in cte_names:
-                continue  # 非保留 CTE 名引用(保留别名已在上方拒掉)
-            # 保留 schema:显式限定名不受 search_path 约束,按 schema 段拒
+            # 保留 schema:显式限定名不受 search_path 约束,按 schema 段拒;
+            # 必须先于 CTE 豁免,否则 WITH t AS (...) SELECT * FROM rag.t 可绕过。
             if table.db and table.db.lower() in RESERVED_SCHEMA_NAMES:
                 return Verdict(False, f"RESERVED_TABLE: {table.db}.{table.name}")
+            if name in cte_names:
+                continue  # 非保留 CTE 名引用(保留别名已在上方拒掉)
             if name.startswith(RESERVED_TABLE_PREFIXES) or name in RESERVED_TABLE_NAMES:
                 return Verdict(False, f"RESERVED_TABLE: {table.name}")
     return Verdict(True)

@@ -194,6 +194,7 @@ export function buildRowActions(h: {
   onContext: (id: string) => void;
   onStageTrace: (id: string) => void;
   onRag: () => void;
+  canManageRag: boolean;
 }): DataViewAction<QualityRoundItemOut>[] {
   return [
     {
@@ -206,7 +207,7 @@ export function buildRowActions(h: {
     {
       label: "知识库补全",
       onSelect: () => h.onRag(),
-      isVisible: (row) => row.status === "NO_DATA",
+      isVisible: (row) => h.canManageRag && row.status === "NO_DATA",
     },
   ];
 }

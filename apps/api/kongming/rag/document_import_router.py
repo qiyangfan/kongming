@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kongming.auth.deps import CurrentUser, require_perm
@@ -123,10 +124,11 @@ async def create_import(  # pylint: disable=too-many-locals  # 请求字段与�
     try:
         rel = await storage.save_source(tenant_id=tid, job_id=job_id, data=content)
         await repo.set_source_path(job_id=job_id, source_path=rel)
-    except (OSError, ValueError):
+    except (OSError, ValueError, SQLAlchemyError):
         if rel is not None:
             with contextlib.suppress(OSError, ValueError):
                 await storage.delete_source(rel)
+        await session.rollback()
         await repo.mark_failed(
             job_id=job_id, error_code="SOURCE_WRITE_FAILED", error_message="源文件落盘失败"
         )
@@ -247,10 +249,11 @@ async def retry_import(
     try:
         rel = await storage.save_source(tenant_id=tid, job_id=new_id, data=content)
         await repo.set_source_path(job_id=new_id, source_path=rel)
-    except (OSError, ValueError):
+    except (OSError, ValueError, SQLAlchemyError):
         if rel is not None:
             with contextlib.suppress(OSError, ValueError):
                 await storage.delete_source(rel)
+        await session.rollback()
         await repo.mark_failed(
             job_id=new_id, error_code="SOURCE_WRITE_FAILED", error_message="源文件落盘失败"
         )

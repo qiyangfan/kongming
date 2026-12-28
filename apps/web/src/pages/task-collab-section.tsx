@@ -12,6 +12,7 @@ import type {
 } from "@kongming/api-client/task-api";
 import { COLLAB_STATUS_META } from "@kongming/api-client/task-api";
 import { cellText } from "@kongming/api-client/utils";
+import { formatDateTime } from "@kongming/api-client/datetime";
 
 // 裁决值中文映射(未知值原样透出)
 const COLLAB_VERDICT_LABELS: Record<string, string> = {
@@ -312,8 +313,7 @@ export function TaskEventsSection({ events }: { events: TaskDetailOut["events"] 
                 key={`${String(e.at)}-${String(e.kind)}-${i}`}
                 className="text-xs text-muted-foreground"
               >
-                {typeof e.at === "string" ? new Date(e.at).toLocaleString() : ""} —{" "}
-                {cellText(e.kind)}
+                {typeof e.at === "string" ? formatDateTime(e.at) : ""} — {cellText(e.kind)}
                 {e.reason ? `(${cellText(e.reason)})` : ""}
               </li>
             ))

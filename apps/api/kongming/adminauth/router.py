@@ -5,7 +5,6 @@
 """
 
 import logging
-import secrets
 from typing import Annotated
 from urllib.parse import parse_qs, urlparse
 
@@ -16,9 +15,20 @@ from starlette.responses import JSONResponse
 
 from kongming.adminauth.provider import AdminKeycloakProvider
 from kongming.auth.cookies import clear_cookie, set_oidc_state_cookie, set_refresh_session_cookie
-from kongming.auth.deps import CurrentUser
+from kongming.auth.deps import AdminUser
 from kongming.auth.login_limit import LoginRateLimiter
 from kongming.auth.models import MeInfo, RequiredRoleMissing, TokenPair
+from kongming.auth.oidc_state import (
+    STATE_COOKIE_MAX,
+    decode_states,
+    encode_states,
+    has_state_cookie,
+    new_state_cookie_value,
+    oldest_state_cookie_name,
+    remove_state,
+    state_cookie_name,
+    state_cookie_names,
+)
 from kongming.auth.ports import OAuthProvider
 from kongming.auth.repository import SqlUnitOfWork
 from kongming.auth.service import AuthService
@@ -31,23 +41,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin-auth", tags=["admin-auth"])
 
 STATE_COOKIE = "km_admin_oidc_state"
-_STATE_COOKIE_MAX = 8
 _login_limiter = LoginRateLimiter()
 
 _registry: dict[str, OAuthProvider] = {"keycloak": AdminKeycloakProvider()}
 
 
-def _decode_states(raw: str | None) -> list[str]:
-    return [state for state in (raw or "").split(".") if state]
-
-
-def _encode_states(states: list[str]) -> str:
-    unique = list(dict.fromkeys(state for state in states if state))
-    return ".".join(unique[-_STATE_COOKIE_MAX:])
-
-
-def _set_state_cookie(response: Response, value: str) -> None:
-    set_oidc_state_cookie(response, cookie_name=STATE_COOKIE, value=value)
+def _set_state_cookie(response: Response, cookie_name: str, value: str) -> None:
+    """写 OIDC state cookie;start 与 callback 共用 cookie 属性。"""
+    set_oidc_state_cookie(response, cookie_name=cookie_name, value=value)
 
 
 def _set_refresh_cookie(response: Response, refresh: str) -> None:
@@ -141,8 +142,17 @@ async def admin_start(
     url = await svc.oauth_start(provider)
     state = parse_qs(urlparse(url).query).get("state", [""])[0]
     if state:
-        states = _decode_states(request.cookies.get(STATE_COOKIE))
-        _set_state_cookie(response, _encode_states([*states, state]))
+        states = decode_states(request.cookies.get(STATE_COOKIE))
+        _set_state_cookie(response, STATE_COOKIE, encode_states([*states, state]))
+        if len(state_cookie_names(request.cookies, STATE_COOKIE)) >= STATE_COOKIE_MAX:
+            oldest = oldest_state_cookie_name(request.cookies, STATE_COOKIE)
+            if oldest is not None:
+                clear_cookie(response, cookie_name=oldest)
+        _set_state_cookie(
+            response,
+            state_cookie_name(STATE_COOKIE, state),
+            new_state_cookie_value(state),
+        )
     return StartOut(authorize_url=url)
 
 
@@ -150,6 +160,7 @@ async def admin_start(
 async def admin_callback(
     provider: str,
     req: CallbackIn,
+    request: Request,
     response: Response,
     svc: Service,
     state_cookie: Annotated[str | None, Cookie(alias=STATE_COOKIE)] = None,
@@ -158,20 +169,20 @@ async def admin_callback(
         from kongming.auth.models import ProviderNotFound
 
         raise ProviderNotFound("provider 不存在或未配置")
-    states = _decode_states(state_cookie)
-    target = req.state.encode("utf-8", "surrogatepass")
-    if not any(secrets.compare_digest(candidate.encode(), target) for candidate in states):
+    individual_cookie = has_state_cookie(request.cookies, STATE_COOKIE, req.state)
+    remaining = remove_state(decode_states(state_cookie), req.state)
+    if not individual_cookie and remaining is None:
         from kongming.auth.models import StateInvalid
 
         raise StateInvalid("state 未绑定当前浏览器")
     pair = await svc.oauth_callback(provider, req.code, req.state)
-    remaining = [
-        candidate for candidate in states if not secrets.compare_digest(candidate.encode(), target)
-    ]
-    if remaining:
-        _set_state_cookie(response, _encode_states(remaining))
-    else:
-        clear_cookie(response, cookie_name=STATE_COOKIE)
+    if individual_cookie:
+        clear_cookie(response, cookie_name=state_cookie_name(STATE_COOKIE, req.state))
+    if remaining is not None:
+        if remaining:
+            _set_state_cookie(response, STATE_COOKIE, encode_states(remaining))
+        else:
+            clear_cookie(response, cookie_name=STATE_COOKIE)
     _set_refresh_cookie(response, pair.refresh_token)
     return _pair_out(pair)
 
@@ -214,7 +225,7 @@ async def admin_logout_sso(
 
 
 @router.get("/me", response_model=MeOut)
-async def admin_me(user: CurrentUser, svc: Service) -> MeOut:
+async def admin_me(user: AdminUser, svc: Service) -> MeOut:
     return _me_out(await svc.me(user.user_id))
 
 

@@ -176,23 +176,22 @@ function buildTaskTemplate(form: FormState): Record<string, unknown> {
     delete rawTpl[k];
   }
   const taskActions = form.taskFilterActions.trim();
+  const nextFilter: Record<string, unknown> = { ...(rawFilter ?? {}) };
+  if (taskActions) {
+    nextFilter.actions = taskActions
+      .split(",")
+      .map((a) => a.trim())
+      .filter(Boolean);
+  } else {
+    delete nextFilter.actions;
+  }
   return {
     ...rawTpl,
     goal_template: form.taskGoal.trim(),
     datasource_key: form.taskDatasource,
     confirm_auto: form.taskConfirmAuto,
     ...(form.taskThreadField.trim() ? { thread_field: form.taskThreadField.trim() } : {}),
-    ...(taskActions
-      ? {
-          filter: {
-            ...(rawFilter ?? {}),
-            actions: taskActions
-              .split(",")
-              .map((a) => a.trim())
-              .filter(Boolean),
-          },
-        }
-      : {}),
+    ...(Object.keys(nextFilter).length > 0 ? { filter: nextFilter } : {}),
   };
 }
 

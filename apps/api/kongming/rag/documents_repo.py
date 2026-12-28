@@ -107,8 +107,12 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
             embedding=embedding,
         )
 
-    async def delete_document(self, *, doc_id: str, tenant_id: str) -> bool:
-        return await self._store.delete_document(doc_id=doc_id, tenant_id=tenant_id)
+    async def delete_document(
+        self, *, doc_id: str, tenant_id: str, datasource_key: str | None = None
+    ) -> bool:
+        return await self._store.delete_document(
+            doc_id=doc_id, tenant_id=tenant_id, datasource_key=datasource_key
+        )
 
     async def delete_by_datasource(self, *, tenant_id: str, datasource_key: str) -> None:
         return await self._store.delete_by_datasource(
@@ -178,12 +182,14 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
         *,
         doc_id: str,
         tenant_id: str,
+        datasource_key: str | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
         return await self._query.list_chunks(
             doc_id=doc_id,
             tenant_id=tenant_id,
+            datasource_key=datasource_key,
             limit=limit,
             offset=offset,
         )
@@ -266,8 +272,12 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
             limit=limit,
         )
 
-    async def fetch_contents_by_refs(self, *, tenant_id: str, refs: list[str]) -> dict[str, str]:
-        return await self._query.fetch_contents_by_refs(tenant_id=tenant_id, refs=refs)
+    async def fetch_contents_by_refs(
+        self, *, tenant_id: str, datasource_key: str, refs: list[str]
+    ) -> dict[str, str]:
+        return await self._query.fetch_contents_by_refs(
+            tenant_id=tenant_id, datasource_key=datasource_key, refs=refs
+        )
 
     async def fetch_child_texts(
         self,
@@ -297,8 +307,12 @@ class SqlDocumentRepo(DocumentRepoBase):  # pylint: disable=too-many-public-meth
             rows=rows,
         )
 
-    async def fetch_doc_for_enrich(self, *, tenant_id: str, doc_id: str) -> dict[str, Any] | None:
-        return await self._entities.fetch_doc_for_enrich(tenant_id=tenant_id, doc_id=doc_id)
+    async def fetch_doc_for_enrich(
+        self, *, tenant_id: str, doc_id: str, datasource_key: str | None = None
+    ) -> dict[str, Any] | None:
+        return await self._entities.fetch_doc_for_enrich(
+            tenant_id=tenant_id, doc_id=doc_id, datasource_key=datasource_key
+        )
 
     async def match_entity_names(
         self,
