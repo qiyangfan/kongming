@@ -520,4 +520,4 @@ jobs:
       - run: npx --yes @taplo/cli@0.7.0 fmt --check apps/api/pyproject.toml apps/agent/pyproject.toml packages/liannu/pyproject.toml .gitleaks.toml
       - run: uvx zizmor==1.32.0 .github/workflows
       # 编排语义:变量插值/服务引用(CI 用 docker compose,本地 make 用 podman)
-      - run: KM_DB_PASSWORD=ci KM_INTERNAL_TOKEN=ci KM_AGENT_LLM_API_KEY=ci docker compose -f infra/docker-compose.yml config -q
+      - run: KM_DB_PASSWORD=ci KM_INTERNAL_TOKEN=ci KM_AGENT_LLM_API_KEY=ci KM_REDIS_PASSWORD=ci docker compose -f infra/docker-compose.yml config -q
