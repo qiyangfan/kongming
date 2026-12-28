@@ -80,7 +80,10 @@
   redis-py 8.x 的维护通知机制在 socket_timeout=None 时会给阻塞读强塞 5-10s
   隐式超时——阻塞命令必须显式配大于 block 值的 socket_timeout,否则续读会
   静默提前中断。security-cov 分模块地板现值:sqlfw ≥85、guardrail ≥79;
-  覆盖率对 guardrail 多行调用块有低估伪影(实测执行但行不记账,成因未明),
+  api 覆盖率配置必须保持 `concurrency = ["greenlet", "thread"]`:sqlalchemy
+  async 经 greenlet 桥执行同步引擎,greenlet 切换不带追踪态,缺此配置时
+  追踪器帧归属错位——行事件错记进无关文件(假覆盖)或整块漏记(典型症状
+  是 async handler 里 await 之后的行块与构造调用行报 missing)。
   勿按 missing 行数推断死代码。
 - 结构腐化修复批次(2026-12-26,owner 直令全量修复,未走 openspec;第一批
   2026-12-25 已随 28963bb 入库):rag 三大文件拆分——`documents_service.py`

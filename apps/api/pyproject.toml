@@ -569,6 +569,10 @@ packages = ["kongming"]
 [tool.coverage.run]
 source = ["kongming"]
 branch = true
+# sqlalchemy async 经 greenlet 桥执行同步引擎,greenlet 切换不带追踪态,
+# 缺此配置时追踪器帧归属错位:行事件错记进无关文件(假覆盖)或整块漏记。
+# concurrency=greenlet 跨切换保存/恢复追踪态;thread 保留线程池路径的既有覆盖行为。
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 show_missing = true
