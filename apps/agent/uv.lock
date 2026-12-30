@@ -835,7 +835,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.143" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "langgraph", specifier = ">=1.2,<2" },
-    { name = "liannu", specifier = "==3.0.2" },
+    { name = "liannu", specifier = "==4.0.0" },
     { name = "openai", specifier = ">=3,<4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.7" },
@@ -979,11 +979,16 @@ wheels = [
 
 [[package]]
 name = "liannu"
-version = "3.0.2"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3b/77/b8a045c464e8f756ae2f121b61a520788ecd5b6884dd753accc998294bd9/liannu-3.0.2.tar.gz", hash = "sha256:6808a285bc80ab21180f78540429fb362bc2ab5c2b4004064d50226ee8949d61", size = 589544, upload-time = "2026-12-23T01:20:50.999Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/43/933c06b129d0442f3f025d1ef4272922247772ddeaf626463bb6b8d58236/liannu-4.0.0.tar.gz", hash = "sha256:5bc46cec89a37625d191a9fc1168eb19c1ee6ece980dff99195ebc1cbd26a0d8", size = 749671, upload-time = "2026-12-30T08:47:59.64Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/df/49/d1a46030543443fd5894ac18f78c6d154ba6d7db877163cc4f30ceeca13f/liannu-3.0.2-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:338ac50ca9c496dfcf2e788663c92a003ab133d6ce87f383e8ec002a061d3581", size = 6533791, upload-time = "2026-12-23T01:20:48.971Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/fb/33f8b16bde046516a0c5df8061fd71df37d2a0856ac659ca982d6c954564/liannu-4.0.0-cp39-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:0e7b55d84ecc53201700c6e3c01c62a33b5c2ca6603952f14c666cec8a1a4ec0", size = 14430500, upload-time = "2026-12-30T08:46:33.349Z" },
+    { url = "https://files.pythonhosted.org/packages/86/1e/3699907dcb3678ffd7d9fc388514273867800e5465547c8a1bd2ac905c87/liannu-4.0.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:eea78b75e18eabaa82136610556aa442ca2080e238eef7172c0523f59297bf4d", size = 7298593, upload-time = "2026-12-30T08:46:51.267Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/ec/e32fd56185334f0bcae07121efe13db1a07f8b61f4059d45287fb4695000/liannu-4.0.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:07e6aa0f8467da7d910bf19cd9f2bf59e3a3f2ead9bc04f2683f411577f50e0f", size = 7854414, upload-time = "2026-12-30T08:47:07.384Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/84/ab4af25fcdac44a15ed10d84a1b976c5e2a05d974aadd79098a6bd0f9465/liannu-4.0.0-cp39-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:3ce53eadd526cf21f2e5e306d21eda25c666d9d46ec80b6649df277290e7894f", size = 7478856, upload-time = "2026-12-30T08:47:23.333Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/1a/cc691d55a01f539cbde73e2e96b15a7bd10239f4ee8b14edd25ab07de95f/liannu-4.0.0-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a739e5708a1084024582ba40b435281872e99a7be599ce24bc2c356d03c9357d", size = 8126617, upload-time = "2026-12-30T08:47:40.728Z" },
+    { url = "https://files.pythonhosted.org/packages/55/e7/055e54b496f833178d9814822ec1f78a525eea678c2a21f791e1afbb7db3/liannu-4.0.0-cp39-abi3-win_amd64.whl", hash = "sha256:e4891c5352013c1439a6f52b7c455d5db86431ee1f97381927d73f5e5b7143bf", size = 8309322, upload-time = "2026-12-30T08:47:57.268Z" },
 ]
 
 [[package]]

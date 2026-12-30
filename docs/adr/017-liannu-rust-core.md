@@ -118,3 +118,8 @@ liannu 的核心计算(深度预扫描、SQL 解析、防火墙三闸、schema �
   （wheel 安装），本地工作区路径依赖已移除；独立 checkout 安装已验证（独立 clone
   后 `uv sync` 与契约测试通过）。仓库暂无应用级 Dockerfile，「容器构建」待容器化
   立项时以 PyPI 来源自然满足。
+- 2026-12-30：API 与 Agent 升级到 PyPI `liannu==4.0.0`。4.0.0 保留 Kongming 使用的
+  Python 接口：API 调用 `Engine.check`、`Engine.guard`、`Engine.interpret`、
+  `Engine.workload` 与 `self_check`，Agent 调用 `Engine.check` 与 `self_check`；移除的
+  `dialect_tier` 字段未被 Kongming 消费。继续保留双轨与内置回退；两个应用锁文件分别固定
+  4.0.0，回退时将两个声明与锁文件一并恢复到 3.0.2。
