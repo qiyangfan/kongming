@@ -99,6 +99,7 @@ class AgentState(TypedDict, total=False):
     skill_terms: NotRequired[str]  # Skill Pack 术语段
     skill_examples: NotRequired[str]  # 黄金示例段(禁令前缀)
     fallback_type: NotRequired[str]  # 兜底轮分类(闲聊/澄清;诊断字段)
+    clarify_options: NotRequired[list[str]]  # 仅澄清早退携带的自足问句候选(瞬时字段)
     # 上一轮兜底分类(控制面随载荷注入;CLARIFY 时本轮不再命中澄清,防循环)
     last_fallback: NotRequired[str]
     # 上一轮澄清问句(控制面随载荷注入;与用户补充回答一起做指代消解)

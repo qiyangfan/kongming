@@ -15506,6 +15506,16 @@
             ],
             "title": "Fallback Type"
           },
+          "clarify_options": {
+            "items": {
+              "type": "string",
+              "maxLength": 240
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Clarify Options",
+            "description": "仅澄清终态提供的完整候选问句；其他结果为空。"
+          },
           "message_id": {
             "anyOf": [
               {

@@ -13,6 +13,7 @@ import json
 from typing import cast
 
 import pytest
+from pydantic import ValidationError
 
 from kongming_agent import deps
 from kongming_agent.graph.budget import estimate_tokens
@@ -26,8 +27,25 @@ from kongming_agent.graph.intent_nodes import (
 )
 from kongming_agent.graph.nodes import route_after_retrieve
 from kongming_agent.graph.state import AgentState, ExecutionResult
+from kongming_agent.query_contract import QueryOut, _build_query_out
 
 _ROUTE_OK = '{"intent":"data","confidence":0.99,"reason":"问的是数量"}'
+
+
+@pytest.mark.parametrize("options", [["a"] * 5, ["a" * 241, "b"]])
+def test_query_out_rejects_oversized_clarify_options(options: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        QueryOut(success=False, clarify_options=options)
+
+
+def test_build_query_out_sanitizes_clarify_options() -> None:
+    out = _build_query_out(
+        {
+            "fallback_type": "CLARIFY",
+            "clarify_options": ["  请按\n月统计\x00", "按年统计"],
+        }
+    )
+    assert out.clarify_options == ["请按 月统计", "按年统计"]
 
 
 class _Llm:
@@ -36,8 +54,10 @@ class _Llm:
     def __init__(self, answers: list[str], *, sleep_sec: float = 0.0) -> None:
         self.answers = list(answers)
         self.sleep_sec = sleep_sec
+        self.calls: list[dict[str, object]] = []
 
     async def chat(self, system: str, user: str, **kw: object) -> str:
+        self.calls.append(kw)
         if self.sleep_sec:
             await asyncio.sleep(self.sleep_sec)
         if not self.answers:
@@ -53,7 +73,7 @@ class _Llm:
 def test_parse_intent_route_accepts_three_states() -> None:
     for intent in ("data", "knowledge", "fused"):
         parsed = parse_intent_route(f'{{"intent":"{intent}","confidence":0.9,"reason":"r"}}')
-        assert parsed == (intent, 0.9, "r", False, "", ())
+        assert parsed == (intent, 0.9, "r", False, "", (), ())
 
 
 def test_parse_intent_route_subqueries_gated_and_trimmed() -> None:
@@ -124,6 +144,32 @@ async def test_route_intent_passes_subqueries_only_for_doc_channels(
     )
     out = await route_intent({"trace_id": "t", "tenant_key": "d", "question": "上个月销售额"})
     assert "doc_subqueries" not in out
+
+
+async def test_route_intent_output_budget_fits_maximum_clarify_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    options = [f"按{subject * 118}统计" for subject in ("日期", "渠道", "门店", "商品")]
+    llm = _Llm(
+        [
+            json.dumps(
+                {
+                    "intent": "data",
+                    "confidence": 0.99,
+                    "ambiguous": True,
+                    "clarify_question": "请选择统计口径",
+                    "clarify_options": options,
+                },
+                ensure_ascii=False,
+            )
+        ]
+    )
+    monkeypatch.setattr(deps, "get_llm", lambda: llm)
+
+    out = await route_intent({"trace_id": "t", "tenant_key": "d", "question": "帮我看看销售情况"})
+
+    assert out["clarify_options"] == options
+    assert llm.calls[0]["max_tokens"] == 1200
 
 
 async def test_route_intent_llm_error_falls_back_without_intent(

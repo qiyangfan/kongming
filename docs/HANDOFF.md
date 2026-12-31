@@ -41,8 +41,9 @@
 
 ## OpenSpec 与评测
 
-- 当前活动 change 为 `2026-12-23-clarify-clickable-options`，目标是让澄清反问返回结构化
-  候选并由 Web 渲染为可点选项；实施前读取该 change 的 proposal、design、spec、tasks。
+- 时间口径与意图路由澄清可返回最多 4 条候选，每条不超过 240 字；异常候选会被丢弃，不影响
+  原反问。Web 仅在当前页面保存选项，点击后按普通问句提交；选项不写入服务端历史，重新载入后
+  不恢复。后续按真实反馈观察候选质量；若反问与按钮表达重复，再评估将反问改成引导语。
 - 全仓评审修复记录在 `openspec/changes/archive/2026-12-28-full-repo-code-review-fixes/`。
 - 评测题集、模型指纹、运行配方和逐题结论集中在 `apps/api/evals/README.md`。提示词、模型
   或题面变化会改变基线指纹，跨指纹结果不能直接判为回归。

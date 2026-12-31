@@ -7,13 +7,18 @@ import 面(测试与 api 侧按 kongming_agent.main 引用,行为零变化)。
 
 import json
 from collections.abc import AsyncIterator
-from typing import cast
+from typing import Annotated, cast
 
 # 本模块符号由 main.py/react_resume.py 跨模块复用;函数为消费入口而非死代码。
 # pyright: reportUnusedFunction=false, reportPrivateUsage=false
 from pydantic import BaseModel, Field
 
 from kongming_agent.diagnostics import diagnostics, flow_verdict
+from kongming_agent.graph.clarify_options import (
+    MAX_CLARIFY_OPTION_LENGTH,
+    MAX_CLARIFY_OPTIONS,
+    sanitize_clarify_options,
+)
 from kongming_agent.graph.react.state import ReactState
 from kongming_agent.graph.state import (
     DEFAULT_DATASOURCE_KEY,
@@ -73,6 +78,9 @@ class QueryOut(BaseModel):
     related_references: list[dict[str, str]] = []
     # 兜底轮分类(CHITCHAT/CLARIFY;管理面诊断,api 落库不进用户响应)
     fallback_type: str | None = None
+    clarify_options: list[Annotated[str, Field(max_length=MAX_CLARIFY_OPTION_LENGTH)]] = Field(
+        default_factory=list[str], max_length=MAX_CLARIFY_OPTIONS
+    )
     # 仅挂载用量收集器的 /query_react 请求会返回明细。
     usage_records: list[dict[str, object]] = []
 
@@ -177,6 +185,11 @@ def _build_query_out(final: dict[str, object]) -> QueryOut:
         sources=diag.sources,
         related_references=diag.related_references,
         fallback_type=diag.fallback,
+        clarify_options=(
+            sanitize_clarify_options(final.get("clarify_options"))
+            if diag.fallback == "CLARIFY"
+            else []
+        ),
         summary=summary if isinstance(summary, str) else "",
         # isinstance 守卫后 cast 收窄(守卫产物元素/键型仍 Unknown;cast 运行时恒等)
         insights=cast("list[dict[str, str]]", insights) if isinstance(insights, list) else [],

@@ -14,6 +14,7 @@ from kongming_agent.graph.citations import (
     strip_negative_citations,
     surviving_markers,
 )
+from kongming_agent.graph.clarify_options import sanitize_clarify_options
 from kongming_agent.graph.dialogue import CHITCHAT_SEMANTIC_REPLY
 from kongming_agent.graph.doc_prompt import (
     FUSED_ANSWER_SYSTEM,
@@ -95,6 +96,8 @@ _CLARIFY_METRIC_SIGNALS = (
 )
 # 开放表述(看情况/分析趋势)保留澄清:此时缺的是口径而非指标词
 _CLARIFY_OPEN_SIGNALS = ("情况", "看看", "看一下", "分析", "怎么样", "如何", "表现", "趋势")
+_INTENT_ROUTE_MAX_OUTPUT_TOKENS = 1200
+_INTENT_ROUTE_MAX_SUBQUERIES = 3
 
 
 def clarify_suppressed(question: str, intent: str) -> bool:
@@ -110,12 +113,37 @@ def clarify_suppressed(question: str, intent: str) -> bool:
     return any(token in question for token in _CLARIFY_METRIC_SIGNALS)
 
 
-def parse_intent_route(raw: str) -> tuple[str, float, str, bool, str, tuple[str, ...]] | None:
+def _normalized_route_strings(
+    raw: object,
+    *,
+    limit: int,
+    max_length: int | None = None,
+) -> tuple[str, ...]:
+    """把路由数组收敛为去空白、去重且有长度上限的字符串项。"""
+    if not isinstance(raw, list):
+        return ()
+    values: list[str] = []
+    for item in cast("list[object]", raw):
+        if not isinstance(item, str):
+            continue
+        value = item.strip()
+        if not value or (max_length is not None and len(value) > max_length) or value in values:
+            continue
+        values.append(value)
+        if len(values) == limit:
+            break
+    return tuple(values)
+
+
+def parse_intent_route(
+    raw: str,
+) -> tuple[str, float, str, bool, str, tuple[str, ...], tuple[str, ...]] | None:
     """路由 LLM 输出解析(纯函数):JSON {intent, ambiguous, clarify_question,
-    confidence, reason, subqueries}。intent 越域 / 置信缺失或不可解析 /
+    confidence, reason, subqueries, clarify_options}。intent 越域 / 置信缺失或不可解析 /
     置信越界 [0,1] → None(调用方回退词表);ambiguous 无澄清问句时收
     false(fail-open,不可执行的判定不放行)。subqueries 仅知识/融合态保留,
-    去空白、去重、滤非字符串后上限 3 条;其余意图与非数组形态收空。"""
+    去空白、去重、滤非字符串后上限 3 条;clarify_options 仅保留 2–4 条
+    不超 240 字的完整选项,畸形形态收空。"""
     parsed = parse_summary_json(raw)
     intent = str(parsed.get("intent", "")).strip().lower()
     if intent not in VALID_INTENTS:
@@ -131,25 +159,22 @@ def parse_intent_route(raw: str) -> tuple[str, float, str, bool, str, tuple[str,
     clarify = clarify_raw.strip() if isinstance(clarify_raw, str) else ""
     if ambiguous and not clarify:
         ambiguous = False
-    subqueries: list[str] = []
     raw_subs = parsed.get("subqueries")
-    if intent in (INTENT_KNOWLEDGE, INTENT_FUSED) and isinstance(raw_subs, list):
-        for item in cast("list[object]", raw_subs):
-            if not isinstance(item, str):
-                continue
-            sub = item.strip()
-            if not sub or sub in subqueries:
-                continue
-            subqueries.append(sub)
-            if len(subqueries) >= 3:
-                break
+    subqueries = (
+        _normalized_route_strings(raw_subs, limit=_INTENT_ROUTE_MAX_SUBQUERIES)
+        if intent in (INTENT_KNOWLEDGE, INTENT_FUSED)
+        else ()
+    )
+    raw_options = parsed.get("clarify_options")
+    options = tuple(sanitize_clarify_options(raw_options)) if ambiguous else ()
     return (
         intent,
         confidence,
         str(parsed.get("reason", "")).strip(),
         ambiguous,
         clarify,
-        tuple(subqueries),
+        subqueries,
+        options,
     )
 
 
@@ -171,14 +196,14 @@ async def route_intent(state: AgentState) -> dict[str, object]:
     """
     question = effective_question(state)
     settings = Settings()
-    parsed: tuple[str, float, str, bool, str, tuple[str, ...]] | None = None
+    parsed: tuple[str, float, str, bool, str, tuple[str, ...], tuple[str, ...]] | None = None
     try:
         raw = await asyncio.wait_for(
             deps.get_llm().chat(
                 INTENT_ROUTE_SYSTEM,
                 f"用户问题:{question}\n\n输出 JSON:",
                 temperature=0.1,
-                max_tokens=400,
+                max_tokens=_INTENT_ROUTE_MAX_OUTPUT_TOKENS,
                 task="INTENT_ROUTE",  # 任务路由:小模型档(multi-model-routing,缺省主模型)
                 trace_id=state.get("trace_id"),
                 tenant_key=state.get("tenant_key"),
@@ -197,7 +222,7 @@ async def route_intent(state: AgentState) -> dict[str, object]:
             reason="llm_low_confidence" if parsed is not None else "llm_failed",
         )
         return {}
-    intent, confidence, reason, ambiguous, clarify, subqueries = parsed
+    intent, confidence, reason, ambiguous, clarify, subqueries, options = parsed
     # 闲聊兜底(spec「闲聊语义兜底判定」):判定口径=完全无取数意图;
     # 冲突时闲聊优先于澄清(无取数意图的输入无从澄清口径)
     if intent == INTENT_CHITCHAT:
@@ -236,6 +261,7 @@ async def route_intent(state: AgentState) -> dict[str, object]:
             "end_reason": END_NO_DATA,
             "error": clarify,
             "fallback_type": FALLBACK_CLARIFY,
+            "clarify_options": list(options),
         }
     _emit_route_trace(
         state.get("trace_id"),

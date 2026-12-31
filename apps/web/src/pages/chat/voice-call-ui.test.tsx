@@ -3,8 +3,10 @@
 
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRef, useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
+import type { SessionMessageOut } from "@kongming/api-client/api";
 
 import { ComposerBar } from "./composer-bar";
 import { ChatThread } from "./chat-thread";
@@ -428,6 +430,7 @@ describe("ChatThread 在途轮切换重建", () => {
       suggestions: { items: [], loading: false },
       finalized: null,
       finalizedMsg: null,
+      clarifyOptionsByMessageId: {},
       pendingConfirm: null,
       stoppedNotice: null,
       askError: null,
@@ -450,5 +453,45 @@ describe("ChatThread 在途轮切换重建", () => {
 
     unmount();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("ChatThread 历史澄清选项", () => {
+  it("点击已退位到历史消息的选项仍提交选项文本", async () => {
+    const onAsk = vi.fn();
+    const message: SessionMessageOut = {
+      id: "m-clarify-history",
+      role: "ASSISTANT",
+      status: "NO_DATA",
+      summary: "请选择统计口径",
+      attachments: [],
+    };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChatThread
+          sessionId="s-1"
+          messagesLoading={false}
+          messages={[message]}
+          suggestions={{ items: [], loading: false }}
+          streaming={null}
+          finalized={null}
+          finalizedMsg={null}
+          clarifyOptionsByMessageId={{ [message.id]: ["按事件时间统计"] }}
+          pendingConfirm={null}
+          stoppedNotice={null}
+          askError={null}
+          onAsk={onAsk}
+          onTraceId={vi.fn()}
+          onResult={vi.fn()}
+          onError={vi.fn()}
+          onAllResolved={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "按事件时间统计" }));
+    expect(onAsk).toHaveBeenCalledWith("按事件时间统计");
   });
 });

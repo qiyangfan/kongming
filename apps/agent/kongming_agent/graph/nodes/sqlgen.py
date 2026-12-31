@@ -78,16 +78,17 @@ async def generate(state: AgentState) -> dict[str, object]:
         and state.get("last_fallback") != FALLBACK_CLARIFY
     ):
         clarify_graph = clarification_graph(graph_for_clarify, state.get("schema_hint") or "")
-        clarify = sqltimebasis_clarification(question, clarify_graph)
-        if clarify:
+        clarification = sqltimebasis_clarification(question, clarify_graph)
+        if clarification:
             emit_event(
                 "trace",
                 {"node": "generate", "fields": {"kind": "clarify", "reason": "time_basis"}},
             )
             return {
                 "end_reason": END_NO_DATA,
-                "error": clarify,
+                "error": clarification[0],
                 "fallback_type": FALLBACK_CLARIFY,
+                "clarify_options": clarification[1],
             }
     hints = _sql_hints(state)
     extra = ""

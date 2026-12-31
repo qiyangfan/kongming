@@ -60,9 +60,26 @@ const schema = {
 
 const validate = ajv.compile(schema);
 const mod = standaloneCode(ajv, validate);
+const inlineUcs2Length = mod.replace(
+  /const (func\d+) = require\(["']ajv\/dist\/runtime\/ucs2length["']\)\.default;/g,
+  "const $1 = countCodePoints;",
+);
+const codePointHelper = `function countCodePoints(value) {
+  let length = 0;
+  for (const _ of value) length += 1;
+  return length;
+}
+`;
+const validatorMod =
+  inlineUcs2Length === mod
+    ? mod
+    : inlineUcs2Length.replace('"use strict";', `"use strict";\n${codePointHelper}`);
+if (/require\(["']ajv\//.test(validatorMod)) {
+  throw new Error("生成的 SSE 校验器仍依赖 Ajv 运行时，请先内联新增的运行时 helper。");
+}
 // 产物直接进 format:check 门禁,生成时即按仓库 prettier 配置定型(否则每次再生成都要手跑格式化)
 const prettierConfig = (await resolveConfig(outJs)) ?? {};
-const modFormatted = await format(`${mod}\n`, { ...prettierConfig, parser: "babel" });
+const modFormatted = await format(`${validatorMod}\n`, { ...prettierConfig, parser: "babel" });
 writeFileSync(outJs, modFormatted, "utf8");
 
 writeFileSync(

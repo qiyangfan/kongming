@@ -190,7 +190,7 @@ async def test_stream_happy_path_full_relay(
     fake_agent: dict[str, StreamFakeAgent],
 ) -> None:
     """全链:stage/sql/summary 透传+result 富化(与同步逐字段一致)+双消息落库。"""
-    reply = _pass_reply()
+    reply = dataclasses_replace(_pass_reply(), clarify_options=["非澄清轮不应透传"])
     first_agent = StreamFakeAgent(_frames_for(reply), reply=reply)
     _install(fake_agent, first_agent)
     _uid, token = await _user_with_chat_perm(session, make_user, "stream1")
@@ -218,6 +218,7 @@ async def test_stream_happy_path_full_relay(
         assert streamed.pop(k) is not None  # 两路都应携带落库 id
         synced.pop(k)
     assert streamed == synced
+    assert streamed["clarify_options"] == []
     # 落库:USER+ASSISTANT 两条
     sid = frames[-1][1]["session_id"]
     rows = await session.execute(

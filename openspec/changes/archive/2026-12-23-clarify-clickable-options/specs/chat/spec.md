@@ -4,15 +4,13 @@
 
 ### Requirement: 澄清轮可点选项
 
-问答响应 SHALL 纯增携带 `clarify_options`(字符串数组,缺省空):仅
-`fallback_type=CLARIFY` 轮语义有效(承载 agent 产出的自足候选选项文本),
-其余轮次 SHALL 恒为空;流式终态帧与同步响应 SHALL 同构携带。选项 SHALL NOT
-落库、SHALL NOT 进入历史回显(与 `fallback_type` 先例同构:瞬时 affordance,
-刷新丢失按钮而反问文本仍在)。web SHALL 在终态快照满足「澄清轮且选项非空」
-时把选项渲染为可点按钮,点击 SHALL 以该选项文本作为下一轮问句经既有发送
-通道提交(服务端防循环与「问句点名路径」放行逻辑自然接管,SHALL NOT 引入
-独立澄清状态或选项回执语义);历史消息与非澄清轮 SHALL NOT 渲染按钮;选项
-为空或旧版 Agent 未携带该字段 SHALL NOT 渲染按钮(纯文本反问呈现照旧)。
+问答响应 SHALL 携带缺省为空的 `clarify_options` 字符串数组;仅
+`fallback_type=CLARIFY` 时可非空,同步响应与流式终态 SHALL 同构。选项 SHALL
+最多 4 条且每条不超过 240 字;控制字符与连续空白 SHALL 规整为单个空格并裁剪
+首尾空白。选项 SHALL NOT 落库或进入历史回显。web SHALL 仅为当前页面内选项非空的澄清轮显示按钮;
+点击后以选项文本经既有通道提交下一轮问句。普通轮、历史消息、空选项及旧版
+Agent 响应 SHALL 不显示按钮,反问文本照常呈现。消息回查替换终态快照后,web
+SHALL 按消息 ID 在内存保留选项至会话切换或重新载入;SHALL NOT 保存到服务端。
 
 #### Scenario: 澄清轮响应携带选项
 

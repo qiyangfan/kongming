@@ -27,6 +27,7 @@ class ChatOutcome:
     error_detail: str | None = None
     # 兜底轮分类(CLARIFY=就问句口径反问,本轮不出 SQL);非兜底轮为空
     fallback_type: str | None = None
+    clarify_options: list[str] = field(default_factory=list[str])
     # messageId 打通:assistant 落库消息 id(反馈提交引用;不落库路径 None)
     # 记录执行时使用的数据源，与会话快照口径一致。
     message_id: str | None = None

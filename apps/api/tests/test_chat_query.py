@@ -556,6 +556,10 @@ async def test_clarify_reply_carries_fallback_type(
                 verdict="NO_DATA",
                 summary="请确认「门店」的统计口径:按员工所属门店,还是按库存所在门店统计?",
                 fallback_type="CLARIFY",
+                clarify_options=[
+                    "请按员工所属门店统计每个门店的租赁笔数",
+                    "请按库存所在门店统计每个门店的租赁笔数",
+                ],
             )
         ),
     )
@@ -564,6 +568,10 @@ async def test_clarify_reply_carries_fallback_type(
     )
     body = r.json()
     assert body["verdict"] == "NO_DATA" and body["fallback_type"] == "CLARIFY"
+    assert body["clarify_options"] == [
+        "请按员工所属门店统计每个门店的租赁笔数",
+        "请按库存所在门店统计每个门店的租赁笔数",
+    ]
     stored = (
         await session.execute(
             text(
@@ -574,6 +582,16 @@ async def test_clarify_reply_carries_fallback_type(
         )
     ).scalar_one()
     assert stored == "CLARIFY"
+    result_json = (
+        await session.execute(
+            text(
+                "SELECT result_json FROM public.chat_message "
+                "WHERE session_id=:i AND role='ASSISTANT'"
+            ),
+            {"i": body["session_id"]},
+        )
+    ).scalar_one()
+    assert "clarify_options" not in str(result_json)
     # 正常取数不带分类
     _install(fake_agent, FakeAgent(_pass_reply()))
     r = await client.post("/chat/query", json={"question": "各商品库存"}, headers=_auth(token))

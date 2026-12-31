@@ -1,6 +1,6 @@
 /* 对话页的会话侧数据与副作用:消息/建议查询、删除收敛、上下文取消闸、贴底跟随与中断恢复回查。 */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 
@@ -30,6 +30,19 @@ interface ChatSessionParams {
   stream: ChatStreamApi;
 }
 
+type RetainedClarifyOptions = {
+  contextKey: string;
+  byMessageId: Record<string, string[]>;
+};
+
+/** 切换上下文后清空仅保存在当前页面的澄清选项。 */
+export function retainedClarifyOptionsForContext(
+  retained: RetainedClarifyOptions,
+  contextKey: string,
+): RetainedClarifyOptions {
+  return retained.contextKey === contextKey ? retained : { contextKey, byMessageId: {} };
+}
+
 /** 订阅会话消息与冷启动建议，并驱动与流状态联动的副作用（删除收敛、取消闸、恢复回查、快照退位）。 */
 export function useChatSession(
   params: ChatSessionParams & {
@@ -39,6 +52,16 @@ export function useChatSession(
   const { sessionId, current, datasource, askError, stream, scroll } = params;
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const contextKey = JSON.stringify([sessionId, current, datasource]);
+  const [retainedOptions, setRetainedOptions] = useState<RetainedClarifyOptions>({
+    contextKey,
+    byMessageId: {},
+  });
+  useEffect(() => {
+    // 切换会话时清除临时选项，避免返回旧会话后再次显示。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRetainedOptions((retained) => retainedClarifyOptionsForContext(retained, contextKey));
+  }, [contextKey]);
 
   const messages = useQuery({
     // 键含租户+数据源双维度:切换即换档,不跨上下文残留
@@ -79,7 +102,11 @@ export function useChatSession(
     void qc.invalidateQueries({ queryKey: ["messages", sessionId ?? "-", current, datasource] });
     void qc.invalidateQueries({ queryKey: ["sessions", current] });
   }, [stream.stoppedNotice, qc, sessionId, current, datasource]);
-  useSnapshotRetire(stream, messages.data);
+  useSnapshotRetire(stream, messages.data, {
+    contextKey,
+    stateContextKey: retainedOptions.contextKey,
+    setRetainedOptions,
+  });
   // ScrollArea 视口仅在挂载后可用，内容变化后由该 hook 跟随贴底
   useFollowBottom({
     viewportRef: scroll.viewportRef,
@@ -94,7 +121,13 @@ export function useChatSession(
     [stream.finalized],
   );
 
-  return { messages, suggestions, finalizedMsg };
+  return {
+    messages,
+    suggestions,
+    finalizedMsg,
+    clarifyOptionsByMessageId:
+      retainedOptions.contextKey === contextKey ? retainedOptions.byMessageId : {},
+  };
 }
 
 /** 切换会话强制贴底(用户主动进入,从最新开始读)。 */
@@ -138,16 +171,31 @@ function useRouteShutdown(stream: ChatStreamApi): void {
 function useSnapshotRetire(
   stream: ChatStreamApi,
   messagesData: SessionMessageOut[] | undefined,
+  retained: {
+    contextKey: string;
+    stateContextKey: string;
+    setRetainedOptions: React.Dispatch<React.SetStateAction<RetainedClarifyOptions>>;
+  },
 ): void {
   useEffect(() => {
     const snap = stream.finalized;
     if (!snap) return;
     const mid = snap.out.message_id;
     if (mid && messagesData?.some((m) => m.id === mid)) {
+      const options = snap.out.fallback_type === "CLARIFY" ? (snap.out.clarify_options ?? []) : [];
+      if (options.length > 0 && retained.stateContextKey === retained.contextKey) {
+        retained.setRetainedOptions((current) => ({
+          contextKey: retained.contextKey,
+          byMessageId: {
+            ...retainedClarifyOptionsForContext(current, retained.contextKey).byMessageId,
+            [mid]: options,
+          },
+        }));
+      }
       stream.setFinalized(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messagesData, stream.finalized]);
+  }, [messagesData, retained, stream.finalized]);
 }
 
 interface RecoveryResumeParams {

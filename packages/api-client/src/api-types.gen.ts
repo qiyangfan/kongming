@@ -4162,6 +4162,11 @@ export interface components {
             error_detail?: string | null;
             /** Fallback Type */
             fallback_type?: string | null;
+            /**
+             * Clarify Options
+             * @description 仅澄清终态提供的完整候选问句；其他结果为空。
+             */
+            clarify_options?: string[];
             /** Message Id */
             message_id?: string | null;
             /**

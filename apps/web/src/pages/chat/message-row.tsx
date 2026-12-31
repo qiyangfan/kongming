@@ -9,6 +9,8 @@ import type { ChatQueryOut, SessionMessageOut } from "@kongming/api-client/api";
 import { snapshotStatus } from "@kongming/api-client/turn-stop";
 import { cellText } from "@kongming/api-client/utils";
 
+export type SyntheticMessage = SessionMessageOut & { clarifyOptions: string[] };
+
 /** 附件徽标(user 气泡两处共用:历史回显与即时快照) */
 function AttachmentBadge({ items }: { items: { [key: string]: unknown }[] }) {
   if (items.length === 0) return null;
@@ -21,7 +23,8 @@ function AttachmentBadge({ items }: { items: { [key: string]: unknown }[] }) {
   );
 }
 
-export function toSyntheticMessage(out: ChatQueryOut): SessionMessageOut {
+/** 把同步响应映射为即时消息快照，并保留仅当前轮可用的澄清选项。 */
+export function toSyntheticMessage(out: ChatQueryOut): SyntheticMessage {
   return {
     // message_id 缺失(落库容错分支)置空串:FeedbackActions 的 !msg.id 守卫
     // 与 EXPLAIN 入口({msg.sql && ...}同上)天然不渲染,避免非 UUID 直传 422
@@ -54,6 +57,7 @@ export function toSyntheticMessage(out: ChatQueryOut): SessionMessageOut {
     corrected_sql: null,
     feedback_comment: null,
     attachments: out.attachments ?? [], // 终态快照同源
+    clarifyOptions: out.fallback_type === "CLARIFY" ? (out.clarify_options ?? []) : [],
   };
 }
 
@@ -74,12 +78,20 @@ export function UserTurn({
 }
 
 /* 只比较消息引用，避免每个流事件都重渲染历史消息。 */
-export const MessageRow = memo(function MessageRow({ m }: { m: SessionMessageOut }) {
+export const MessageRow = memo(function MessageRow({
+  m,
+  clarifyOptions = [],
+  onAsk,
+}: {
+  m: SessionMessageOut;
+  clarifyOptions?: string[];
+  onAsk?: ((question: string) => void) | undefined;
+}) {
   if (m.role === "USER")
     return <UserTurn question={m.question} attachments={m.attachments ?? []} />;
   return (
     <div className="max-w-full">
-      <AssistantCard msg={m} />
+      <AssistantCard msg={m} clarifyOptions={clarifyOptions} onAsk={onAsk} />
     </div>
   );
 });

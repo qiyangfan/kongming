@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import cast
 
+from kongming_agent.graph.clarify_options import sanitize_clarify_options
 from kongming_agent.schemagraph import ROLE_AMOUNT, ROLE_EVENT, GraphTable, SchemaGraph
 from kongming_agent.sqlprecheck import option_label
 from kongming_agent.sqlquery import table_label
@@ -131,8 +132,8 @@ def time_basis_hint(question: str, graph: SchemaGraph) -> str:
     return ""
 
 
-def time_basis_clarification(question: str, graph: SchemaGraph) -> str | None:
-    """事件与金额时间口径两可时生成一句澄清反问;可判定或单一指标返回 None。"""
+def time_basis_clarification(question: str, graph: SchemaGraph) -> tuple[str, list[str]] | None:
+    """事件与金额时间口径两可时返回反问和对应的两条自足选项。"""
     if not graph.complete:
         return None
     event_tables = [
@@ -159,9 +160,17 @@ def time_basis_clarification(question: str, graph: SchemaGraph) -> str | None:
     amount_name = table_label(amount_tables[0])
     event_time = _temporal_labels(event_tables)
     amount_time = _temporal_labels(amount_tables)
+    event_option = f"按{option_label(event_name)}（{event_time}）统计"
+    amount_option = f"按{option_label(amount_name)}（{amount_time}）统计"
+    options = sanitize_clarify_options(
+        [
+            f"请按{option_label(event_name)}（{event_time}）统计：{question}",
+            f"请按{option_label(amount_name)}（{amount_time}）统计：{question}",
+        ]
+    )
     return (
-        f"请确认时间口径：按{option_label(event_name)}（{event_time}）统计，"
-        f"还是按{option_label(amount_name)}（{amount_time}）统计？"
+        f"请确认时间口径：{event_option}，还是{amount_option}？",
+        options,
     )
 
 

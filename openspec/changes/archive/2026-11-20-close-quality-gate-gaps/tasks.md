@@ -14,4 +14,4 @@
 
 - [x] 3.1 `make api-check` exit 0（ruff/pyright/mypy/pylint/import-linter/deptry/pytest）
 - [x] 3.2 `make liannu-check` exit 0
-- [ ] 3.3 推送后 CI 实跑（外部账单/授权）
+- [阻塞] 3.3 推送后 CI 实跑（外部账单问题已解决；仍需用户明确推送授权，授权后推送并核对远端 CI 结果）

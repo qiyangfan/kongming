@@ -117,6 +117,11 @@ class ChatQueryOut(BaseModel):
     # 兜底轮分类:CLARIFY=系统就问句口径反问(本轮不出 SQL,summary 是反问);
     # 其余情况为空。verdict 同时呈 NO_DATA,调用方据此区分反问与取数失败
     fallback_type: str | None = None
+    clarify_options: list[Annotated[str, Field(max_length=240)]] = Field(
+        default_factory=list[str],
+        max_length=4,
+        description="仅澄清终态提供的完整候选问句；其他结果为空。",
+    )
     # messageId 打通:assistant 落库消息 id(反馈提交引用)+执行数据源快照
     message_id: str | None = None
     datasource_key: str = DEFAULT_DATASOURCE_KEY
@@ -191,6 +196,7 @@ def to_chat_query_out(o: ChatOutcome) -> ChatQueryOut:
         error=o.error,
         error_detail=o.error_detail,
         fallback_type=o.fallback_type,
+        clarify_options=o.clarify_options if o.fallback_type == "CLARIFY" else [],
         message_id=o.message_id,
         datasource_key=o.datasource_key,
         pending_tool_calls=[

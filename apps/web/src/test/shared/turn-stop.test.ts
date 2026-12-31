@@ -26,6 +26,12 @@ describe("snapshotStatus", () => {
     expect(snapshotStatus(out({ verdict: "NO_DATA" }))).toBe("NO_DATA");
     expect(snapshotStatus(out({ verdict: "ERROR" }))).toBe("FAILED");
   });
+
+  it("澄清类型优先于不一致的成功状态", () => {
+    expect(snapshotStatus(out({ success: true, verdict: "PASS", fallback_type: "CLARIFY" }))).toBe(
+      "NO_DATA",
+    );
+  });
 });
 
 describe("取消结果 → 停止提示", () => {

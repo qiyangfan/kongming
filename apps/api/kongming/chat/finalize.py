@@ -200,6 +200,7 @@ def _assemble_outcome(
         retry_count=reply.retry_count,
         error=view.error,
         fallback_type=reply.fallback_type,
+        clarify_options=(reply.clarify_options if reply.fallback_type == "CLARIFY" else []),
         error_detail=view.error_detail,
         message_id=committed.mid,
         datasource_key=datasource_key,

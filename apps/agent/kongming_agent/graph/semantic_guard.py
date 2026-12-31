@@ -18,7 +18,10 @@ def clarification_graph(graph: SchemaGraph, schema_hint: str) -> SchemaGraph:
 
 
 def _clarify_turn(
-    verdict: sqlsemantic.SemanticGuardResult, text: str, reason: str
+    verdict: sqlsemantic.SemanticGuardResult,
+    text: str,
+    reason: str,
+    options: list[str] | None = None,
 ) -> dict[str, object]:
     """澄清反问的终态产物:本轮不出 SQL,下一轮由控制面按澄清轮衔接。"""
     emit_event("trace", {"node": "validate", "fields": {"kind": "clarify", "reason": reason}})
@@ -27,6 +30,7 @@ def _clarify_turn(
         "end_reason": END_NO_DATA,
         "error": text,
         "fallback_type": FALLBACK_CLARIFY,
+        "clarify_options": options or [],
     }
 
 
@@ -42,7 +46,7 @@ def _semantic_clarification(
     clarify = sqltimebasis.time_basis_clarification(
         question, clarification_graph(graph, state.get("schema_hint") or "")
     )
-    return None if clarify is None else _clarify_turn(verdict, clarify, "time_basis")
+    return None if clarify is None else _clarify_turn(verdict, clarify[0], "time_basis", clarify[1])
 
 
 def _attribution_clarification(

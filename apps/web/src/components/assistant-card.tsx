@@ -25,6 +25,7 @@ import { FeedbackActions } from "@/components/assistant-feedback";
 import { ExportButtons } from "@/components/assistant-export";
 import { ExplainCollapsible } from "@/components/assistant-explain";
 import { MetricProvenancePanel } from "@/components/metric-provenance-panel";
+import { Button } from "@kongming/ui/button";
 
 type ChatResult = Exclude<SessionMessageOut["result"], null | undefined>;
 type ChartCandidate = NonNullable<ChatResult["chart_candidates"]>[number];
@@ -121,7 +122,15 @@ function RejectedCard({ msg }: { msg: SessionMessageOut }) {
 }
 
 /* 知识未覆盖如实说明——中性说明卡(非失败),文案在 summary;反馈保留:数据源不对/答案没帮上忙恰是高价值信号 */
-function NoDataCard({ msg }: { msg: SessionMessageOut }) {
+function NoDataCard({
+  msg,
+  clarifyOptions = [],
+  onAsk,
+}: {
+  msg: SessionMessageOut;
+  clarifyOptions?: string[];
+  onAsk?: ((question: string) => void) | undefined;
+}) {
   return (
     <div className="space-y-3">
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm">
@@ -130,6 +139,22 @@ function NoDataCard({ msg }: { msg: SessionMessageOut }) {
           {msg.summary ?? "当前数据源未找到回答该问题所需的数据,可切换数据源或调整问法后重试"}
         </p>
       </div>
+      {onAsk && clarifyOptions.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {clarifyOptions.map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal py-2 text-left"
+              onClick={() => onAsk(option)}
+            >
+              {option}
+            </Button>
+          ))}
+        </div>
+      )}
       <FeedbackActions msg={msg} />
     </div>
   );
@@ -339,12 +364,22 @@ function ResultCard({
 }
 
 /* 状态分派：拦截/无数据/失败/已取消各自渲染专属卡片；其余按产物渲染结果或报告卡。 */
-export function AssistantCard({ msg }: { msg: SessionMessageOut }) {
+export function AssistantCard({
+  msg,
+  clarifyOptions,
+  onAsk,
+}: {
+  msg: SessionMessageOut;
+  clarifyOptions?: string[];
+  onAsk?: ((question: string) => void) | undefined;
+}) {
   // 融合消息:正文引用角标定位来源条目(与 DocumentCard 同机制;
   // hook 须在条件返回前调用)
   const { activeKey, highlight } = useCitationHighlight();
   if (msg.status === "REJECTED") return <RejectedCard msg={msg} />;
-  if (msg.status === "NO_DATA") return <NoDataCard msg={msg} />;
+  if (msg.status === "NO_DATA") {
+    return <NoDataCard msg={msg} clarifyOptions={clarifyOptions ?? []} onAsk={onAsk} />;
+  }
   if (msg.status === "FAILED") return <FailedCard msg={msg} />;
   if (msg.status === "CANCELLED") return <CancelledCard />;
 

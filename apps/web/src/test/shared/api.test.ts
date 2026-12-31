@@ -145,6 +145,47 @@ describe("dispatchSseBlock 分帧与分发", () => {
   });
 });
 
+const clarifyFrameBase = {
+  session_id: null,
+  success: false,
+  verdict: "NO_DATA",
+  summary: "请选择统计口径",
+  insights: [],
+  stats: {},
+  columns: [],
+  rows: [],
+  sql: "",
+  chart: { type: "table" },
+  retry_count: 0,
+  error: null,
+  fallback_type: "CLARIFY",
+};
+
+describe("澄清选项流式契约", () => {
+  it("超出上限的终态帧跳过,代理对 UTF-16 字符按 Unicode 字符计数", () => {
+    const results: unknown[] = [];
+    const validUnicode = apiModule.dispatchSseBlock(
+      `data: ${JSON.stringify({
+        type: "result",
+        data: { ...clarifyFrameBase, clarify_options: ["🌟".repeat(240)] },
+      })}`,
+      {},
+    );
+    expect(validUnicode).toBe(true);
+    for (const clarify_options of [
+      ["a", "b", "c", "d", "e"],
+      ["a".repeat(241), "b"],
+    ]) {
+      const ok = apiModule.dispatchSseBlock(
+        `data: ${JSON.stringify({ type: "result", data: { ...clarifyFrameBase, clarify_options } })}`,
+        { onResult: (data) => results.push(data) },
+      );
+      expect(ok).toBe(false);
+    }
+    expect(results).toEqual([]);
+  });
+});
+
 describe("humanizeErrorText 错误码转译", () => {
   it("HTTP 状态码形态转中文", () => {
     expect(apiModule.humanizeErrorText("HTTP 429")).toBe("操作过于频繁,请稍后再试");

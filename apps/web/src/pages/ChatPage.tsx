@@ -68,7 +68,7 @@ export default function ChatPage() {
   const { markForceBottom, setTraceId } = stream;
   const report = useReportDialog(datasource, sessionIdRef);
 
-  const { messages, suggestions, finalizedMsg } = useChatSession({
+  const { messages, suggestions, finalizedMsg, clarifyOptionsByMessageId } = useChatSession({
     sessionId,
     current,
     datasource,
@@ -76,7 +76,6 @@ export default function ChatPage() {
     stream,
     scroll: { viewportRef, followBottom, setFollowBottom },
   });
-
   useForceBottomOnSessionChange(sessionId, stream, { setFollowBottom });
 
   const streaming = stream.streaming;
@@ -101,6 +100,7 @@ export default function ChatPage() {
           streaming={streaming}
           finalized={stream.finalized}
           finalizedMsg={finalizedMsg}
+          clarifyOptionsByMessageId={clarifyOptionsByMessageId}
           pendingConfirm={stream.pendingConfirm}
           stoppedNotice={stream.stoppedNotice}
           askError={askError}

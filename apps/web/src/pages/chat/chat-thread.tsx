@@ -1,5 +1,6 @@
 /* 消息流：骨架屏、空态、历史消息、终态快照/在途轮、待确认卡与错误提示。 */
 
+import { useCallback, useEffect, useRef } from "react";
 import { Info, TriangleAlert } from "lucide-react";
 
 import { AssistantCard } from "@/components/assistant-card";
@@ -16,8 +17,10 @@ import {
 } from "@kongming/api-client/turn-stop";
 
 import { EmptyState } from "./empty-state";
-import { MessageRow, UserTurn } from "./message-row";
+import { MessageRow, UserTurn, type SyntheticMessage } from "./message-row";
 import type { PendingConfirm, StreamingTurnStart } from "./use-chat-stream";
+
+const EMPTY_CLARIFY_OPTIONS: string[] = [];
 
 interface ChatThreadProps {
   sessionId: string | undefined;
@@ -26,7 +29,8 @@ interface ChatThreadProps {
   suggestions: { items?: string[] | undefined; loading: boolean };
   streaming: StreamingTurnStart | null;
   finalized: { question: string; out: ChatQueryOut } | null;
-  finalizedMsg: SessionMessageOut | null;
+  finalizedMsg: SyntheticMessage | null;
+  clarifyOptionsByMessageId: Record<string, string[]>;
   pendingConfirm: PendingConfirm | null;
   stoppedNotice: StopNotice | null;
   askError: string | null;
@@ -76,13 +80,22 @@ function ConversationBody(props: ChatThreadProps) {
   return (
     <>
       {messages?.map((m) => (
-        <MessageRow key={m.id} m={m} />
+        <MessageRow
+          key={m.id}
+          m={m}
+          clarifyOptions={props.clarifyOptionsByMessageId[m.id] ?? EMPTY_CLARIFY_OPTIONS}
+          onAsk={props.onAsk}
+        />
       ))}
       {finalized && !streaming && finalizedMsg && (
         <>
           <UserTurn question={finalized.question} attachments={finalized.out.attachments ?? []} />
           <div className="max-w-full">
-            <AssistantCard msg={finalizedMsg} />
+            <AssistantCard
+              msg={finalizedMsg}
+              clarifyOptions={finalizedMsg.clarifyOptions}
+              onAsk={props.onAsk}
+            />
           </div>
         </>
       )}
@@ -179,9 +192,15 @@ function ThreadBody(props: ChatThreadProps) {
 
 /** 消息流列容器。 */
 export function ChatThread(props: ChatThreadProps) {
+  const onAskRef = useRef(props.onAsk);
+  useEffect(() => {
+    onAskRef.current = props.onAsk;
+  }, [props.onAsk]);
+  const onAsk = useCallback((question: string) => onAskRef.current(question), []);
+
   return (
     <div className="mx-auto max-w-3xl space-y-5 px-4 py-6">
-      <ThreadBody {...props} />
+      <ThreadBody {...props} onAsk={onAsk} />
     </div>
   );
 }

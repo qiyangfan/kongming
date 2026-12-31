@@ -6,6 +6,7 @@
 """
 
 import logging
+import unicodedata
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -26,6 +27,9 @@ ABORT_TIMEOUT_SEC = 3.0  # 中止请求的等待上限(等不到即由调用方�
 MODELS_TIMEOUT_SEC = 10.0
 # 记忆提取/标题改写/会话摘要等后台回调的通用等待上限(非问答、非长任务口径)
 BACKGROUND_CALLBACK_TIMEOUT_SEC = 30.0
+_MAX_CLARIFY_OPTION_COUNT = 4
+_MAX_CLARIFY_OPTION_LENGTH = 240
+_MAX_CLARIFY_OPTION_SCAN = 16
 
 
 class AgentUnavailable(Exception):
@@ -50,6 +54,7 @@ class AgentReply:
     prompt_version: str | None = None
     # 兜底轮分类(CHITCHAT/CLARIFY;仅兜底轮非空;落库不进用户响应)
     fallback_type: str | None = None
+    clarify_options: list[str] = field(default_factory=list[str])
     # 语义层口径命中:随 result_json 落库+回显,不进 SSE 用户事件
     metric_hits: list[dict[str, str | None]] = field(default_factory=list[dict[str, str | None]])
     # 文档道结构化来源:随 result_json 落库+回显;SQL 道恒空
@@ -193,6 +198,31 @@ def _sources_of(raw: object) -> list[dict[str, str]]:
     return out
 
 
+def _clarify_options_of(raw: object, *, fallback_type: object) -> list[str]:
+    """只解析澄清终态的有限、自足候选问句。"""
+    if fallback_type != "CLARIFY" or not isinstance(raw, list):
+        return []
+    options: list[str] = []
+    for item in cast("list[object]", raw[:_MAX_CLARIFY_OPTION_SCAN]):
+        if not isinstance(item, str):
+            continue
+        option = _clean_clarify_option(item)
+        if not option or len(option) > _MAX_CLARIFY_OPTION_LENGTH or option in options:
+            continue
+        options.append(option)
+        if len(options) == _MAX_CLARIFY_OPTION_COUNT:
+            break
+    return options if len(options) >= 2 else []
+
+
+def _clean_clarify_option(raw: str) -> str:
+    """把候选问句中的控制字符和多余空白收敛成普通空格。"""
+    cleaned = "".join(
+        " " if unicodedata.category(character) == "Cc" else character for character in raw
+    )
+    return " ".join(cleaned.split())
+
+
 def parse_agent_reply(data: dict[str, object]) -> AgentReply:
     """agent 终态报文 → AgentReply(同步响应/流式 result 帧共用,单一定义防漂移)。"""
     verdict = data.get("verdict")
@@ -218,6 +248,9 @@ def parse_agent_reply(data: dict[str, object]) -> AgentReply:
         resolved_question=resolved_question if isinstance(resolved_question, str) else None,
         prompt_version=prompt_version if isinstance(prompt_version, str) else None,
         fallback_type=fallback_raw if isinstance(fallback_raw, str) and fallback_raw else None,
+        clarify_options=_clarify_options_of(
+            data.get("clarify_options"), fallback_type=fallback_raw
+        ),
         metric_hits=payload.metric_hits,
         sources=payload.sources,
         usage_records=payload.usage_records,

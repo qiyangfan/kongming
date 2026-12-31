@@ -402,6 +402,7 @@ async def test_query_react_happy_path(client: AsyncClient) -> None:  # type: ign
         "related_references",
         # 兜底轮分类(诊断字段;非兜底轮 null)
         "fallback_type",
+        "clarify_options",
         "usage_records",
     }
     assert body["related_references"] == []

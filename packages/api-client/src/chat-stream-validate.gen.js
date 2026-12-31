@@ -1,4 +1,9 @@
 "use strict";
+function countCodePoints(value) {
+  let length = 0;
+  for (const _ of value) length += 1;
+  return length;
+}
 export const validate = validate20;
 export default validate20;
 const schema31 = {
@@ -556,6 +561,13 @@ const schema31 = {
         fallback_type: {
           anyOf: [{ type: "string" }, { type: "null" }],
           title: "Fallback Type",
+        },
+        clarify_options: {
+          items: { type: "string", maxLength: 240 },
+          type: "array",
+          maxItems: 4,
+          title: "Clarify Options",
+          description: "仅澄清终态提供的完整候选问句；其他结果为空。",
         },
         message_id: {
           anyOf: [{ type: "string" }, { type: "null" }],
@@ -7823,6 +7835,13 @@ const schema41 = {
       anyOf: [{ type: "string" }, { type: "null" }],
       title: "Fallback Type",
     },
+    clarify_options: {
+      items: { type: "string", maxLength: 240 },
+      type: "array",
+      maxItems: 4,
+      title: "Clarify Options",
+      description: "仅澄清终态提供的完整候选问句；其他结果为空。",
+    },
     message_id: {
       anyOf: [{ type: "string" }, { type: "null" }],
       title: "Message Id",
@@ -7969,6 +7988,7 @@ const schema47 = {
   title: "SourceOut",
   description: "文档段落条目，包含引用键、段落标识和文档名快照。",
 };
+const func1 = countCodePoints;
 function validate30(
   data,
   {
@@ -9270,78 +9290,100 @@ function validate30(
                                       var valid0 = true;
                                     }
                                     if (valid0) {
-                                      if (data.message_id !== undefined) {
-                                        let data28 = data.message_id;
+                                      if (data.clarify_options !== undefined) {
+                                        let data28 = data.clarify_options;
                                         const _errs97 = errors;
-                                        const _errs98 = errors;
-                                        let valid20 = false;
-                                        const _errs99 = errors;
-                                        if (typeof data28 !== "string") {
-                                          const err27 = {
-                                            instancePath:
-                                              instancePath + "/message_id",
-                                            schemaPath:
-                                              "#/properties/message_id/anyOf/0/type",
-                                            keyword: "type",
-                                            params: { type: "string" },
-                                            message: "must be string",
-                                          };
-                                          if (vErrors === null) {
-                                            vErrors = [err27];
-                                          } else {
-                                            vErrors.push(err27);
-                                          }
-                                          errors++;
-                                        }
-                                        var _valid9 = _errs99 === errors;
-                                        valid20 = valid20 || _valid9;
-                                        const _errs101 = errors;
-                                        if (data28 !== null) {
-                                          const err28 = {
-                                            instancePath:
-                                              instancePath + "/message_id",
-                                            schemaPath:
-                                              "#/properties/message_id/anyOf/1/type",
-                                            keyword: "type",
-                                            params: { type: "null" },
-                                            message: "must be null",
-                                          };
-                                          if (vErrors === null) {
-                                            vErrors = [err28];
-                                          } else {
-                                            vErrors.push(err28);
-                                          }
-                                          errors++;
-                                        }
-                                        var _valid9 = _errs101 === errors;
-                                        valid20 = valid20 || _valid9;
-                                        if (!valid20) {
-                                          const err29 = {
-                                            instancePath:
-                                              instancePath + "/message_id",
-                                            schemaPath:
-                                              "#/properties/message_id/anyOf",
-                                            keyword: "anyOf",
-                                            params: {},
-                                            message:
-                                              "must match a schema in anyOf",
-                                          };
-                                          if (vErrors === null) {
-                                            vErrors = [err29];
-                                          } else {
-                                            vErrors.push(err29);
-                                          }
-                                          errors++;
-                                          validate30.errors = vErrors;
-                                          return false;
-                                        } else {
-                                          errors = _errs98;
-                                          if (vErrors !== null) {
-                                            if (_errs98) {
-                                              vErrors.length = _errs98;
+                                        if (errors === _errs97) {
+                                          if (Array.isArray(data28)) {
+                                            if (data28.length > 4) {
+                                              validate30.errors = [
+                                                {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/clarify_options",
+                                                  schemaPath:
+                                                    "#/properties/clarify_options/maxItems",
+                                                  keyword: "maxItems",
+                                                  params: { limit: 4 },
+                                                  message:
+                                                    "must NOT have more than 4 items",
+                                                },
+                                              ];
+                                              return false;
                                             } else {
-                                              vErrors = null;
+                                              var valid20 = true;
+                                              const len5 = data28.length;
+                                              for (
+                                                let i5 = 0;
+                                                i5 < len5;
+                                                i5++
+                                              ) {
+                                                let data29 = data28[i5];
+                                                const _errs99 = errors;
+                                                if (errors === _errs99) {
+                                                  if (
+                                                    typeof data29 === "string"
+                                                  ) {
+                                                    if (func1(data29) > 240) {
+                                                      validate30.errors = [
+                                                        {
+                                                          instancePath:
+                                                            instancePath +
+                                                            "/clarify_options/" +
+                                                            i5,
+                                                          schemaPath:
+                                                            "#/properties/clarify_options/items/maxLength",
+                                                          keyword: "maxLength",
+                                                          params: {
+                                                            limit: 240,
+                                                          },
+                                                          message:
+                                                            "must NOT have more than 240 characters",
+                                                        },
+                                                      ];
+                                                      return false;
+                                                    }
+                                                  } else {
+                                                    validate30.errors = [
+                                                      {
+                                                        instancePath:
+                                                          instancePath +
+                                                          "/clarify_options/" +
+                                                          i5,
+                                                        schemaPath:
+                                                          "#/properties/clarify_options/items/type",
+                                                        keyword: "type",
+                                                        params: {
+                                                          type: "string",
+                                                        },
+                                                        message:
+                                                          "must be string",
+                                                      },
+                                                    ];
+                                                    return false;
+                                                  }
+                                                }
+                                                var valid20 =
+                                                  _errs99 === errors;
+                                                if (!valid20) {
+                                                  break;
+                                                }
+                                              }
                                             }
+                                          } else {
+                                            validate30.errors = [
+                                              {
+                                                instancePath:
+                                                  instancePath +
+                                                  "/clarify_options",
+                                                schemaPath:
+                                                  "#/properties/clarify_options/type",
+                                                keyword: "type",
+                                                params: { type: "array" },
+                                                message: "must be array",
+                                              },
+                                            ];
+                                            return false;
                                           }
                                         }
                                         var valid0 = _errs97 === errors;
@@ -9349,134 +9391,179 @@ function validate30(
                                         var valid0 = true;
                                       }
                                       if (valid0) {
-                                        if (data.datasource_key !== undefined) {
+                                        if (data.message_id !== undefined) {
+                                          let data30 = data.message_id;
+                                          const _errs101 = errors;
+                                          const _errs102 = errors;
+                                          let valid21 = false;
                                           const _errs103 = errors;
-                                          if (
-                                            typeof data.datasource_key !==
-                                            "string"
-                                          ) {
-                                            validate30.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath +
-                                                  "/datasource_key",
-                                                schemaPath:
-                                                  "#/properties/datasource_key/type",
-                                                keyword: "type",
-                                                params: { type: "string" },
-                                                message: "must be string",
-                                              },
-                                            ];
-                                            return false;
+                                          if (typeof data30 !== "string") {
+                                            const err27 = {
+                                              instancePath:
+                                                instancePath + "/message_id",
+                                              schemaPath:
+                                                "#/properties/message_id/anyOf/0/type",
+                                              keyword: "type",
+                                              params: { type: "string" },
+                                              message: "must be string",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err27];
+                                            } else {
+                                              vErrors.push(err27);
+                                            }
+                                            errors++;
                                           }
-                                          var valid0 = _errs103 === errors;
+                                          var _valid9 = _errs103 === errors;
+                                          valid21 = valid21 || _valid9;
+                                          const _errs105 = errors;
+                                          if (data30 !== null) {
+                                            const err28 = {
+                                              instancePath:
+                                                instancePath + "/message_id",
+                                              schemaPath:
+                                                "#/properties/message_id/anyOf/1/type",
+                                              keyword: "type",
+                                              params: { type: "null" },
+                                              message: "must be null",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err28];
+                                            } else {
+                                              vErrors.push(err28);
+                                            }
+                                            errors++;
+                                          }
+                                          var _valid9 = _errs105 === errors;
+                                          valid21 = valid21 || _valid9;
+                                          if (!valid21) {
+                                            const err29 = {
+                                              instancePath:
+                                                instancePath + "/message_id",
+                                              schemaPath:
+                                                "#/properties/message_id/anyOf",
+                                              keyword: "anyOf",
+                                              params: {},
+                                              message:
+                                                "must match a schema in anyOf",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err29];
+                                            } else {
+                                              vErrors.push(err29);
+                                            }
+                                            errors++;
+                                            validate30.errors = vErrors;
+                                            return false;
+                                          } else {
+                                            errors = _errs102;
+                                            if (vErrors !== null) {
+                                              if (_errs102) {
+                                                vErrors.length = _errs102;
+                                              } else {
+                                                vErrors = null;
+                                              }
+                                            }
+                                          }
+                                          var valid0 = _errs101 === errors;
                                         } else {
                                           var valid0 = true;
                                         }
                                         if (valid0) {
                                           if (
-                                            data.pending_tool_calls !==
-                                            undefined
+                                            data.datasource_key !== undefined
                                           ) {
-                                            let data30 =
-                                              data.pending_tool_calls;
-                                            const _errs105 = errors;
-                                            if (errors === _errs105) {
-                                              if (Array.isArray(data30)) {
-                                                var valid21 = true;
-                                                const len5 = data30.length;
-                                                for (
-                                                  let i5 = 0;
-                                                  i5 < len5;
-                                                  i5++
-                                                ) {
-                                                  let data31 = data30[i5];
-                                                  const _errs107 = errors;
-                                                  const _errs108 = errors;
-                                                  if (errors === _errs108) {
-                                                    if (
-                                                      data31 &&
-                                                      typeof data31 ==
-                                                        "object" &&
-                                                      !Array.isArray(data31)
-                                                    ) {
-                                                      let missing3;
+                                            const _errs107 = errors;
+                                            if (
+                                              typeof data.datasource_key !==
+                                              "string"
+                                            ) {
+                                              validate30.errors = [
+                                                {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/datasource_key",
+                                                  schemaPath:
+                                                    "#/properties/datasource_key/type",
+                                                  keyword: "type",
+                                                  params: { type: "string" },
+                                                  message: "must be string",
+                                                },
+                                              ];
+                                              return false;
+                                            }
+                                            var valid0 = _errs107 === errors;
+                                          } else {
+                                            var valid0 = true;
+                                          }
+                                          if (valid0) {
+                                            if (
+                                              data.pending_tool_calls !==
+                                              undefined
+                                            ) {
+                                              let data32 =
+                                                data.pending_tool_calls;
+                                              const _errs109 = errors;
+                                              if (errors === _errs109) {
+                                                if (Array.isArray(data32)) {
+                                                  var valid22 = true;
+                                                  const len6 = data32.length;
+                                                  for (
+                                                    let i6 = 0;
+                                                    i6 < len6;
+                                                    i6++
+                                                  ) {
+                                                    let data33 = data32[i6];
+                                                    const _errs111 = errors;
+                                                    const _errs112 = errors;
+                                                    if (errors === _errs112) {
                                                       if (
-                                                        (data31.confirm_id ===
-                                                          undefined &&
-                                                          (missing3 =
-                                                            "confirm_id")) ||
-                                                        (data31.tool_name ===
-                                                          undefined &&
-                                                          (missing3 =
-                                                            "tool_name"))
+                                                        data33 &&
+                                                        typeof data33 ==
+                                                          "object" &&
+                                                        !Array.isArray(data33)
                                                       ) {
-                                                        validate30.errors = [
-                                                          {
-                                                            instancePath:
-                                                              instancePath +
-                                                              "/pending_tool_calls/" +
-                                                              i5,
-                                                            schemaPath:
-                                                              "#/$defs/PendingToolCallOut/required",
-                                                            keyword: "required",
-                                                            params: {
-                                                              missingProperty:
-                                                                missing3,
-                                                            },
-                                                            message:
-                                                              "must have required property '" +
-                                                              missing3 +
-                                                              "'",
-                                                          },
-                                                        ];
-                                                        return false;
-                                                      } else {
+                                                        let missing3;
                                                         if (
-                                                          data31.confirm_id !==
-                                                          undefined
+                                                          (data33.confirm_id ===
+                                                            undefined &&
+                                                            (missing3 =
+                                                              "confirm_id")) ||
+                                                          (data33.tool_name ===
+                                                            undefined &&
+                                                            (missing3 =
+                                                              "tool_name"))
                                                         ) {
-                                                          const _errs110 =
-                                                            errors;
-                                                          if (
-                                                            typeof data31.confirm_id !==
-                                                            "string"
-                                                          ) {
-                                                            validate30.errors =
-                                                              [
-                                                                {
-                                                                  instancePath:
-                                                                    instancePath +
-                                                                    "/pending_tool_calls/" +
-                                                                    i5 +
-                                                                    "/confirm_id",
-                                                                  schemaPath:
-                                                                    "#/$defs/PendingToolCallOut/properties/confirm_id/type",
-                                                                  keyword:
-                                                                    "type",
-                                                                  params: {
-                                                                    type: "string",
-                                                                  },
-                                                                  message:
-                                                                    "must be string",
-                                                                },
-                                                              ];
-                                                            return false;
-                                                          }
-                                                          var valid23 =
-                                                            _errs110 === errors;
+                                                          validate30.errors = [
+                                                            {
+                                                              instancePath:
+                                                                instancePath +
+                                                                "/pending_tool_calls/" +
+                                                                i6,
+                                                              schemaPath:
+                                                                "#/$defs/PendingToolCallOut/required",
+                                                              keyword:
+                                                                "required",
+                                                              params: {
+                                                                missingProperty:
+                                                                  missing3,
+                                                              },
+                                                              message:
+                                                                "must have required property '" +
+                                                                missing3 +
+                                                                "'",
+                                                            },
+                                                          ];
+                                                          return false;
                                                         } else {
-                                                          var valid23 = true;
-                                                        }
-                                                        if (valid23) {
                                                           if (
-                                                            data31.tool_name !==
+                                                            data33.confirm_id !==
                                                             undefined
                                                           ) {
-                                                            const _errs112 =
+                                                            const _errs114 =
                                                               errors;
                                                             if (
-                                                              typeof data31.tool_name !==
+                                                              typeof data33.confirm_id !==
                                                               "string"
                                                             ) {
                                                               validate30.errors =
@@ -9485,10 +9572,10 @@ function validate30(
                                                                     instancePath:
                                                                       instancePath +
                                                                       "/pending_tool_calls/" +
-                                                                      i5 +
-                                                                      "/tool_name",
+                                                                      i6 +
+                                                                      "/confirm_id",
                                                                     schemaPath:
-                                                                      "#/$defs/PendingToolCallOut/properties/tool_name/type",
+                                                                      "#/$defs/PendingToolCallOut/properties/confirm_id/type",
                                                                     keyword:
                                                                       "type",
                                                                     params: {
@@ -9500,21 +9587,21 @@ function validate30(
                                                                 ];
                                                               return false;
                                                             }
-                                                            var valid23 =
-                                                              _errs112 ===
+                                                            var valid24 =
+                                                              _errs114 ===
                                                               errors;
                                                           } else {
-                                                            var valid23 = true;
+                                                            var valid24 = true;
                                                           }
-                                                          if (valid23) {
+                                                          if (valid24) {
                                                             if (
-                                                              data31.args_digest !==
+                                                              data33.tool_name !==
                                                               undefined
                                                             ) {
-                                                              const _errs114 =
+                                                              const _errs116 =
                                                                 errors;
                                                               if (
-                                                                typeof data31.args_digest !==
+                                                                typeof data33.tool_name !==
                                                                 "string"
                                                               ) {
                                                                 validate30.errors =
@@ -9523,190 +9610,10 @@ function validate30(
                                                                       instancePath:
                                                                         instancePath +
                                                                         "/pending_tool_calls/" +
-                                                                        i5 +
-                                                                        "/args_digest",
-                                                                      schemaPath:
-                                                                        "#/$defs/PendingToolCallOut/properties/args_digest/type",
-                                                                      keyword:
-                                                                        "type",
-                                                                      params: {
-                                                                        type: "string",
-                                                                      },
-                                                                      message:
-                                                                        "must be string",
-                                                                    },
-                                                                  ];
-                                                                return false;
-                                                              }
-                                                              var valid23 =
-                                                                _errs114 ===
-                                                                errors;
-                                                            } else {
-                                                              var valid23 = true;
-                                                            }
-                                                          }
-                                                        }
-                                                      }
-                                                    } else {
-                                                      validate30.errors = [
-                                                        {
-                                                          instancePath:
-                                                            instancePath +
-                                                            "/pending_tool_calls/" +
-                                                            i5,
-                                                          schemaPath:
-                                                            "#/$defs/PendingToolCallOut/type",
-                                                          keyword: "type",
-                                                          params: {
-                                                            type: "object",
-                                                          },
-                                                          message:
-                                                            "must be object",
-                                                        },
-                                                      ];
-                                                      return false;
-                                                    }
-                                                  }
-                                                  var valid21 =
-                                                    _errs107 === errors;
-                                                  if (!valid21) {
-                                                    break;
-                                                  }
-                                                }
-                                              } else {
-                                                validate30.errors = [
-                                                  {
-                                                    instancePath:
-                                                      instancePath +
-                                                      "/pending_tool_calls",
-                                                    schemaPath:
-                                                      "#/properties/pending_tool_calls/type",
-                                                    keyword: "type",
-                                                    params: { type: "array" },
-                                                    message: "must be array",
-                                                  },
-                                                ];
-                                                return false;
-                                              }
-                                            }
-                                            var valid0 = _errs105 === errors;
-                                          } else {
-                                            var valid0 = true;
-                                          }
-                                          if (valid0) {
-                                            if (data.artifacts !== undefined) {
-                                              let data35 = data.artifacts;
-                                              const _errs116 = errors;
-                                              if (errors === _errs116) {
-                                                if (Array.isArray(data35)) {
-                                                  var valid24 = true;
-                                                  const len6 = data35.length;
-                                                  for (
-                                                    let i6 = 0;
-                                                    i6 < len6;
-                                                    i6++
-                                                  ) {
-                                                    let data36 = data35[i6];
-                                                    const _errs118 = errors;
-                                                    const _errs119 = errors;
-                                                    if (errors === _errs119) {
-                                                      if (
-                                                        data36 &&
-                                                        typeof data36 ==
-                                                          "object" &&
-                                                        !Array.isArray(data36)
-                                                      ) {
-                                                        let missing4;
-                                                        if (
-                                                          (data36.type ===
-                                                            undefined &&
-                                                            (missing4 =
-                                                              "type")) ||
-                                                          (data36.content ===
-                                                            undefined &&
-                                                            (missing4 =
-                                                              "content"))
-                                                        ) {
-                                                          validate30.errors = [
-                                                            {
-                                                              instancePath:
-                                                                instancePath +
-                                                                "/artifacts/" +
-                                                                i6,
-                                                              schemaPath:
-                                                                "#/$defs/ArtifactOut/required",
-                                                              keyword:
-                                                                "required",
-                                                              params: {
-                                                                missingProperty:
-                                                                  missing4,
-                                                              },
-                                                              message:
-                                                                "must have required property '" +
-                                                                missing4 +
-                                                                "'",
-                                                            },
-                                                          ];
-                                                          return false;
-                                                        } else {
-                                                          if (
-                                                            data36.type !==
-                                                            undefined
-                                                          ) {
-                                                            const _errs121 =
-                                                              errors;
-                                                            if (
-                                                              typeof data36.type !==
-                                                              "string"
-                                                            ) {
-                                                              validate30.errors =
-                                                                [
-                                                                  {
-                                                                    instancePath:
-                                                                      instancePath +
-                                                                      "/artifacts/" +
-                                                                      i6 +
-                                                                      "/type",
-                                                                    schemaPath:
-                                                                      "#/$defs/ArtifactOut/properties/type/type",
-                                                                    keyword:
-                                                                      "type",
-                                                                    params: {
-                                                                      type: "string",
-                                                                    },
-                                                                    message:
-                                                                      "must be string",
-                                                                  },
-                                                                ];
-                                                              return false;
-                                                            }
-                                                            var valid26 =
-                                                              _errs121 ===
-                                                              errors;
-                                                          } else {
-                                                            var valid26 = true;
-                                                          }
-                                                          if (valid26) {
-                                                            if (
-                                                              data36.content !==
-                                                              undefined
-                                                            ) {
-                                                              const _errs123 =
-                                                                errors;
-                                                              if (
-                                                                typeof data36.content !==
-                                                                "string"
-                                                              ) {
-                                                                validate30.errors =
-                                                                  [
-                                                                    {
-                                                                      instancePath:
-                                                                        instancePath +
-                                                                        "/artifacts/" +
                                                                         i6 +
-                                                                        "/content",
+                                                                        "/tool_name",
                                                                       schemaPath:
-                                                                        "#/$defs/ArtifactOut/properties/content/type",
+                                                                        "#/$defs/PendingToolCallOut/properties/tool_name/type",
                                                                       keyword:
                                                                         "type",
                                                                       params: {
@@ -9718,62 +9625,50 @@ function validate30(
                                                                   ];
                                                                 return false;
                                                               }
-                                                              var valid26 =
-                                                                _errs123 ===
+                                                              var valid24 =
+                                                                _errs116 ===
                                                                 errors;
                                                             } else {
-                                                              var valid26 = true;
+                                                              var valid24 = true;
                                                             }
-                                                            if (valid26) {
+                                                            if (valid24) {
                                                               if (
-                                                                data36.metadata !==
+                                                                data33.args_digest !==
                                                                 undefined
                                                               ) {
-                                                                let data39 =
-                                                                  data36.metadata;
-                                                                const _errs125 =
+                                                                const _errs118 =
                                                                   errors;
                                                                 if (
-                                                                  errors ===
-                                                                  _errs125
+                                                                  typeof data33.args_digest !==
+                                                                  "string"
                                                                 ) {
-                                                                  if (
-                                                                    data39 &&
-                                                                    typeof data39 ==
-                                                                      "object" &&
-                                                                    !Array.isArray(
-                                                                      data39,
-                                                                    )
-                                                                  ) {
-                                                                  } else {
-                                                                    validate30.errors =
-                                                                      [
-                                                                        {
-                                                                          instancePath:
-                                                                            instancePath +
-                                                                            "/artifacts/" +
-                                                                            i6 +
-                                                                            "/metadata",
-                                                                          schemaPath:
-                                                                            "#/$defs/ArtifactOut/properties/metadata/type",
-                                                                          keyword:
-                                                                            "type",
-                                                                          params:
-                                                                            {
-                                                                              type: "object",
-                                                                            },
-                                                                          message:
-                                                                            "must be object",
-                                                                        },
-                                                                      ];
-                                                                    return false;
-                                                                  }
+                                                                  validate30.errors =
+                                                                    [
+                                                                      {
+                                                                        instancePath:
+                                                                          instancePath +
+                                                                          "/pending_tool_calls/" +
+                                                                          i6 +
+                                                                          "/args_digest",
+                                                                        schemaPath:
+                                                                          "#/$defs/PendingToolCallOut/properties/args_digest/type",
+                                                                        keyword:
+                                                                          "type",
+                                                                        params:
+                                                                          {
+                                                                            type: "string",
+                                                                          },
+                                                                        message:
+                                                                          "must be string",
+                                                                      },
+                                                                    ];
+                                                                  return false;
                                                                 }
-                                                                var valid26 =
-                                                                  _errs125 ===
+                                                                var valid24 =
+                                                                  _errs118 ===
                                                                   errors;
                                                               } else {
-                                                                var valid26 = true;
+                                                                var valid24 = true;
                                                               }
                                                             }
                                                           }
@@ -9783,10 +9678,10 @@ function validate30(
                                                           {
                                                             instancePath:
                                                               instancePath +
-                                                              "/artifacts/" +
+                                                              "/pending_tool_calls/" +
                                                               i6,
                                                             schemaPath:
-                                                              "#/$defs/ArtifactOut/type",
+                                                              "#/$defs/PendingToolCallOut/type",
                                                             keyword: "type",
                                                             params: {
                                                               type: "object",
@@ -9798,9 +9693,9 @@ function validate30(
                                                         return false;
                                                       }
                                                     }
-                                                    var valid24 =
-                                                      _errs118 === errors;
-                                                    if (!valid24) {
+                                                    var valid22 =
+                                                      _errs111 === errors;
+                                                    if (!valid22) {
                                                       break;
                                                     }
                                                   }
@@ -9809,9 +9704,9 @@ function validate30(
                                                     {
                                                       instancePath:
                                                         instancePath +
-                                                        "/artifacts",
+                                                        "/pending_tool_calls",
                                                       schemaPath:
-                                                        "#/properties/artifacts/type",
+                                                        "#/properties/pending_tool_calls/type",
                                                       keyword: "type",
                                                       params: { type: "array" },
                                                       message: "must be array",
@@ -9820,43 +9715,208 @@ function validate30(
                                                   return false;
                                                 }
                                               }
-                                              var valid0 = _errs116 === errors;
+                                              var valid0 = _errs109 === errors;
                                             } else {
                                               var valid0 = true;
                                             }
                                             if (valid0) {
                                               if (
-                                                data.attachments !== undefined
+                                                data.artifacts !== undefined
                                               ) {
-                                                let data40 = data.attachments;
-                                                const _errs128 = errors;
-                                                if (errors === _errs128) {
-                                                  if (Array.isArray(data40)) {
-                                                    var valid27 = true;
-                                                    const len7 = data40.length;
+                                                let data37 = data.artifacts;
+                                                const _errs120 = errors;
+                                                if (errors === _errs120) {
+                                                  if (Array.isArray(data37)) {
+                                                    var valid25 = true;
+                                                    const len7 = data37.length;
                                                     for (
                                                       let i7 = 0;
                                                       i7 < len7;
                                                       i7++
                                                     ) {
-                                                      let data41 = data40[i7];
-                                                      const _errs130 = errors;
-                                                      if (errors === _errs130) {
+                                                      let data38 = data37[i7];
+                                                      const _errs122 = errors;
+                                                      const _errs123 = errors;
+                                                      if (errors === _errs123) {
                                                         if (
-                                                          data41 &&
-                                                          typeof data41 ==
+                                                          data38 &&
+                                                          typeof data38 ==
                                                             "object" &&
-                                                          !Array.isArray(data41)
+                                                          !Array.isArray(data38)
                                                         ) {
+                                                          let missing4;
+                                                          if (
+                                                            (data38.type ===
+                                                              undefined &&
+                                                              (missing4 =
+                                                                "type")) ||
+                                                            (data38.content ===
+                                                              undefined &&
+                                                              (missing4 =
+                                                                "content"))
+                                                          ) {
+                                                            validate30.errors =
+                                                              [
+                                                                {
+                                                                  instancePath:
+                                                                    instancePath +
+                                                                    "/artifacts/" +
+                                                                    i7,
+                                                                  schemaPath:
+                                                                    "#/$defs/ArtifactOut/required",
+                                                                  keyword:
+                                                                    "required",
+                                                                  params: {
+                                                                    missingProperty:
+                                                                      missing4,
+                                                                  },
+                                                                  message:
+                                                                    "must have required property '" +
+                                                                    missing4 +
+                                                                    "'",
+                                                                },
+                                                              ];
+                                                            return false;
+                                                          } else {
+                                                            if (
+                                                              data38.type !==
+                                                              undefined
+                                                            ) {
+                                                              const _errs125 =
+                                                                errors;
+                                                              if (
+                                                                typeof data38.type !==
+                                                                "string"
+                                                              ) {
+                                                                validate30.errors =
+                                                                  [
+                                                                    {
+                                                                      instancePath:
+                                                                        instancePath +
+                                                                        "/artifacts/" +
+                                                                        i7 +
+                                                                        "/type",
+                                                                      schemaPath:
+                                                                        "#/$defs/ArtifactOut/properties/type/type",
+                                                                      keyword:
+                                                                        "type",
+                                                                      params: {
+                                                                        type: "string",
+                                                                      },
+                                                                      message:
+                                                                        "must be string",
+                                                                    },
+                                                                  ];
+                                                                return false;
+                                                              }
+                                                              var valid27 =
+                                                                _errs125 ===
+                                                                errors;
+                                                            } else {
+                                                              var valid27 = true;
+                                                            }
+                                                            if (valid27) {
+                                                              if (
+                                                                data38.content !==
+                                                                undefined
+                                                              ) {
+                                                                const _errs127 =
+                                                                  errors;
+                                                                if (
+                                                                  typeof data38.content !==
+                                                                  "string"
+                                                                ) {
+                                                                  validate30.errors =
+                                                                    [
+                                                                      {
+                                                                        instancePath:
+                                                                          instancePath +
+                                                                          "/artifacts/" +
+                                                                          i7 +
+                                                                          "/content",
+                                                                        schemaPath:
+                                                                          "#/$defs/ArtifactOut/properties/content/type",
+                                                                        keyword:
+                                                                          "type",
+                                                                        params:
+                                                                          {
+                                                                            type: "string",
+                                                                          },
+                                                                        message:
+                                                                          "must be string",
+                                                                      },
+                                                                    ];
+                                                                  return false;
+                                                                }
+                                                                var valid27 =
+                                                                  _errs127 ===
+                                                                  errors;
+                                                              } else {
+                                                                var valid27 = true;
+                                                              }
+                                                              if (valid27) {
+                                                                if (
+                                                                  data38.metadata !==
+                                                                  undefined
+                                                                ) {
+                                                                  let data41 =
+                                                                    data38.metadata;
+                                                                  const _errs129 =
+                                                                    errors;
+                                                                  if (
+                                                                    errors ===
+                                                                    _errs129
+                                                                  ) {
+                                                                    if (
+                                                                      data41 &&
+                                                                      typeof data41 ==
+                                                                        "object" &&
+                                                                      !Array.isArray(
+                                                                        data41,
+                                                                      )
+                                                                    ) {
+                                                                    } else {
+                                                                      validate30.errors =
+                                                                        [
+                                                                          {
+                                                                            instancePath:
+                                                                              instancePath +
+                                                                              "/artifacts/" +
+                                                                              i7 +
+                                                                              "/metadata",
+                                                                            schemaPath:
+                                                                              "#/$defs/ArtifactOut/properties/metadata/type",
+                                                                            keyword:
+                                                                              "type",
+                                                                            params:
+                                                                              {
+                                                                                type: "object",
+                                                                              },
+                                                                            message:
+                                                                              "must be object",
+                                                                          },
+                                                                        ];
+                                                                      return false;
+                                                                    }
+                                                                  }
+                                                                  var valid27 =
+                                                                    _errs129 ===
+                                                                    errors;
+                                                                } else {
+                                                                  var valid27 = true;
+                                                                }
+                                                              }
+                                                            }
+                                                          }
                                                         } else {
                                                           validate30.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
-                                                                "/attachments/" +
+                                                                "/artifacts/" +
                                                                 i7,
                                                               schemaPath:
-                                                                "#/properties/attachments/items/type",
+                                                                "#/$defs/ArtifactOut/type",
                                                               keyword: "type",
                                                               params: {
                                                                 type: "object",
@@ -9868,9 +9928,9 @@ function validate30(
                                                           return false;
                                                         }
                                                       }
-                                                      var valid27 =
-                                                        _errs130 === errors;
-                                                      if (!valid27) {
+                                                      var valid25 =
+                                                        _errs122 === errors;
+                                                      if (!valid25) {
                                                         break;
                                                       }
                                                     }
@@ -9879,9 +9939,9 @@ function validate30(
                                                       {
                                                         instancePath:
                                                           instancePath +
-                                                          "/attachments",
+                                                          "/artifacts",
                                                         schemaPath:
-                                                          "#/properties/attachments/type",
+                                                          "#/properties/artifacts/type",
                                                         keyword: "type",
                                                         params: {
                                                           type: "array",
@@ -9894,19 +9954,17 @@ function validate30(
                                                   }
                                                 }
                                                 var valid0 =
-                                                  _errs128 === errors;
+                                                  _errs120 === errors;
                                               } else {
                                                 var valid0 = true;
                                               }
                                               if (valid0) {
                                                 if (
-                                                  data.column_labels !==
-                                                  undefined
+                                                  data.attachments !== undefined
                                                 ) {
-                                                  let data42 =
-                                                    data.column_labels;
-                                                  const _errs133 = errors;
-                                                  if (errors === _errs133) {
+                                                  let data42 = data.attachments;
+                                                  const _errs132 = errors;
+                                                  if (errors === _errs132) {
                                                     if (Array.isArray(data42)) {
                                                       var valid28 = true;
                                                       const len8 =
@@ -9916,31 +9974,43 @@ function validate30(
                                                         i8 < len8;
                                                         i8++
                                                       ) {
-                                                        const _errs135 = errors;
+                                                        let data43 = data42[i8];
+                                                        const _errs134 = errors;
                                                         if (
-                                                          typeof data42[i8] !==
-                                                          "string"
+                                                          errors === _errs134
                                                         ) {
-                                                          validate30.errors = [
-                                                            {
-                                                              instancePath:
-                                                                instancePath +
-                                                                "/column_labels/" +
-                                                                i8,
-                                                              schemaPath:
-                                                                "#/properties/column_labels/items/type",
-                                                              keyword: "type",
-                                                              params: {
-                                                                type: "string",
-                                                              },
-                                                              message:
-                                                                "must be string",
-                                                            },
-                                                          ];
-                                                          return false;
+                                                          if (
+                                                            data43 &&
+                                                            typeof data43 ==
+                                                              "object" &&
+                                                            !Array.isArray(
+                                                              data43,
+                                                            )
+                                                          ) {
+                                                          } else {
+                                                            validate30.errors =
+                                                              [
+                                                                {
+                                                                  instancePath:
+                                                                    instancePath +
+                                                                    "/attachments/" +
+                                                                    i8,
+                                                                  schemaPath:
+                                                                    "#/properties/attachments/items/type",
+                                                                  keyword:
+                                                                    "type",
+                                                                  params: {
+                                                                    type: "object",
+                                                                  },
+                                                                  message:
+                                                                    "must be object",
+                                                                },
+                                                              ];
+                                                            return false;
+                                                          }
                                                         }
                                                         var valid28 =
-                                                          _errs135 === errors;
+                                                          _errs134 === errors;
                                                         if (!valid28) {
                                                           break;
                                                         }
@@ -9950,9 +10020,9 @@ function validate30(
                                                         {
                                                           instancePath:
                                                             instancePath +
-                                                            "/column_labels",
+                                                            "/attachments",
                                                           schemaPath:
-                                                            "#/properties/column_labels/type",
+                                                            "#/properties/attachments/type",
                                                           keyword: "type",
                                                           params: {
                                                             type: "array",
@@ -9965,17 +10035,17 @@ function validate30(
                                                     }
                                                   }
                                                   var valid0 =
-                                                    _errs133 === errors;
+                                                    _errs132 === errors;
                                                 } else {
                                                   var valid0 = true;
                                                 }
                                                 if (valid0) {
                                                   if (
-                                                    data.metric_hits !==
+                                                    data.column_labels !==
                                                     undefined
                                                   ) {
                                                     let data44 =
-                                                      data.metric_hits;
+                                                      data.column_labels;
                                                     const _errs137 = errors;
                                                     if (errors === _errs137) {
                                                       if (
@@ -9989,366 +10059,32 @@ function validate30(
                                                           i9 < len9;
                                                           i9++
                                                         ) {
-                                                          let data45 =
-                                                            data44[i9];
                                                           const _errs139 =
                                                             errors;
-                                                          const _errs140 =
-                                                            errors;
                                                           if (
-                                                            errors === _errs140
+                                                            typeof data44[
+                                                              i9
+                                                            ] !== "string"
                                                           ) {
-                                                            if (
-                                                              data45 &&
-                                                              typeof data45 ==
-                                                                "object" &&
-                                                              !Array.isArray(
-                                                                data45,
-                                                              )
-                                                            ) {
-                                                              let missing5;
-                                                              if (
-                                                                (data45.metric_id ===
-                                                                  undefined &&
-                                                                  (missing5 =
-                                                                    "metric_id")) ||
-                                                                (data45.metric_name ===
-                                                                  undefined &&
-                                                                  (missing5 =
-                                                                    "metric_name")) ||
-                                                                (data45.sql_template ===
-                                                                  undefined &&
-                                                                  (missing5 =
-                                                                    "sql_template"))
-                                                              ) {
-                                                                validate30.errors =
-                                                                  [
-                                                                    {
-                                                                      instancePath:
-                                                                        instancePath +
-                                                                        "/metric_hits/" +
-                                                                        i9,
-                                                                      schemaPath:
-                                                                        "#/$defs/MetricHitOut/required",
-                                                                      keyword:
-                                                                        "required",
-                                                                      params: {
-                                                                        missingProperty:
-                                                                          missing5,
-                                                                      },
-                                                                      message:
-                                                                        "must have required property '" +
-                                                                        missing5 +
-                                                                        "'",
-                                                                    },
-                                                                  ];
-                                                                return false;
-                                                              } else {
-                                                                if (
-                                                                  data45.metric_id !==
-                                                                  undefined
-                                                                ) {
-                                                                  const _errs142 =
-                                                                    errors;
-                                                                  if (
-                                                                    typeof data45.metric_id !==
-                                                                    "string"
-                                                                  ) {
-                                                                    validate30.errors =
-                                                                      [
-                                                                        {
-                                                                          instancePath:
-                                                                            instancePath +
-                                                                            "/metric_hits/" +
-                                                                            i9 +
-                                                                            "/metric_id",
-                                                                          schemaPath:
-                                                                            "#/$defs/MetricHitOut/properties/metric_id/type",
-                                                                          keyword:
-                                                                            "type",
-                                                                          params:
-                                                                            {
-                                                                              type: "string",
-                                                                            },
-                                                                          message:
-                                                                            "must be string",
-                                                                        },
-                                                                      ];
-                                                                    return false;
-                                                                  }
-                                                                  var valid31 =
-                                                                    _errs142 ===
-                                                                    errors;
-                                                                } else {
-                                                                  var valid31 = true;
-                                                                }
-                                                                if (valid31) {
-                                                                  if (
-                                                                    data45.metric_name !==
-                                                                    undefined
-                                                                  ) {
-                                                                    const _errs144 =
-                                                                      errors;
-                                                                    if (
-                                                                      typeof data45.metric_name !==
-                                                                      "string"
-                                                                    ) {
-                                                                      validate30.errors =
-                                                                        [
-                                                                          {
-                                                                            instancePath:
-                                                                              instancePath +
-                                                                              "/metric_hits/" +
-                                                                              i9 +
-                                                                              "/metric_name",
-                                                                            schemaPath:
-                                                                              "#/$defs/MetricHitOut/properties/metric_name/type",
-                                                                            keyword:
-                                                                              "type",
-                                                                            params:
-                                                                              {
-                                                                                type: "string",
-                                                                              },
-                                                                            message:
-                                                                              "must be string",
-                                                                          },
-                                                                        ];
-                                                                      return false;
-                                                                    }
-                                                                    var valid31 =
-                                                                      _errs144 ===
-                                                                      errors;
-                                                                  } else {
-                                                                    var valid31 = true;
-                                                                  }
-                                                                  if (valid31) {
-                                                                    if (
-                                                                      data45.sql_template !==
-                                                                      undefined
-                                                                    ) {
-                                                                      const _errs146 =
-                                                                        errors;
-                                                                      if (
-                                                                        typeof data45.sql_template !==
-                                                                        "string"
-                                                                      ) {
-                                                                        validate30.errors =
-                                                                          [
-                                                                            {
-                                                                              instancePath:
-                                                                                instancePath +
-                                                                                "/metric_hits/" +
-                                                                                i9 +
-                                                                                "/sql_template",
-                                                                              schemaPath:
-                                                                                "#/$defs/MetricHitOut/properties/sql_template/type",
-                                                                              keyword:
-                                                                                "type",
-                                                                              params:
-                                                                                {
-                                                                                  type: "string",
-                                                                                },
-                                                                              message:
-                                                                                "must be string",
-                                                                            },
-                                                                          ];
-                                                                        return false;
-                                                                      }
-                                                                      var valid31 =
-                                                                        _errs146 ===
-                                                                        errors;
-                                                                    } else {
-                                                                      var valid31 = true;
-                                                                    }
-                                                                    if (
-                                                                      valid31
-                                                                    ) {
-                                                                      if (
-                                                                        data45.updated_at !==
-                                                                        undefined
-                                                                      ) {
-                                                                        let data49 =
-                                                                          data45.updated_at;
-                                                                        const _errs148 =
-                                                                          errors;
-                                                                        const _errs149 =
-                                                                          errors;
-                                                                        let valid32 = false;
-                                                                        const _errs150 =
-                                                                          errors;
-                                                                        if (
-                                                                          typeof data49 !==
-                                                                          "string"
-                                                                        ) {
-                                                                          const err30 =
-                                                                            {
-                                                                              instancePath:
-                                                                                instancePath +
-                                                                                "/metric_hits/" +
-                                                                                i9 +
-                                                                                "/updated_at",
-                                                                              schemaPath:
-                                                                                "#/$defs/MetricHitOut/properties/updated_at/anyOf/0/type",
-                                                                              keyword:
-                                                                                "type",
-                                                                              params:
-                                                                                {
-                                                                                  type: "string",
-                                                                                },
-                                                                              message:
-                                                                                "must be string",
-                                                                            };
-                                                                          if (
-                                                                            vErrors ===
-                                                                            null
-                                                                          ) {
-                                                                            vErrors =
-                                                                              [
-                                                                                err30,
-                                                                              ];
-                                                                          } else {
-                                                                            vErrors.push(
-                                                                              err30,
-                                                                            );
-                                                                          }
-                                                                          errors++;
-                                                                        }
-                                                                        var _valid10 =
-                                                                          _errs150 ===
-                                                                          errors;
-                                                                        valid32 =
-                                                                          valid32 ||
-                                                                          _valid10;
-                                                                        const _errs152 =
-                                                                          errors;
-                                                                        if (
-                                                                          data49 !==
-                                                                          null
-                                                                        ) {
-                                                                          const err31 =
-                                                                            {
-                                                                              instancePath:
-                                                                                instancePath +
-                                                                                "/metric_hits/" +
-                                                                                i9 +
-                                                                                "/updated_at",
-                                                                              schemaPath:
-                                                                                "#/$defs/MetricHitOut/properties/updated_at/anyOf/1/type",
-                                                                              keyword:
-                                                                                "type",
-                                                                              params:
-                                                                                {
-                                                                                  type: "null",
-                                                                                },
-                                                                              message:
-                                                                                "must be null",
-                                                                            };
-                                                                          if (
-                                                                            vErrors ===
-                                                                            null
-                                                                          ) {
-                                                                            vErrors =
-                                                                              [
-                                                                                err31,
-                                                                              ];
-                                                                          } else {
-                                                                            vErrors.push(
-                                                                              err31,
-                                                                            );
-                                                                          }
-                                                                          errors++;
-                                                                        }
-                                                                        var _valid10 =
-                                                                          _errs152 ===
-                                                                          errors;
-                                                                        valid32 =
-                                                                          valid32 ||
-                                                                          _valid10;
-                                                                        if (
-                                                                          !valid32
-                                                                        ) {
-                                                                          const err32 =
-                                                                            {
-                                                                              instancePath:
-                                                                                instancePath +
-                                                                                "/metric_hits/" +
-                                                                                i9 +
-                                                                                "/updated_at",
-                                                                              schemaPath:
-                                                                                "#/$defs/MetricHitOut/properties/updated_at/anyOf",
-                                                                              keyword:
-                                                                                "anyOf",
-                                                                              params:
-                                                                                {},
-                                                                              message:
-                                                                                "must match a schema in anyOf",
-                                                                            };
-                                                                          if (
-                                                                            vErrors ===
-                                                                            null
-                                                                          ) {
-                                                                            vErrors =
-                                                                              [
-                                                                                err32,
-                                                                              ];
-                                                                          } else {
-                                                                            vErrors.push(
-                                                                              err32,
-                                                                            );
-                                                                          }
-                                                                          errors++;
-                                                                          validate30.errors =
-                                                                            vErrors;
-                                                                          return false;
-                                                                        } else {
-                                                                          errors =
-                                                                            _errs149;
-                                                                          if (
-                                                                            vErrors !==
-                                                                            null
-                                                                          ) {
-                                                                            if (
-                                                                              _errs149
-                                                                            ) {
-                                                                              vErrors.length =
-                                                                                _errs149;
-                                                                            } else {
-                                                                              vErrors =
-                                                                                null;
-                                                                            }
-                                                                          }
-                                                                        }
-                                                                        var valid31 =
-                                                                          _errs148 ===
-                                                                          errors;
-                                                                      } else {
-                                                                        var valid31 = true;
-                                                                      }
-                                                                    }
-                                                                  }
-                                                                }
-                                                              }
-                                                            } else {
-                                                              validate30.errors =
-                                                                [
-                                                                  {
-                                                                    instancePath:
-                                                                      instancePath +
-                                                                      "/metric_hits/" +
-                                                                      i9,
-                                                                    schemaPath:
-                                                                      "#/$defs/MetricHitOut/type",
-                                                                    keyword:
-                                                                      "type",
-                                                                    params: {
-                                                                      type: "object",
-                                                                    },
-                                                                    message:
-                                                                      "must be object",
+                                                            validate30.errors =
+                                                              [
+                                                                {
+                                                                  instancePath:
+                                                                    instancePath +
+                                                                    "/column_labels/" +
+                                                                    i9,
+                                                                  schemaPath:
+                                                                    "#/properties/column_labels/items/type",
+                                                                  keyword:
+                                                                    "type",
+                                                                  params: {
+                                                                    type: "string",
                                                                   },
-                                                                ];
-                                                              return false;
-                                                            }
+                                                                  message:
+                                                                    "must be string",
+                                                                },
+                                                              ];
+                                                            return false;
                                                           }
                                                           var valid29 =
                                                             _errs139 === errors;
@@ -10361,9 +10097,9 @@ function validate30(
                                                           {
                                                             instancePath:
                                                               instancePath +
-                                                              "/metric_hits",
+                                                              "/column_labels",
                                                             schemaPath:
-                                                              "#/properties/metric_hits/type",
+                                                              "#/properties/column_labels/type",
                                                             keyword: "type",
                                                             params: {
                                                               type: "array",
@@ -10382,79 +10118,89 @@ function validate30(
                                                   }
                                                   if (valid0) {
                                                     if (
-                                                      data.sources !== undefined
+                                                      data.metric_hits !==
+                                                      undefined
                                                     ) {
-                                                      let data50 = data.sources;
-                                                      const _errs154 = errors;
-                                                      if (errors === _errs154) {
+                                                      let data46 =
+                                                        data.metric_hits;
+                                                      const _errs141 = errors;
+                                                      if (errors === _errs141) {
                                                         if (
-                                                          Array.isArray(data50)
+                                                          Array.isArray(data46)
                                                         ) {
-                                                          var valid33 = true;
+                                                          var valid30 = true;
                                                           const len10 =
-                                                            data50.length;
+                                                            data46.length;
                                                           for (
                                                             let i10 = 0;
                                                             i10 < len10;
                                                             i10++
                                                           ) {
-                                                            let data51 =
-                                                              data50[i10];
-                                                            const _errs156 =
+                                                            let data47 =
+                                                              data46[i10];
+                                                            const _errs143 =
                                                               errors;
-                                                            const _errs157 =
+                                                            const _errs144 =
                                                               errors;
                                                             if (
                                                               errors ===
-                                                              _errs157
+                                                              _errs144
                                                             ) {
                                                               if (
-                                                                data51 &&
-                                                                typeof data51 ==
+                                                                data47 &&
+                                                                typeof data47 ==
                                                                   "object" &&
                                                                 !Array.isArray(
-                                                                  data51,
+                                                                  data47,
                                                                 )
                                                               ) {
-                                                                let missing6;
+                                                                let missing5;
                                                                 if (
-                                                                  data51.citation_key ===
+                                                                  (data47.metric_id ===
                                                                     undefined &&
-                                                                  (missing6 =
-                                                                    "citation_key")
+                                                                    (missing5 =
+                                                                      "metric_id")) ||
+                                                                  (data47.metric_name ===
+                                                                    undefined &&
+                                                                    (missing5 =
+                                                                      "metric_name")) ||
+                                                                  (data47.sql_template ===
+                                                                    undefined &&
+                                                                    (missing5 =
+                                                                      "sql_template"))
                                                                 ) {
                                                                   validate30.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
                                                                           instancePath +
-                                                                          "/sources/" +
+                                                                          "/metric_hits/" +
                                                                           i10,
                                                                         schemaPath:
-                                                                          "#/$defs/SourceOut/required",
+                                                                          "#/$defs/MetricHitOut/required",
                                                                         keyword:
                                                                           "required",
                                                                         params:
                                                                           {
                                                                             missingProperty:
-                                                                              missing6,
+                                                                              missing5,
                                                                           },
                                                                         message:
                                                                           "must have required property '" +
-                                                                          missing6 +
+                                                                          missing5 +
                                                                           "'",
                                                                       },
                                                                     ];
                                                                   return false;
                                                                 } else {
                                                                   if (
-                                                                    data51.citation_key !==
+                                                                    data47.metric_id !==
                                                                     undefined
                                                                   ) {
-                                                                    const _errs159 =
+                                                                    const _errs146 =
                                                                       errors;
                                                                     if (
-                                                                      typeof data51.citation_key !==
+                                                                      typeof data47.metric_id !==
                                                                       "string"
                                                                     ) {
                                                                       validate30.errors =
@@ -10462,11 +10208,11 @@ function validate30(
                                                                           {
                                                                             instancePath:
                                                                               instancePath +
-                                                                              "/sources/" +
+                                                                              "/metric_hits/" +
                                                                               i10 +
-                                                                              "/citation_key",
+                                                                              "/metric_id",
                                                                             schemaPath:
-                                                                              "#/$defs/SourceOut/properties/citation_key/type",
+                                                                              "#/$defs/MetricHitOut/properties/metric_id/type",
                                                                             keyword:
                                                                               "type",
                                                                             params:
@@ -10479,21 +10225,21 @@ function validate30(
                                                                         ];
                                                                       return false;
                                                                     }
-                                                                    var valid35 =
-                                                                      _errs159 ===
+                                                                    var valid32 =
+                                                                      _errs146 ===
                                                                       errors;
                                                                   } else {
-                                                                    var valid35 = true;
+                                                                    var valid32 = true;
                                                                   }
-                                                                  if (valid35) {
+                                                                  if (valid32) {
                                                                     if (
-                                                                      data51.source_ref !==
+                                                                      data47.metric_name !==
                                                                       undefined
                                                                     ) {
-                                                                      const _errs161 =
+                                                                      const _errs148 =
                                                                         errors;
                                                                       if (
-                                                                        typeof data51.source_ref !==
+                                                                        typeof data47.metric_name !==
                                                                         "string"
                                                                       ) {
                                                                         validate30.errors =
@@ -10501,11 +10247,11 @@ function validate30(
                                                                             {
                                                                               instancePath:
                                                                                 instancePath +
-                                                                                "/sources/" +
+                                                                                "/metric_hits/" +
                                                                                 i10 +
-                                                                                "/source_ref",
+                                                                                "/metric_name",
                                                                               schemaPath:
-                                                                                "#/$defs/SourceOut/properties/source_ref/type",
+                                                                                "#/$defs/MetricHitOut/properties/metric_name/type",
                                                                               keyword:
                                                                                 "type",
                                                                               params:
@@ -10518,23 +10264,23 @@ function validate30(
                                                                           ];
                                                                         return false;
                                                                       }
-                                                                      var valid35 =
-                                                                        _errs161 ===
+                                                                      var valid32 =
+                                                                        _errs148 ===
                                                                         errors;
                                                                     } else {
-                                                                      var valid35 = true;
+                                                                      var valid32 = true;
                                                                     }
                                                                     if (
-                                                                      valid35
+                                                                      valid32
                                                                     ) {
                                                                       if (
-                                                                        data51.doc_name !==
+                                                                        data47.sql_template !==
                                                                         undefined
                                                                       ) {
-                                                                        const _errs163 =
+                                                                        const _errs150 =
                                                                           errors;
                                                                         if (
-                                                                          typeof data51.doc_name !==
+                                                                          typeof data47.sql_template !==
                                                                           "string"
                                                                         ) {
                                                                           validate30.errors =
@@ -10542,11 +10288,11 @@ function validate30(
                                                                               {
                                                                                 instancePath:
                                                                                   instancePath +
-                                                                                  "/sources/" +
+                                                                                  "/metric_hits/" +
                                                                                   i10 +
-                                                                                  "/doc_name",
+                                                                                  "/sql_template",
                                                                                 schemaPath:
-                                                                                  "#/$defs/SourceOut/properties/doc_name/type",
+                                                                                  "#/$defs/MetricHitOut/properties/sql_template/type",
                                                                                 keyword:
                                                                                   "type",
                                                                                 params:
@@ -10559,11 +10305,176 @@ function validate30(
                                                                             ];
                                                                           return false;
                                                                         }
-                                                                        var valid35 =
-                                                                          _errs163 ===
+                                                                        var valid32 =
+                                                                          _errs150 ===
                                                                           errors;
                                                                       } else {
-                                                                        var valid35 = true;
+                                                                        var valid32 = true;
+                                                                      }
+                                                                      if (
+                                                                        valid32
+                                                                      ) {
+                                                                        if (
+                                                                          data47.updated_at !==
+                                                                          undefined
+                                                                        ) {
+                                                                          let data51 =
+                                                                            data47.updated_at;
+                                                                          const _errs152 =
+                                                                            errors;
+                                                                          const _errs153 =
+                                                                            errors;
+                                                                          let valid33 = false;
+                                                                          const _errs154 =
+                                                                            errors;
+                                                                          if (
+                                                                            typeof data51 !==
+                                                                            "string"
+                                                                          ) {
+                                                                            const err30 =
+                                                                              {
+                                                                                instancePath:
+                                                                                  instancePath +
+                                                                                  "/metric_hits/" +
+                                                                                  i10 +
+                                                                                  "/updated_at",
+                                                                                schemaPath:
+                                                                                  "#/$defs/MetricHitOut/properties/updated_at/anyOf/0/type",
+                                                                                keyword:
+                                                                                  "type",
+                                                                                params:
+                                                                                  {
+                                                                                    type: "string",
+                                                                                  },
+                                                                                message:
+                                                                                  "must be string",
+                                                                              };
+                                                                            if (
+                                                                              vErrors ===
+                                                                              null
+                                                                            ) {
+                                                                              vErrors =
+                                                                                [
+                                                                                  err30,
+                                                                                ];
+                                                                            } else {
+                                                                              vErrors.push(
+                                                                                err30,
+                                                                              );
+                                                                            }
+                                                                            errors++;
+                                                                          }
+                                                                          var _valid10 =
+                                                                            _errs154 ===
+                                                                            errors;
+                                                                          valid33 =
+                                                                            valid33 ||
+                                                                            _valid10;
+                                                                          const _errs156 =
+                                                                            errors;
+                                                                          if (
+                                                                            data51 !==
+                                                                            null
+                                                                          ) {
+                                                                            const err31 =
+                                                                              {
+                                                                                instancePath:
+                                                                                  instancePath +
+                                                                                  "/metric_hits/" +
+                                                                                  i10 +
+                                                                                  "/updated_at",
+                                                                                schemaPath:
+                                                                                  "#/$defs/MetricHitOut/properties/updated_at/anyOf/1/type",
+                                                                                keyword:
+                                                                                  "type",
+                                                                                params:
+                                                                                  {
+                                                                                    type: "null",
+                                                                                  },
+                                                                                message:
+                                                                                  "must be null",
+                                                                              };
+                                                                            if (
+                                                                              vErrors ===
+                                                                              null
+                                                                            ) {
+                                                                              vErrors =
+                                                                                [
+                                                                                  err31,
+                                                                                ];
+                                                                            } else {
+                                                                              vErrors.push(
+                                                                                err31,
+                                                                              );
+                                                                            }
+                                                                            errors++;
+                                                                          }
+                                                                          var _valid10 =
+                                                                            _errs156 ===
+                                                                            errors;
+                                                                          valid33 =
+                                                                            valid33 ||
+                                                                            _valid10;
+                                                                          if (
+                                                                            !valid33
+                                                                          ) {
+                                                                            const err32 =
+                                                                              {
+                                                                                instancePath:
+                                                                                  instancePath +
+                                                                                  "/metric_hits/" +
+                                                                                  i10 +
+                                                                                  "/updated_at",
+                                                                                schemaPath:
+                                                                                  "#/$defs/MetricHitOut/properties/updated_at/anyOf",
+                                                                                keyword:
+                                                                                  "anyOf",
+                                                                                params:
+                                                                                  {},
+                                                                                message:
+                                                                                  "must match a schema in anyOf",
+                                                                              };
+                                                                            if (
+                                                                              vErrors ===
+                                                                              null
+                                                                            ) {
+                                                                              vErrors =
+                                                                                [
+                                                                                  err32,
+                                                                                ];
+                                                                            } else {
+                                                                              vErrors.push(
+                                                                                err32,
+                                                                              );
+                                                                            }
+                                                                            errors++;
+                                                                            validate30.errors =
+                                                                              vErrors;
+                                                                            return false;
+                                                                          } else {
+                                                                            errors =
+                                                                              _errs153;
+                                                                            if (
+                                                                              vErrors !==
+                                                                              null
+                                                                            ) {
+                                                                              if (
+                                                                                _errs153
+                                                                              ) {
+                                                                                vErrors.length =
+                                                                                  _errs153;
+                                                                              } else {
+                                                                                vErrors =
+                                                                                  null;
+                                                                              }
+                                                                            }
+                                                                          }
+                                                                          var valid32 =
+                                                                            _errs152 ===
+                                                                            errors;
+                                                                        } else {
+                                                                          var valid32 = true;
+                                                                        }
                                                                       }
                                                                     }
                                                                   }
@@ -10574,10 +10485,10 @@ function validate30(
                                                                     {
                                                                       instancePath:
                                                                         instancePath +
-                                                                        "/sources/" +
+                                                                        "/metric_hits/" +
                                                                         i10,
                                                                       schemaPath:
-                                                                        "#/$defs/SourceOut/type",
+                                                                        "#/$defs/MetricHitOut/type",
                                                                       keyword:
                                                                         "type",
                                                                       params: {
@@ -10590,10 +10501,10 @@ function validate30(
                                                                 return false;
                                                               }
                                                             }
-                                                            var valid33 =
-                                                              _errs156 ===
+                                                            var valid30 =
+                                                              _errs143 ===
                                                               errors;
-                                                            if (!valid33) {
+                                                            if (!valid30) {
                                                               break;
                                                             }
                                                           }
@@ -10602,9 +10513,9 @@ function validate30(
                                                             {
                                                               instancePath:
                                                                 instancePath +
-                                                                "/sources",
+                                                                "/metric_hits",
                                                               schemaPath:
-                                                                "#/properties/sources/type",
+                                                                "#/properties/metric_hits/type",
                                                               keyword: "type",
                                                               params: {
                                                                 type: "array",
@@ -10617,57 +10528,57 @@ function validate30(
                                                         }
                                                       }
                                                       var valid0 =
-                                                        _errs154 === errors;
+                                                        _errs141 === errors;
                                                     } else {
                                                       var valid0 = true;
                                                     }
                                                     if (valid0) {
                                                       if (
-                                                        data.related_references !==
+                                                        data.sources !==
                                                         undefined
                                                       ) {
-                                                        let data55 =
-                                                          data.related_references;
-                                                        const _errs165 = errors;
+                                                        let data52 =
+                                                          data.sources;
+                                                        const _errs158 = errors;
                                                         if (
-                                                          errors === _errs165
+                                                          errors === _errs158
                                                         ) {
                                                           if (
                                                             Array.isArray(
-                                                              data55,
+                                                              data52,
                                                             )
                                                           ) {
-                                                            var valid36 = true;
+                                                            var valid34 = true;
                                                             const len11 =
-                                                              data55.length;
+                                                              data52.length;
                                                             for (
                                                               let i11 = 0;
                                                               i11 < len11;
                                                               i11++
                                                             ) {
-                                                              let data56 =
-                                                                data55[i11];
-                                                              const _errs167 =
+                                                              let data53 =
+                                                                data52[i11];
+                                                              const _errs160 =
                                                                 errors;
-                                                              const _errs168 =
+                                                              const _errs161 =
                                                                 errors;
                                                               if (
                                                                 errors ===
-                                                                _errs168
+                                                                _errs161
                                                               ) {
                                                                 if (
-                                                                  data56 &&
-                                                                  typeof data56 ==
+                                                                  data53 &&
+                                                                  typeof data53 ==
                                                                     "object" &&
                                                                   !Array.isArray(
-                                                                    data56,
+                                                                    data53,
                                                                   )
                                                                 ) {
-                                                                  let missing7;
+                                                                  let missing6;
                                                                   if (
-                                                                    data56.citation_key ===
+                                                                    data53.citation_key ===
                                                                       undefined &&
-                                                                    (missing7 =
+                                                                    (missing6 =
                                                                       "citation_key")
                                                                   ) {
                                                                     validate30.errors =
@@ -10675,7 +10586,7 @@ function validate30(
                                                                         {
                                                                           instancePath:
                                                                             instancePath +
-                                                                            "/related_references/" +
+                                                                            "/sources/" +
                                                                             i11,
                                                                           schemaPath:
                                                                             "#/$defs/SourceOut/required",
@@ -10684,24 +10595,24 @@ function validate30(
                                                                           params:
                                                                             {
                                                                               missingProperty:
-                                                                                missing7,
+                                                                                missing6,
                                                                             },
                                                                           message:
                                                                             "must have required property '" +
-                                                                            missing7 +
+                                                                            missing6 +
                                                                             "'",
                                                                         },
                                                                       ];
                                                                     return false;
                                                                   } else {
                                                                     if (
-                                                                      data56.citation_key !==
+                                                                      data53.citation_key !==
                                                                       undefined
                                                                     ) {
-                                                                      const _errs170 =
+                                                                      const _errs163 =
                                                                         errors;
                                                                       if (
-                                                                        typeof data56.citation_key !==
+                                                                        typeof data53.citation_key !==
                                                                         "string"
                                                                       ) {
                                                                         validate30.errors =
@@ -10709,7 +10620,7 @@ function validate30(
                                                                             {
                                                                               instancePath:
                                                                                 instancePath +
-                                                                                "/related_references/" +
+                                                                                "/sources/" +
                                                                                 i11 +
                                                                                 "/citation_key",
                                                                               schemaPath:
@@ -10726,23 +10637,23 @@ function validate30(
                                                                           ];
                                                                         return false;
                                                                       }
-                                                                      var valid38 =
-                                                                        _errs170 ===
+                                                                      var valid36 =
+                                                                        _errs163 ===
                                                                         errors;
                                                                     } else {
-                                                                      var valid38 = true;
+                                                                      var valid36 = true;
                                                                     }
                                                                     if (
-                                                                      valid38
+                                                                      valid36
                                                                     ) {
                                                                       if (
-                                                                        data56.source_ref !==
+                                                                        data53.source_ref !==
                                                                         undefined
                                                                       ) {
-                                                                        const _errs172 =
+                                                                        const _errs165 =
                                                                           errors;
                                                                         if (
-                                                                          typeof data56.source_ref !==
+                                                                          typeof data53.source_ref !==
                                                                           "string"
                                                                         ) {
                                                                           validate30.errors =
@@ -10750,7 +10661,7 @@ function validate30(
                                                                               {
                                                                                 instancePath:
                                                                                   instancePath +
-                                                                                  "/related_references/" +
+                                                                                  "/sources/" +
                                                                                   i11 +
                                                                                   "/source_ref",
                                                                                 schemaPath:
@@ -10767,23 +10678,23 @@ function validate30(
                                                                             ];
                                                                           return false;
                                                                         }
-                                                                        var valid38 =
-                                                                          _errs172 ===
+                                                                        var valid36 =
+                                                                          _errs165 ===
                                                                           errors;
                                                                       } else {
-                                                                        var valid38 = true;
+                                                                        var valid36 = true;
                                                                       }
                                                                       if (
-                                                                        valid38
+                                                                        valid36
                                                                       ) {
                                                                         if (
-                                                                          data56.doc_name !==
+                                                                          data53.doc_name !==
                                                                           undefined
                                                                         ) {
-                                                                          const _errs174 =
+                                                                          const _errs167 =
                                                                             errors;
                                                                           if (
-                                                                            typeof data56.doc_name !==
+                                                                            typeof data53.doc_name !==
                                                                             "string"
                                                                           ) {
                                                                             validate30.errors =
@@ -10791,7 +10702,7 @@ function validate30(
                                                                                 {
                                                                                   instancePath:
                                                                                     instancePath +
-                                                                                    "/related_references/" +
+                                                                                    "/sources/" +
                                                                                     i11 +
                                                                                     "/doc_name",
                                                                                   schemaPath:
@@ -10808,11 +10719,11 @@ function validate30(
                                                                               ];
                                                                             return false;
                                                                           }
-                                                                          var valid38 =
-                                                                            _errs174 ===
+                                                                          var valid36 =
+                                                                            _errs167 ===
                                                                             errors;
                                                                         } else {
-                                                                          var valid38 = true;
+                                                                          var valid36 = true;
                                                                         }
                                                                       }
                                                                     }
@@ -10823,7 +10734,7 @@ function validate30(
                                                                       {
                                                                         instancePath:
                                                                           instancePath +
-                                                                          "/related_references/" +
+                                                                          "/sources/" +
                                                                           i11,
                                                                         schemaPath:
                                                                           "#/$defs/SourceOut/type",
@@ -10840,10 +10751,10 @@ function validate30(
                                                                   return false;
                                                                 }
                                                               }
-                                                              var valid36 =
-                                                                _errs167 ===
+                                                              var valid34 =
+                                                                _errs160 ===
                                                                 errors;
-                                                              if (!valid36) {
+                                                              if (!valid34) {
                                                                 break;
                                                               }
                                                             }
@@ -10853,9 +10764,9 @@ function validate30(
                                                                 {
                                                                   instancePath:
                                                                     instancePath +
-                                                                    "/related_references",
+                                                                    "/sources",
                                                                   schemaPath:
-                                                                    "#/properties/related_references/type",
+                                                                    "#/properties/sources/type",
                                                                   keyword:
                                                                     "type",
                                                                   params: {
@@ -10869,9 +10780,263 @@ function validate30(
                                                           }
                                                         }
                                                         var valid0 =
-                                                          _errs165 === errors;
+                                                          _errs158 === errors;
                                                       } else {
                                                         var valid0 = true;
+                                                      }
+                                                      if (valid0) {
+                                                        if (
+                                                          data.related_references !==
+                                                          undefined
+                                                        ) {
+                                                          let data57 =
+                                                            data.related_references;
+                                                          const _errs169 =
+                                                            errors;
+                                                          if (
+                                                            errors === _errs169
+                                                          ) {
+                                                            if (
+                                                              Array.isArray(
+                                                                data57,
+                                                              )
+                                                            ) {
+                                                              var valid37 = true;
+                                                              const len12 =
+                                                                data57.length;
+                                                              for (
+                                                                let i12 = 0;
+                                                                i12 < len12;
+                                                                i12++
+                                                              ) {
+                                                                let data58 =
+                                                                  data57[i12];
+                                                                const _errs171 =
+                                                                  errors;
+                                                                const _errs172 =
+                                                                  errors;
+                                                                if (
+                                                                  errors ===
+                                                                  _errs172
+                                                                ) {
+                                                                  if (
+                                                                    data58 &&
+                                                                    typeof data58 ==
+                                                                      "object" &&
+                                                                    !Array.isArray(
+                                                                      data58,
+                                                                    )
+                                                                  ) {
+                                                                    let missing7;
+                                                                    if (
+                                                                      data58.citation_key ===
+                                                                        undefined &&
+                                                                      (missing7 =
+                                                                        "citation_key")
+                                                                    ) {
+                                                                      validate30.errors =
+                                                                        [
+                                                                          {
+                                                                            instancePath:
+                                                                              instancePath +
+                                                                              "/related_references/" +
+                                                                              i12,
+                                                                            schemaPath:
+                                                                              "#/$defs/SourceOut/required",
+                                                                            keyword:
+                                                                              "required",
+                                                                            params:
+                                                                              {
+                                                                                missingProperty:
+                                                                                  missing7,
+                                                                              },
+                                                                            message:
+                                                                              "must have required property '" +
+                                                                              missing7 +
+                                                                              "'",
+                                                                          },
+                                                                        ];
+                                                                      return false;
+                                                                    } else {
+                                                                      if (
+                                                                        data58.citation_key !==
+                                                                        undefined
+                                                                      ) {
+                                                                        const _errs174 =
+                                                                          errors;
+                                                                        if (
+                                                                          typeof data58.citation_key !==
+                                                                          "string"
+                                                                        ) {
+                                                                          validate30.errors =
+                                                                            [
+                                                                              {
+                                                                                instancePath:
+                                                                                  instancePath +
+                                                                                  "/related_references/" +
+                                                                                  i12 +
+                                                                                  "/citation_key",
+                                                                                schemaPath:
+                                                                                  "#/$defs/SourceOut/properties/citation_key/type",
+                                                                                keyword:
+                                                                                  "type",
+                                                                                params:
+                                                                                  {
+                                                                                    type: "string",
+                                                                                  },
+                                                                                message:
+                                                                                  "must be string",
+                                                                              },
+                                                                            ];
+                                                                          return false;
+                                                                        }
+                                                                        var valid39 =
+                                                                          _errs174 ===
+                                                                          errors;
+                                                                      } else {
+                                                                        var valid39 = true;
+                                                                      }
+                                                                      if (
+                                                                        valid39
+                                                                      ) {
+                                                                        if (
+                                                                          data58.source_ref !==
+                                                                          undefined
+                                                                        ) {
+                                                                          const _errs176 =
+                                                                            errors;
+                                                                          if (
+                                                                            typeof data58.source_ref !==
+                                                                            "string"
+                                                                          ) {
+                                                                            validate30.errors =
+                                                                              [
+                                                                                {
+                                                                                  instancePath:
+                                                                                    instancePath +
+                                                                                    "/related_references/" +
+                                                                                    i12 +
+                                                                                    "/source_ref",
+                                                                                  schemaPath:
+                                                                                    "#/$defs/SourceOut/properties/source_ref/type",
+                                                                                  keyword:
+                                                                                    "type",
+                                                                                  params:
+                                                                                    {
+                                                                                      type: "string",
+                                                                                    },
+                                                                                  message:
+                                                                                    "must be string",
+                                                                                },
+                                                                              ];
+                                                                            return false;
+                                                                          }
+                                                                          var valid39 =
+                                                                            _errs176 ===
+                                                                            errors;
+                                                                        } else {
+                                                                          var valid39 = true;
+                                                                        }
+                                                                        if (
+                                                                          valid39
+                                                                        ) {
+                                                                          if (
+                                                                            data58.doc_name !==
+                                                                            undefined
+                                                                          ) {
+                                                                            const _errs178 =
+                                                                              errors;
+                                                                            if (
+                                                                              typeof data58.doc_name !==
+                                                                              "string"
+                                                                            ) {
+                                                                              validate30.errors =
+                                                                                [
+                                                                                  {
+                                                                                    instancePath:
+                                                                                      instancePath +
+                                                                                      "/related_references/" +
+                                                                                      i12 +
+                                                                                      "/doc_name",
+                                                                                    schemaPath:
+                                                                                      "#/$defs/SourceOut/properties/doc_name/type",
+                                                                                    keyword:
+                                                                                      "type",
+                                                                                    params:
+                                                                                      {
+                                                                                        type: "string",
+                                                                                      },
+                                                                                    message:
+                                                                                      "must be string",
+                                                                                  },
+                                                                                ];
+                                                                              return false;
+                                                                            }
+                                                                            var valid39 =
+                                                                              _errs178 ===
+                                                                              errors;
+                                                                          } else {
+                                                                            var valid39 = true;
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    }
+                                                                  } else {
+                                                                    validate30.errors =
+                                                                      [
+                                                                        {
+                                                                          instancePath:
+                                                                            instancePath +
+                                                                            "/related_references/" +
+                                                                            i12,
+                                                                          schemaPath:
+                                                                            "#/$defs/SourceOut/type",
+                                                                          keyword:
+                                                                            "type",
+                                                                          params:
+                                                                            {
+                                                                              type: "object",
+                                                                            },
+                                                                          message:
+                                                                            "must be object",
+                                                                        },
+                                                                      ];
+                                                                    return false;
+                                                                  }
+                                                                }
+                                                                var valid37 =
+                                                                  _errs171 ===
+                                                                  errors;
+                                                                if (!valid37) {
+                                                                  break;
+                                                                }
+                                                              }
+                                                            } else {
+                                                              validate30.errors =
+                                                                [
+                                                                  {
+                                                                    instancePath:
+                                                                      instancePath +
+                                                                      "/related_references",
+                                                                    schemaPath:
+                                                                      "#/properties/related_references/type",
+                                                                    keyword:
+                                                                      "type",
+                                                                    params: {
+                                                                      type: "array",
+                                                                    },
+                                                                    message:
+                                                                      "must be array",
+                                                                  },
+                                                                ];
+                                                              return false;
+                                                            }
+                                                          }
+                                                          var valid0 =
+                                                            _errs169 === errors;
+                                                        } else {
+                                                          var valid0 = true;
+                                                        }
                                                       }
                                                     }
                                                   }
@@ -10930,6 +11095,7 @@ validate30.evaluated = {
     error: true,
     error_detail: true,
     fallback_type: true,
+    clarify_options: true,
     message_id: true,
     datasource_key: true,
     pending_tool_calls: true,

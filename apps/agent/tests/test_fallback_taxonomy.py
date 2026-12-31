@@ -3,6 +3,8 @@
 fail-open、互斥优先级、可观测计数(spec「闲聊语义兜底判定」
 「歧义问句澄清引导」「对话复语不进取数补全」行为锚)。"""
 
+import json
+
 import pytest
 
 from kongming_agent import deps
@@ -52,10 +54,40 @@ class TestParseIntentRoute:
             '"confidence":0.9,"reason":"r"}'
         )
         assert parsed is not None
-        intent, confidence, reason, ambiguous, clarify, subqueries = parsed
+        intent, confidence, reason, ambiguous, clarify, subqueries, options = parsed
         assert (intent, confidence, reason) == ("data", 0.9, "r")
         assert ambiguous is True and clarify == "哪个时间范围?"
         assert subqueries == ()
+        assert options == ()
+
+    def test_clarify_options_are_sanitized_and_bounded(self) -> None:
+        parsed = intent_nodes.parse_intent_route(
+            json.dumps(
+                {
+                    "intent": "data",
+                    "ambiguous": True,
+                    "clarify_question": "看哪个时间范围？",
+                    "confidence": 0.9,
+                    "clarify_options": [
+                        " 近7天销售额 ",
+                        "",
+                        9,
+                        "x" * 500,
+                        "近7天销售额",
+                        "近30天销售额",
+                        "今年\n\x00销售额",
+                        "上月销售额",
+                        "额外选项",
+                    ],
+                }
+            )
+        )
+        assert parsed is not None
+        assert parsed[6] == ("近7天销售额", "近30天销售额", "今年 销售额", "上月销售额")
+        legacy = intent_nodes.parse_intent_route(
+            '{"intent":"data","confidence":0.9,"clarify_options":"坏形态"}'
+        )
+        assert legacy is not None and legacy[6] == ()
 
     def test_missing_fields_default_to_legacy_shape(self) -> None:
         """旧形态(无 ambiguous/clarify)照常解析——链路脚本兼容。"""
@@ -122,13 +154,19 @@ class TestRouteIntentFallbacks:
         assert len(fake.calls) == 1  # 单次模型调用(搭意图路由帧)
 
     async def test_ambiguous_question_clarifies(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeLlm([_ROUTE_JSON % ("data", "true", "想看哪个时间范围的销售数据?")])
+        fake = FakeLlm(
+            [
+                '{"intent":"data","ambiguous":true,"clarify_question":"想看哪个时间范围的销售数据?",'
+                '"clarify_options":["近7天的销售数据","近30天的销售数据"],"confidence":0.9}'
+            ]
+        )
         monkeypatch.setattr(deps, "get_llm", lambda: fake)
         monkeypatch.setattr(deps, "get_api", FakeApi)
         out = await intent_nodes.route_intent(_state(question="帮我看看销售情况"))
         assert out["end_reason"] == "no_data"
         assert out["fallback_type"] == FALLBACK_CLARIFY
         assert out["error"] == "想看哪个时间范围的销售数据?"
+        assert out["clarify_options"] == ["近7天的销售数据", "近30天的销售数据"]
 
     async def test_clarify_loop_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """上一轮已澄清 → 本轮不再命中(照常链路,防循环硬门)。"""
@@ -140,6 +178,7 @@ class TestRouteIntentFallbacks:
         )
         assert out.get("end_reason") is None
         assert out.get("intent") == "data"  # 正常路由产物
+        assert "clarify_options" not in out
 
     async def test_chitchat_priority_over_ambiguous(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """同帧冲突:闲聊优先(无取数意图的输入无从澄清口径)。"""

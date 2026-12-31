@@ -9,15 +9,21 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@isaacs/nonrecursive-glob-match@1.1.8'
-  - minimatch@11.0.18
+  - js-yaml@4.3.3
+  - minimatch@11.0.25
+  - ws@8.23.2
 
 overrides:
-  "@redocly/openapi-core>js-yaml": 4.3.2
-  # GHSA-cf2h-pxjq-68xw(11.0.0-11.0.6)、GHSA-3924-r96c-gp9w(11.0.6-11.0.9):
-  # 只把漏洞区间升到已修复线,不影响 3.x/5.x/9.x 与 11.x 健康消费方的自然升级
-  "minimatch@>=11.0.6 <=11.0.9": 11.0.18
+  "@redocly/openapi-core>js-yaml": 4.3.3
+  # GHSA-2xrw-5p2q-h55j(<4.3.3):提升受影响的 js-yaml 4.x 调用方。
+  "js-yaml@>=4.0.0 <4.3.3": 4.3.3
+  # GHSA-rx28-c24h-x234、GHSA-w7p6-25gg-jppr(<8.23.2):只修复受影响的 ws 8.x 调用方。
+  "ws@>=8.0.0 <8.23.2": 8.23.2
+  # GHSA-cf2h-pxjq-68xw(11.0.0-11.0.6)、GHSA-3924-r96c-gp9w(11.0.6-11.0.9)、
+  # GHSA-p9q2-3w37-w9wr(<11.0.25):仅提升受影响的 11.x 调用方,不改 3.x/5.x 依赖。
+  "minimatch@>=11.0.0 <11.0.25": 11.0.25
   # sonarjs 自身声明 ^10.2.6 而 10.x 无修复版,父包限定跨 major 升到 11.x 已修复线
-  "eslint-plugin-sonarjs>minimatch": 11.0.18
+  "eslint-plugin-sonarjs>minimatch": 11.0.25
   # GHSA-ghv9-86vm-4v8m(<=7.0.6)、GHSA-w3gc-668g-rf8f(<=7.1.0):
   # 只收窄 7.x 漏洞区间;裸键会连 8.x 消费方一起冻结,不得再用裸键
   "cross-spawn@>=7.0.0 <7.1.2": 7.1.2

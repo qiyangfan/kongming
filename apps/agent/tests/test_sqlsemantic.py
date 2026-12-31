@@ -1057,7 +1057,10 @@ def test_time_basis_clarification(question: str, expect_question: bool) -> None:
     verdict = time_basis_clarification(question, _time_graph())
     assert (verdict is not None) is expect_question, verdict
     if verdict is not None:
-        assert "租借时间" in verdict and "支付时间" in verdict
+        prompt, options = verdict
+        assert "租借时间" in prompt and "支付时间" in prompt
+        assert len(options) == 2
+        assert all(question in option for option in options)
 
 
 def test_explicit_amount_time_is_allowed() -> None:
@@ -1107,6 +1110,42 @@ def test_time_basis_clarification_requires_metadata_labels() -> None:
     graph = _bare_time_graph()
     question = "按门店每个月的租赁笔数和总支付金额，按月份升序排列"
     assert time_basis_clarification(question, graph) is None
+
+
+def test_time_basis_clarification_drops_overlong_option_pair() -> None:
+    question = "按门店每个月的租赁笔数和总支付金额，按月份升序排列" + "很长" * 150
+    clarification = time_basis_clarification(question, _time_graph())
+    assert clarification is not None
+    assert "请确认时间口径" in clarification[0]
+    assert clarification[1] == []
+
+
+def test_time_basis_clarification_removes_embedded_controls() -> None:
+    question = "按月统计租赁笔数\n和支付金额\x00"
+    clarification = time_basis_clarification(question, _time_graph())
+    assert clarification is not None
+    assert len(clarification[1]) == 2
+    assert all("\n" not in option and "\x00" not in option for option in clarification[1])
+    assert all(option == " ".join(option.split()) for option in clarification[1])
+
+
+def test_semantic_guard_returns_time_basis_text_and_options() -> None:
+    state: AgentState = {
+        "question": "按月统计租赁笔数和支付金额",
+        "retry_count": 0,
+    }
+    sql = (
+        "SELECT date_trunc('month', p.payment_date), COUNT(DISTINCT r.rental_id)"
+        " FROM sakila.rental r JOIN sakila.payment p ON p.rental_id = r.rental_id"
+        " GROUP BY 1"
+    )
+    out = semantic_guard.semantic_guard(state, sql, _time_graph(), max_retry=2)
+    assert out is not None
+    assert isinstance(out["error"], str) and "请确认时间口径" in out["error"]
+    options_raw = out.get("clarify_options")
+    assert isinstance(options_raw, list)
+    options = cast("list[str]", options_raw)
+    assert len(options) == 2
 
 
 def test_repair_event_count_fanout_rewrites_pk_count() -> None:
@@ -1182,3 +1221,11 @@ async def test_generate_time_basis_clarifies_before_sql() -> None:
     assert out["end_reason"] == "no_data"
     assert out["fallback_type"] == "CLARIFY"
     assert "请确认时间口径" in str(out["error"])
+    options_raw = out.get("clarify_options")
+    assert isinstance(options_raw, list)
+    options = cast("list[str]", options_raw)
+    assert len(options) == 2
+    assert all(
+        isinstance(option, str) and "按" in option and "统计" in option for option in options
+    )
+    assert "租借时间" in str(out["error"]) and "支付时间" in str(out["error"])

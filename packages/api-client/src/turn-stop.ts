@@ -4,6 +4,7 @@ import type { ChatQueryOut, SessionMessageOut, TurnCancelOut } from "./api";
 
 /* 终态快照的状态码:失败按 verdict 区分安全护栏拦截、知识未覆盖与已取消。 */
 export function snapshotStatus(out: ChatQueryOut): SessionMessageOut["status"] {
+  if (out.fallback_type === "CLARIFY") return "NO_DATA";
   if (out.success) return "SUCCESS";
   if (out.verdict === "BLOCKED") return "REJECTED";
   if (out.verdict === "NO_DATA") return "NO_DATA";
