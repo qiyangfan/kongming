@@ -11,14 +11,14 @@ minimumReleaseAgeExclude:
   - '@isaacs/nonrecursive-glob-match@1.1.8'
   - js-yaml@4.3.3
   - minimatch@11.0.25
-  - ws@8.23.2
+  - ws@8.23.4
 
 overrides:
   "@redocly/openapi-core>js-yaml": 4.3.3
   # GHSA-2xrw-5p2q-h55j(<4.3.3):提升受影响的 js-yaml 4.x 调用方。
   "js-yaml@>=4.0.0 <4.3.3": 4.3.3
-  # GHSA-rx28-c24h-x234、GHSA-w7p6-25gg-jppr(<8.23.2):只修复受影响的 ws 8.x 调用方。
-  "ws@>=8.0.0 <8.23.2": 8.23.2
+  # ws 8.x 修复版为 8.23.4;只提升受影响的 8.x 调用方。
+  "ws@>=8.0.0 <8.23.4": 8.23.4
   # GHSA-cf2h-pxjq-68xw(11.0.0-11.0.6)、GHSA-3924-r96c-gp9w(11.0.6-11.0.9)、
   # GHSA-p9q2-3w37-w9wr(<11.0.25):仅提升受影响的 11.x 调用方,不改 3.x/5.x 依赖。
   "minimatch@>=11.0.0 <11.0.25": 11.0.25
